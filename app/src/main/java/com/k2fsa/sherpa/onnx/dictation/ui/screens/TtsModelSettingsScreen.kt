@@ -163,6 +163,7 @@ fun TtsModelSettingsScreen(
     val settings by TtsSettingsRepository.settingsFlow.collectAsState()
     val engineState by ExternalTtsEngineManager.engineState.collectAsState()
     val activeModelName by ExternalTtsEngineManager.activeModelName.collectAsState()
+    val activeModelKey by ExternalTtsEngineManager.activeModelKey.collectAsState()
     val activeSampleRate by ExternalTtsEngineManager.activeSampleRate.collectAsState()
     val totalSpeakers by ExternalTtsEngineManager.numSpeakers.collectAsState()
     val capabilityProfile by ExternalTtsEngineManager.capabilityProfile.collectAsState()
@@ -214,8 +215,21 @@ fun TtsModelSettingsScreen(
             scope.launch {
                 val res = ModelDirectoryInspector.importFromTreeUri(context, treeUri)
                 res.onSuccess { folderName ->
-                    Toast.makeText(context, "模型 [$folderName] 导入成功！", Toast.LENGTH_SHORT).show()
-                    refreshModels()
+                    isScanning = true
+                    val scannedList = ModelDirectoryInspector.scanAllModels(context)
+                    availableModels = scannedList
+                    isScanning = false
+                    val imported = scannedList.firstOrNull { it.folderName == folderName && it.isUsable }
+                    if (imported != null) {
+                        val activateRes = ExternalTtsEngineManager.switchModel(context, imported.folderName)
+                        if (activateRes.isSuccess) {
+                            Toast.makeText(context, "✅ 模型 [$folderName] 导入并已自动激活！", Toast.LENGTH_SHORT).show()
+                        } else {
+                            Toast.makeText(context, "模型 [$folderName] 已导入，但激活失败: ${activateRes.exceptionOrNull()?.message}", Toast.LENGTH_LONG).show()
+                        }
+                    } else {
+                        Toast.makeText(context, "模型 [$folderName] 已导入，请查看下方诊断信息", Toast.LENGTH_SHORT).show()
+                    }
                 }.onFailure { err ->
                     Toast.makeText(context, "导入失败: ${err.message}", Toast.LENGTH_LONG).show()
                 }
@@ -223,7 +237,7 @@ fun TtsModelSettingsScreen(
         }
     }
 
-    // 2. 单文件/压缩包选择器 (GetContent) - 支持直接选 KOKOROV1.0.pth、.onnx、.zip
+    // 2. 单文件/压缩包选择器 (GetContent) - 支持直接选 .onnx、.zip
     val filePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
     ) { fileUri ->
@@ -231,8 +245,21 @@ fun TtsModelSettingsScreen(
             scope.launch {
                 val res = ModelDirectoryInspector.importSingleFile(context, fileUri)
                 res.onSuccess { folderName ->
-                    Toast.makeText(context, "模型文件已导入到 [$folderName]！", Toast.LENGTH_SHORT).show()
-                    refreshModels()
+                    isScanning = true
+                    val scannedList = ModelDirectoryInspector.scanAllModels(context)
+                    availableModels = scannedList
+                    isScanning = false
+                    val imported = scannedList.firstOrNull { it.folderName == folderName && it.isUsable }
+                    if (imported != null) {
+                        val activateRes = ExternalTtsEngineManager.switchModel(context, imported.folderName)
+                        if (activateRes.isSuccess) {
+                            Toast.makeText(context, "✅ 模型 [$folderName] 导入并已自动激活！", Toast.LENGTH_SHORT).show()
+                        } else {
+                            Toast.makeText(context, "模型 [$folderName] 已导入，但激活失败: ${activateRes.exceptionOrNull()?.message}", Toast.LENGTH_LONG).show()
+                        }
+                    } else {
+                        Toast.makeText(context, "模型文件已导入到 [$folderName]，请查看下方诊断信息", Toast.LENGTH_SHORT).show()
+                    }
                 }.onFailure { err ->
                     Toast.makeText(context, "导入失败: ${err.message}", Toast.LENGTH_LONG).show()
                 }
@@ -367,12 +394,40 @@ fun TtsModelSettingsScreen(
                 }
             }
 
+            if (!isScanning && safeAvailableModels.isEmpty()) {
+                item {
+                    EditorialCard {
+                        Column(modifier = Modifier.padding(16.dp)) {
+                            Text(
+                                text = "尚未导入离线语音模型",
+                                color = TextPrimary,
+                                fontSize = 14.5.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = "当前安装包已移除数百 MB 的内置模型以保持轻量。未导入离线模型时，听写与点读会自动使用在线词典真人原声与系统 TTS 保底；如需纯离线多发音人合成，可点击上方按钮手动导入。",
+                                color = TextSecondary,
+                                fontSize = 12.sp,
+                                lineHeight = 17.sp
+                            )
+                            Spacer(modifier = Modifier.height(12.dp))
+                            EditorialOatButton(
+                                text = "查看 Kokoro 模型获取与导入指南",
+                                onClick = { showKokoroGuideDialog = true },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
+                }
+            }
+
             items(
                 items = safeAvailableModels,
                 key = { "${it.folderName}#${it.absolutePath}#${it.isExternal}" }
             ) { model ->
-                val isCurrentlyActive = (model.displayName == activeModelName ||
-                        (model.folderName == ModelDirectoryInspector.BUILTIN_MODEL_FOLDER && (activeModelName.contains("Kokoro") || activeModelName.contains("内置"))))
+                val isCurrentlyActive = engineState == EngineState.READY &&
+                    activeModelKey == ":external:${model.folderName}"
 
                 ScannedModelItemCard(
                     model = model,
@@ -511,14 +566,19 @@ fun TtsModelSettingsScreen(
                 confirmButton = {
                     Button(
                         onClick = {
-                            val deleted = ModelDirectoryInspector.deleteExternalModel(context, target.folderName)
-                            if (deleted) {
-                                Toast.makeText(context, "已删除模型 [${target.folderName}]", Toast.LENGTH_SHORT).show()
-                                refreshModels()
-                            } else {
-                                Toast.makeText(context, "删除失败", Toast.LENGTH_SHORT).show()
+                            scope.launch {
+                                if (activeModelKey == ":external:${target.folderName}") {
+                                    ExternalTtsEngineManager.unloadModel(context)
+                                }
+                                val deleted = ModelDirectoryInspector.deleteExternalModel(context, target.folderName)
+                                if (deleted) {
+                                    Toast.makeText(context, "已删除模型 [${target.folderName}]", Toast.LENGTH_SHORT).show()
+                                    refreshModels()
+                                } else {
+                                    Toast.makeText(context, "删除失败", Toast.LENGTH_SHORT).show()
+                                }
+                                modelToDelete = null
                             }
-                            modelToDelete = null
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFEF4444))
                     ) {
@@ -678,49 +738,92 @@ private fun ActiveModelVerificationCard(
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(Color.White.copy(alpha = 0.10f))
-                        .padding(horizontal = 9.dp, vertical = 5.dp)
+            if (engineState == EngineState.UNINITIALIZED && sampleRate == 0) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text(
-                        text = "采样率: ${sampleRate} Hz",
-                        style = TextStyle(fontFamily = FontFamily.Monospace),
-                        color = EditorialInkOnDark,
-                        fontSize = 11.sp
-                    )
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color.White.copy(alpha = 0.10f))
+                            .padding(horizontal = 9.dp, vertical = 5.dp)
+                    ) {
+                        Text(
+                            text = "离线引擎: 待导入",
+                            style = TextStyle(fontFamily = FontFamily.Monospace),
+                            color = WarmGoldLight,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(EditorialEmeraldBright.copy(alpha = 0.15f))
+                            .padding(horizontal = 9.dp, vertical = 5.dp)
+                    ) {
+                        Text(
+                            text = "在线/系统保底: 可用",
+                            style = TextStyle(fontFamily = FontFamily.Monospace),
+                            color = EditorialEmeraldBright,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
                 }
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(Color.White.copy(alpha = 0.10f))
-                        .padding(horizontal = 9.dp, vertical = 5.dp)
+                Spacer(modifier = Modifier.height(10.dp))
+                Text(
+                    text = "当前自动使用在线词典原声与系统 TTS 发音；导入离线模型后可开启全离线合成。",
+                    color = EditorialInkOnDarkMuted,
+                    fontSize = 11.5.sp,
+                    lineHeight = 16.sp
+                )
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text(
-                        text = "发音人数: $totalSpeakers 人",
-                        style = TextStyle(fontFamily = FontFamily.Monospace),
-                        color = EditorialInkOnDark,
-                        fontSize = 11.sp
-                    )
-                }
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(statusDotColor.copy(alpha = 0.15f))
-                        .padding(horizontal = 9.dp, vertical = 5.dp)
-                ) {
-                    Text(
-                        text = "引擎状态: ${engineState.name}",
-                        style = TextStyle(fontFamily = FontFamily.Monospace),
-                        color = statusDotColor,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color.White.copy(alpha = 0.10f))
+                            .padding(horizontal = 9.dp, vertical = 5.dp)
+                    ) {
+                        Text(
+                            text = "采样率: ${sampleRate} Hz",
+                            style = TextStyle(fontFamily = FontFamily.Monospace),
+                            color = EditorialInkOnDark,
+                            fontSize = 11.sp
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color.White.copy(alpha = 0.10f))
+                            .padding(horizontal = 9.dp, vertical = 5.dp)
+                    ) {
+                        Text(
+                            text = "发音人数: $totalSpeakers 人",
+                            style = TextStyle(fontFamily = FontFamily.Monospace),
+                            color = EditorialInkOnDark,
+                            fontSize = 11.sp
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(statusDotColor.copy(alpha = 0.15f))
+                            .padding(horizontal = 9.dp, vertical = 5.dp)
+                    ) {
+                        Text(
+                            text = "引擎状态: ${engineState.name}",
+                            style = TextStyle(fontFamily = FontFamily.Monospace),
+                            color = statusDotColor,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
                 }
             }
 
@@ -1015,7 +1118,7 @@ private fun ScannedModelItemCard(
                     }
 
                     // 外部模型支持直接删除清理空间
-                    if (model.isExternal && !isActive) {
+                    if (model.isExternal) {
                         Spacer(modifier = Modifier.width(6.dp))
                         IconButton(
                             onClick = onDelete,
@@ -1325,8 +1428,32 @@ private fun DynamicModelCapabilitySection(
     val isDark = LocalAppColors.current.isDark
     EditorialCard {
         Column(modifier = Modifier.padding(16.dp)) {
+            // 情况 0: 尚未导入离线模型 (使用在线/系统保底)
+            if (profile.speakerCount <= 0) {
+                Column {
+                    Text(
+                        text = "未加载离线发音人",
+                        color = TextPrimary,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "当前试听将通过在线词典真人原声或系统 TTS 保底播放；导入离线模型后可在此切换多发音人音色。",
+                        color = TextMuted,
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp
+                    )
+                    Spacer(modifier = Modifier.height(14.dp))
+                    EditorialObsidianButton(
+                        text = if (playingSpeakerId == 0) "正在试听..." else "试听当前保底发音",
+                        onClick = { onPlaySpeaker(0) },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
             // 情况 1: 单发音人模型
-            if (profile.isSingleSpeaker) {
+            else if (profile.isSingleSpeaker) {
                 Column {
                     Text(
                         text = "单发音人专属控制",

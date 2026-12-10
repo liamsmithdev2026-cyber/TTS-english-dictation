@@ -45,21 +45,19 @@ object ExternalTtsEngineManager : ISherpaTtsEngine {
     private val _currentAccent = MutableStateFlow(AccentType.US)
     val currentAccent: StateFlow<AccentType> = _currentAccent.asStateFlow()
 
-    private val _numSpeakers = MutableStateFlow(1)
+    private val _numSpeakers = MutableStateFlow(0)
     val numSpeakers: StateFlow<Int> = _numSpeakers.asStateFlow()
 
-    private val _activeSampleRate = MutableStateFlow(24000)
+    private val _activeSampleRate = MutableStateFlow(0)
     val activeSampleRate: StateFlow<Int> = _activeSampleRate.asStateFlow()
 
-    private val _activeModelName = MutableStateFlow("内置 Kokoro (美/英双口音)")
+    private val _activeModelName = MutableStateFlow("未导入离线模型")
     val activeModelName: StateFlow<String> = _activeModelName.asStateFlow()
 
-    private val _activeModelKey = MutableStateFlow(getModelKey(ModelDirectoryInspector.BUILTIN_MODEL_FOLDER))
+    private val _activeModelKey = MutableStateFlow("")
     val activeModelKey: StateFlow<String> = _activeModelKey.asStateFlow()
 
-    private val _capabilityProfile = MutableStateFlow(
-        KokoroSpeakerCatalog.getProfile(speakerCount = 11, sampleRate = 24000, supportsVoiceCloning = false)
-    )
+    private val _capabilityProfile = MutableStateFlow(ModelCapabilityProfile.unloaded())
     val capabilityProfile: StateFlow<ModelCapabilityProfile> = _capabilityProfile.asStateFlow()
 
     private val _isPlayingAudio = MutableStateFlow(false)
@@ -180,23 +178,54 @@ object ExternalTtsEngineManager : ISherpaTtsEngine {
 
         runCatching {
             val sp = context.applicationContext.getSharedPreferences(PREFS_FAST_PROFILE, Context.MODE_PRIVATE)
-            val savedName = sp.getString(KEY_CACHED_MODEL_NAME, null)
-            if (!savedName.isNullOrBlank()) {
-                _activeModelName.value = savedName
-            }
             val savedKey = sp.getString(KEY_CACHED_MODEL_KEY, null)
-            if (!savedKey.isNullOrBlank()) {
-                _activeModelKey.value = savedKey
-            }
-            val profileJson = sp.getString(KEY_CACHED_PROFILE_JSON, null)
-            if (!profileJson.isNullOrBlank()) {
-                com.google.gson.Gson().fromJson(profileJson, ModelCapabilityProfile::class.java)?.let { cached ->
-                    _capabilityProfile.value = cached
-                    _numSpeakers.value = cached.speakerCount
-                    _activeSampleRate.value = cached.sampleRate
+            val hasValidExternal = !savedKey.isNullOrBlank() &&
+                savedKey.startsWith(":external:") &&
+                settings.activeModelFolderName.isNotBlank() &&
+                ModelDirectoryInspector.resolveModelDirectory(context, settings.activeModelFolderName) != null
+            if (hasValidExternal) {
+                val savedName = sp.getString(KEY_CACHED_MODEL_NAME, null)
+                if (!savedName.isNullOrBlank()) {
+                    _activeModelName.value = savedName
+                }
+                _activeModelKey.value = savedKey!!
+                val profileJson = sp.getString(KEY_CACHED_PROFILE_JSON, null)
+                if (!profileJson.isNullOrBlank()) {
+                    com.google.gson.Gson().fromJson(profileJson, ModelCapabilityProfile::class.java)?.let { cached ->
+                        _capabilityProfile.value = cached
+                        _numSpeakers.value = cached.speakerCount
+                        _activeSampleRate.value = cached.sampleRate
+                    }
                 }
             }
         }
+    }
+
+    private fun clearFastProfileCache(context: Context) {
+        runCatching {
+            context.applicationContext.getSharedPreferences(PREFS_FAST_PROFILE, Context.MODE_PRIVATE)
+                .edit()
+                .clear()
+                .apply()
+        }
+    }
+
+    private fun resetToUnloadedState(context: Context, stopPlayback: Boolean = false) {
+        if (stopPlayback) {
+            stopPlaybackInternal()
+        }
+        offlineTts?.free()
+        offlineTts = null
+        loadedModelKey = ""
+        loadedLexiconWords = emptySet()
+        _numSpeakers.value = 0
+        _activeSampleRate.value = 0
+        _activeModelName.value = "未导入离线模型"
+        _activeModelKey.value = ""
+        _capabilityProfile.value = ModelCapabilityProfile.unloaded()
+        _lastError.value = null
+        _engineState.value = EngineState.UNINITIALIZED
+        clearFastProfileCache(context)
     }
 
     private fun saveFastProfileCache(context: Context, profile: ModelCapabilityProfile, modelName: String, modelKey: String) {
@@ -228,10 +257,42 @@ object ExternalTtsEngineManager : ISherpaTtsEngine {
                 val settings = TtsSettingsRepository.getSettings()
                 _currentAccent.value = settings.currentAccent
 
-                val targetFolder = settings.activeModelFolderName.ifBlank {
-                    settings.getActiveSlot().modelFolderName
+                val requestedFolder = modelDir.ifBlank {
+                    settings.activeModelFolderName.ifBlank { settings.getActiveSlot().modelFolderName }
+                }
+                val resolvedDir = ModelDirectoryInspector.resolveModelDirectory(context, requestedFolder)
+                val targetFolder = if (resolvedDir != null) {
+                    requestedFolder
+                } else {
+                    ModelDirectoryInspector.scanAllModels(context).firstOrNull { it.isUsable }?.folderName ?: ""
+                }
+
+                if (targetFolder.isBlank()) {
+                    resetToUnloadedState(context, stopPlayback = false)
+                    return@withLock Result.success(0)
+                }
+
+                if (settings.activeModelFolderName != targetFolder) {
+                    TtsSettingsRepository.saveSettings(context, settings.copy(activeModelFolderName = targetFolder))
                 }
                 loadModelInternal(context, targetFolder, settings.advancedParams)
+            }
+        }
+
+    /**
+     * 卸载当前离线模型并清空持久化绑定（用于删除当前激活模型）
+     */
+    suspend fun unloadModel(context: Context) =
+        withContext(singleThreadDispatcher) {
+            ttsMutex.withLock {
+                val settings = TtsSettingsRepository.getSettings()
+                val cleared = settings.copy(
+                    activeModelFolderName = "",
+                    usSlot = settings.usSlot.copy(modelFolderName = ""),
+                    ukSlot = settings.ukSlot.copy(modelFolderName = "")
+                )
+                TtsSettingsRepository.saveSettings(context, cleared)
+                resetToUnloadedState(context, stopPlayback = true)
             }
         }
 
@@ -261,6 +322,9 @@ object ExternalTtsEngineManager : ISherpaTtsEngine {
                 val activeFolder = updatedSettings.activeModelFolderName.ifBlank {
                     updatedSettings.getActiveSlot().modelFolderName
                 }
+                if (activeFolder.isBlank() || ModelDirectoryInspector.resolveModelDirectory(context, activeFolder) == null) {
+                    return@withLock Result.success(Unit)
+                }
                 val res = loadModelInternal(context, activeFolder, params)
                 if (res.isSuccess) Result.success(Unit) else Result.failure(res.exceptionOrNull() ?: Exception("应用声学参数失败"))
             }
@@ -273,7 +337,7 @@ object ExternalTtsEngineManager : ISherpaTtsEngine {
         withContext(singleThreadDispatcher) {
             ttsMutex.withLock {
                 val settings = TtsSettingsRepository.getSettings()
-                if (settings.currentAccent == newAccent && offlineTts != null) {
+                if (settings.currentAccent == newAccent && (offlineTts != null || settings.activeModelFolderName.isBlank())) {
                     return@withLock Result.success(Unit)
                 }
 
@@ -283,8 +347,12 @@ object ExternalTtsEngineManager : ISherpaTtsEngine {
 
                 val targetSlot = if (newAccent == AccentType.US) updatedSettings.usSlot else updatedSettings.ukSlot
                 val targetFolder = targetSlot.modelFolderName.ifBlank { updatedSettings.activeModelFolderName }
-                val targetKey = getModelKey(targetFolder)
+                if (targetFolder.isBlank() || ModelDirectoryInspector.resolveModelDirectory(context, targetFolder) == null) {
+                    Log.i(TAG, "Switched accent to $newAccent (fallback/online mode, no offline model loaded)")
+                    return@withLock Result.success(Unit)
+                }
 
+                val targetKey = getModelKey(targetFolder)
                 if (targetKey == loadedModelKey && offlineTts != null) {
                     Log.i(TAG, "Instant 0ms accent switch to $newAccent (same model: $loadedModelKey, sid: ${targetSlot.speakerId})")
                     return@withLock Result.success(Unit)
@@ -310,7 +378,7 @@ object ExternalTtsEngineManager : ISherpaTtsEngine {
                 }
                 TtsSettingsRepository.saveSettings(context, newSettings)
 
-                if (newSettings.currentAccent == updatedSlot.accentType) {
+                if (newSettings.currentAccent == updatedSlot.accentType && updatedSlot.modelFolderName.isNotBlank()) {
                     val targetKey = getModelKey(updatedSlot.modelFolderName)
                     if (targetKey != loadedModelKey) {
                         loadModelInternal(context, updatedSlot.modelFolderName, newSettings.advancedParams)
@@ -324,6 +392,11 @@ object ExternalTtsEngineManager : ISherpaTtsEngine {
         folderName: String,
         advancedParams: AdvancedTtsAcousticParams
     ): Result<Int> {
+        if (folderName.isBlank()) {
+            resetToUnloadedState(context, stopPlayback = false)
+            return Result.success(0)
+        }
+
         _engineState.value = EngineState.INITIALIZING
         _lastError.value = null
         stopPlaybackInternal()
@@ -341,43 +414,20 @@ object ExternalTtsEngineManager : ISherpaTtsEngine {
             offlineTts?.free()
             offlineTts = null
 
-            val isBuiltin = folderName.isBlank() || folderName == ModelDirectoryInspector.BUILTIN_MODEL_FOLDER
-            val tts: OfflineTts
-            val modelDisplayName: String
-            val modelArch: ModelArchitecture
-            val supportsVoiceCloning: Boolean
+            val externalDir = ModelDirectoryInspector.resolveModelDirectory(context, folderName)
+                ?: throw IllegalStateException("外部模型文件夹不存在: $folderName")
 
-            if (isBuiltin) {
-                val extractedDir = ModelDirectoryInspector.ensureBuiltinKokoroExtracted(context)
-                val scanned = ModelDirectoryInspector.findModelCoreFiles(extractedDir)
-                if (!scanned.isUsable) {
-                    throw IllegalStateException(scanned.diagnosticMessage.ifBlank { "内置 Kokoro 模型组件不完整" })
-                }
-
-                val offlineTtsConfig = buildConfigFromScannedModel(context, scanned, advancedParams)
-                tts = OfflineTts(assetManager = null, config = offlineTtsConfig)
-                loadedModelKey = getModelKey(ModelDirectoryInspector.BUILTIN_MODEL_FOLDER)
-                modelDisplayName = "内置 Kokoro (美/英双口音)"
-                modelArch = ModelArchitecture.KOKORO
-                supportsVoiceCloning = false
-            } else {
-                val externalDir = File(ModelDirectoryInspector.getExternalModelsDir(context), folderName)
-                if (!externalDir.exists() || !externalDir.isDirectory) {
-                    throw IllegalStateException("外部模型文件夹不存在: ${externalDir.absolutePath}")
-                }
-
-                val scanned = ModelDirectoryInspector.findModelCoreFiles(externalDir)
-                if (!scanned.isUsable) {
-                    throw IllegalStateException(scanned.diagnosticMessage.ifBlank { "该模型组件不完整，无法运行" })
-                }
-
-                val offlineTtsConfig = buildConfigFromScannedModel(context, scanned, advancedParams)
-                tts = OfflineTts(assetManager = null, config = offlineTtsConfig)
-                loadedModelKey = getModelKey(folderName)
-                modelDisplayName = scanned.displayName
-                modelArch = scanned.modelType
-                supportsVoiceCloning = scanned.supportsVoiceCloning
+            val scanned = ModelDirectoryInspector.findModelCoreFiles(externalDir)
+            if (!scanned.isUsable) {
+                throw IllegalStateException(scanned.diagnosticMessage.ifBlank { "该模型组件不完整，无法运行" })
             }
+
+            val offlineTtsConfig = buildConfigFromScannedModel(context, scanned, advancedParams)
+            val tts = OfflineTts(assetManager = null, config = offlineTtsConfig)
+            loadedModelKey = getModelKey(externalDir.name)
+            val modelDisplayName = scanned.displayName
+            val modelArch = scanned.modelType
+            val supportsVoiceCloning = scanned.supportsVoiceCloning
 
             val sampleRate = tts.sampleRate()
             val speakers = tts.numSpeakers()
@@ -422,17 +472,6 @@ object ExternalTtsEngineManager : ISherpaTtsEngine {
             if (dir.exists() && dir.isDirectory) {
                 dir.listFiles()?.forEach { f ->
                     if (f.isFile && f.name.startsWith("lexicon", ignoreCase = true) && f.length() > 0) {
-                        candidates.add(f)
-                    }
-                }
-            }
-        }
-
-        val builtinDir = File(context.filesDir, "models/${ModelDirectoryInspector.BUILTIN_MODEL_FOLDER}")
-        if (builtinDir.exists() && builtinDir.isDirectory) {
-            builtinDir.listFiles()?.forEach { f ->
-                if (f.isFile && f.name.startsWith("lexicon", ignoreCase = true) && f.length() > 0) {
-                    if (candidates.none { it.absolutePath == f.absolutePath }) {
                         candidates.add(f)
                     }
                 }
@@ -537,8 +576,8 @@ object ExternalTtsEngineManager : ISherpaTtsEngine {
     }
 
     private fun getModelKey(folderName: String): String {
-        return if (folderName.isBlank() || folderName == ModelDirectoryInspector.BUILTIN_MODEL_FOLDER) {
-            ":asset:${ModelDirectoryInspector.BUILTIN_MODEL_FOLDER}"
+        return if (folderName.isBlank()) {
+            ""
         } else {
             ":external:$folderName"
         }

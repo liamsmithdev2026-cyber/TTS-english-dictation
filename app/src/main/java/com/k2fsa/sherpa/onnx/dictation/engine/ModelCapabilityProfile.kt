@@ -34,6 +34,20 @@ data class ModelCapabilityProfile(
             ModelAccentCapability.SINGLE_UK,
             ModelAccentCapability.SINGLE_OTHER
         )
+
+    companion object {
+        fun unloaded(): ModelCapabilityProfile = ModelCapabilityProfile(
+            architecture = ModelArchitecture.UNKNOWN,
+            accentCapability = ModelAccentCapability.SINGLE_OTHER,
+            speakerCount = 0,
+            sampleRate = 0,
+            supportsVoiceCloning = false,
+            usSpeakers = emptyList(),
+            ukSpeakers = emptyList(),
+            allSpeakers = emptyList(),
+            badgeLabel = "待导入模型"
+        )
+    }
 }
 
 object KokoroSpeakerCatalog {

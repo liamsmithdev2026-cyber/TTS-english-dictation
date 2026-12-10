@@ -48,7 +48,7 @@ data class TtsAudioResult(
 interface ISherpaTtsEngine {
     val engineState: StateFlow<EngineState>
     val lastError: StateFlow<String?>
-    suspend fun initEngine(context: Context, modelDir: String = "kokoro-en-v0_19"): Result<Int>
+    suspend fun initEngine(context: Context, modelDir: String = ""): Result<Int>
     suspend fun synthesizeToWav(request: TtsSynthesizeRequest, cacheDir: File): Result<TtsAudioResult>
     fun playAudioStream(samples: FloatArray, sampleRate: Int)
     fun stopPlayback()

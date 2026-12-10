@@ -183,7 +183,7 @@ fun SettingsHubScreen(
 
             SettingsEditorialRow(
                 title = "语音与模型设置",
-                subtitle = "美音/英音切换、Kokoro 与外部模型管理、语速声学调节",
+                subtitle = "美音/英音切换、手动导入离线模型、语速声学调节",
                 iconBg = if (isDark) Color(0xFF282115) else EditorialGoldSoft,
                 iconBorder = EditorialGoldBorder,
                 onClick = onNavigateToVoiceSettings,
