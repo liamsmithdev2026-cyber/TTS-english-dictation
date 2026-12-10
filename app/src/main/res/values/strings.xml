@@ -1,0 +1,12 @@
+<resources>
+    <string name="app_name">英语精听听写 - MVP测试台</string>
+    <string name="engine_status_label">引擎状态</string>
+    <string name="sample_rate_label">采样率: </string>
+    <string name="model_name_label">模型: </string>
+    <string name="sentence_1_title">连读测试</string>
+    <string name="sentence_1_text">Could you please tell me how to get to the nearest station?</string>
+    <string name="sentence_2_title">缩写与数字</string>
+    <string name="sentence_2_text">Mr. Smith bought 3 apples at 5:30 p.m. in the U.S.</string>
+    <string name="sentence_3_title">长难句测试</string>
+    <string name="sentence_3_text">Artificial intelligence has fundamentally transformed how we process natural language.</string>
+</resources>

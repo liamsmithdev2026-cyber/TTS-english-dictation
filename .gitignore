@@ -1,0 +1,30 @@
+# Gradle & Android Studio
+.gradle/
+build/
+app/build/
+.idea/
+*.iml
+.cxx/
+captures/
+.externalNativeBuild/
+.navigation/
+output.json
+
+# Local & Signing Secrets
+local.properties
+keystore.properties
+*.jks
+*.keystore
+
+# Built Artifacts
+*.apk
+*.aab
+*.ap_
+
+# Large Model Weights (exceeds GitHub 100 MB limit)
+app/src/main/assets/kokoro-en-v0_19/model.onnx
+*.onnx
+
+# OS
+.DS_Store
+Thumbs.db
