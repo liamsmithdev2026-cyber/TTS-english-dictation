@@ -515,23 +515,17 @@ private fun FloatingCapsuleBottomDock(
     modifier: Modifier = Modifier
 ) {
     val isDark = LocalAppColors.current.isDark
-    val dockBg = if (isDark) Color(0xFF1C1C1F).copy(alpha = 0.95f) else Color.White.copy(alpha = 0.94f)
-    val dockBorder = if (isDark) CardBorder else Color(0x14161618)
-    val indicatorBg = if (isDark) WarmGold else EditorialSurfaceDark
-    val activeContentColor = if (isDark) Color(0xFF161618) else Color.White
-    val inactiveContentColor = TextSecondary
+    val dockBg = if (isDark) Color(0xFF1B1A18) else Color(0xFFFFFFFF)
+    val dockBorder = if (isDark) Color(0xFF2B2926) else Color(0xFFE7E2D9)
+    val indicatorBg = if (isDark) Color(0xFFF5F2EC) else Color(0xFF181715)
+    val activeContentColor = if (isDark) Color(0xFF11100F) else Color.White
+    val inactiveContentColor = if (isDark) Color(0xFF9E988E) else Color(0xFF6E6A63)
     val capsuleShape = RoundedCornerShape(999.dp)
 
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(54.dp)
-            .shadow(
-                elevation = if (isDark) 6.dp else 12.dp,
-                shape = capsuleShape,
-                ambientColor = Color(0x1A161618),
-                spotColor = Color(0x20161618)
-            )
+            .height(52.dp)
             .clip(capsuleShape)
             .background(dockBg)
             .border(1.dp, dockBorder, capsuleShape)

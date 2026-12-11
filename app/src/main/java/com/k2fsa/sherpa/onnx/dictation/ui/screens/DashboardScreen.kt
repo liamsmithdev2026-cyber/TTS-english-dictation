@@ -12,6 +12,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
@@ -41,6 +42,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.rounded.ChevronLeft
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -223,39 +226,131 @@ fun DashboardScreen(
         }
     }
 
+    val palette = rememberDashboardPalette()
+
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(DarkBackground)
+            .background(palette.pageBg)
     ) {
-        // 1. 顶部极简标题栏 (左侧【仪表盘】，右侧【设置齿轮】，无发音人胶囊)
-        Row(
+        // 1. 顶部极简导航栏 (方案A · 无框居中切换器: 左标题 "仪表盘"，居中无框 ‹ 1/N › + 指示点，右 36.dp 圆形设置按钮)
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+                .padding(horizontal = 18.dp, vertical = 10.dp)
         ) {
             Text(
                 text = "仪表盘",
-                color = TextPrimary,
+                color = palette.textPrimary,
                 fontSize = 22.sp,
-                fontWeight = FontWeight.Bold
+                fontWeight = FontWeight.Bold,
+                letterSpacing = (-0.4).sp,
+                modifier = Modifier.align(Alignment.CenterStart)
             )
+
+            if (allWordbooks.isNotEmpty()) {
+                val totalCount = allWordbooks.size
+                val activeIndex = pagerState.currentPage.coerceIn(0, totalCount - 1)
+                Column(
+                    modifier = Modifier.align(Alignment.Center),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(26.dp)
+                                .clip(CircleShape)
+                                .clickable(enabled = totalCount > 1) {
+                                    val target = (activeIndex - 1 + totalCount) % totalCount
+                                    scope.launch { pagerState.animateScrollToPage(target) }
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.ChevronLeft,
+                                contentDescription = "上一本词书",
+                                tint = if (totalCount > 1) palette.textSecondary else palette.textMuted.copy(alpha = 0.45f),
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+
+                        Text(
+                            text = "${activeIndex + 1} / $totalCount",
+                            style = TextStyle(fontFeatureSettings = "tnum"),
+                            color = palette.textPrimary,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.padding(horizontal = 2.dp)
+                        )
+
+                        Box(
+                            modifier = Modifier
+                                .size(26.dp)
+                                .clip(CircleShape)
+                                .clickable(enabled = totalCount > 1) {
+                                    val target = (activeIndex + 1) % totalCount
+                                    scope.launch { pagerState.animateScrollToPage(target) }
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.ChevronRight,
+                                contentDescription = "下一本词书",
+                                tint = if (totalCount > 1) palette.textSecondary else palette.textMuted.copy(alpha = 0.45f),
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+
+                    val dotCount = totalCount.coerceIn(1, 4)
+                    val activeDotIdx = if (totalCount <= 4) {
+                        activeIndex
+                    } else {
+                        ((activeIndex.toFloat() / totalCount) * 4).toInt().coerceIn(0, 3)
+                    }
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        for (idx in 0 until dotCount) {
+                            val isDotActive = idx == activeDotIdx
+                            val dotWidth by animateDpAsState(
+                                targetValue = if (isDotActive) 12.dp else 4.dp,
+                                animationSpec = tween(durationMillis = 200),
+                                label = "topPagerDotWidth"
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .width(dotWidth)
+                                    .height(3.dp)
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(
+                                        if (isDotActive) palette.gold else palette.textMuted.copy(alpha = 0.45f)
+                                    )
+                            )
+                        }
+                    }
+                }
+            }
 
             Box(
                 modifier = Modifier
-                    .size(38.dp)
+                    .align(Alignment.CenterEnd)
+                    .size(36.dp)
                     .clip(CircleShape)
-                    .background(CardBackground)
-                    .border(1.dp, CardBorder, CircleShape)
+                    .background(palette.cardBg)
+                    .border(1.dp, palette.border, CircleShape)
                     .clickable { onOpenSettingsHub() },
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = Icons.Outlined.Settings,
                     contentDescription = "设置中心",
-                    tint = TextSecondary,
+                    tint = palette.textPrimary,
                     modifier = Modifier.size(18.dp)
                 )
             }
@@ -265,26 +360,14 @@ fun DashboardScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(horizontal = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(20.dp)
+            verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            // 2. 在学词书黑金展台 + 一体式暖金词书转移底栏
+            // 2. 在学词书主卡 + 条件显隐词书转移栏
             item {
                 ActiveWordbookHeroStage(
                     allWordbooks = allWordbooks,
                     pagerState = pagerState,
                     currentUnmasteredCount = currentUnmasteredCount,
-                    onPrevBook = {
-                        if (allWordbooks.isNotEmpty()) {
-                            val target = (pagerState.currentPage - 1 + allWordbooks.size) % allWordbooks.size
-                            scope.launch { pagerState.animateScrollToPage(target) }
-                        }
-                    },
-                    onNextBook = {
-                        if (allWordbooks.isNotEmpty()) {
-                            val target = (pagerState.currentPage + 1) % allWordbooks.size
-                            scope.launch { pagerState.animateScrollToPage(target) }
-                        }
-                    },
                     onAddWordbook = onOpenImportWordbook,
                     onOpenDetail = onOpenWordbookDetail,
                     onOpenManage = { wb -> managingWordbook = wb },
@@ -295,6 +378,7 @@ fun DashboardScreen(
                             showUnitProgressPieDialog = true
                         }
                     },
+                    onChangeCover = safeLaunchCoverPicker,
                     onOpenTransfer = onOpenWordbookTransfer
                 )
             }
