@@ -25,7 +25,7 @@ android {
 
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         ndk {
-            abiFilters "arm64-v8a", "armeabi-v7a", "x86_64", "x86"
+            abiFilters "arm64-v8a"
         }
     }
 
@@ -33,8 +33,14 @@ android {
         compose true
     }
 
+    packagingOptions {
+        jniLibs {
+            useLegacyPackaging = true
+        }
+    }
+
     aaptOptions {
-        noCompress "onnx", "bin", "txt", "dict", "gzbin"
+        noCompress "gzbin"
         ignoreAssetsPattern "!kokoro-en-v0_19:!lexicon_en_us.txt.gz:!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~"
     }
 
@@ -88,9 +94,6 @@ dependencies {
     implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1'
     implementation 'com.google.code.gson:gson:2.14.0'
     implementation 'org.apache.commons:commons-compress:1.27.1'
-
-    // piper-phonemize provides the text frontend for models without a lexicon
-    implementation 'com.github.csukuangfj.piper-phonemize:piper-phonemize:v1.5.9'
 
     testImplementation 'junit:junit:4.13.2'
     androidTestImplementation 'androidx.test.ext:junit:1.1.5'

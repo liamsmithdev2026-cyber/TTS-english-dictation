@@ -1,57 +1,72 @@
 package com.k2fsa.sherpa.onnx.dictation.ui.screens
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.MyLocation
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
-import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -59,29 +74,34 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.withContext
-import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.k2fsa.sherpa.onnx.R
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupProperties
 import com.k2fsa.sherpa.onnx.dictation.engine.DatabasePosNormalizer
+import com.k2fsa.sherpa.onnx.dictation.engine.DictionaryAudioFallback
 import com.k2fsa.sherpa.onnx.dictation.engine.SherpaTtsEngineManager
-import com.k2fsa.sherpa.onnx.dictation.engine.TtsSynthesizeRequest
 import com.k2fsa.sherpa.onnx.dictation.model.ChapterInfo
 import com.k2fsa.sherpa.onnx.dictation.model.DictationConfig
 import com.k2fsa.sherpa.onnx.dictation.model.DisplaySettingsRepository
@@ -91,30 +111,106 @@ import com.k2fsa.sherpa.onnx.dictation.model.WordListFilterStateStore
 import com.k2fsa.sherpa.onnx.dictation.model.WordSortOrder
 import com.k2fsa.sherpa.onnx.dictation.model.Wordbook
 import com.k2fsa.sherpa.onnx.dictation.parser.ExportFileNameGenerator
-import com.k2fsa.sherpa.onnx.dictation.parser.PosAndMeaningFormatter
-import com.k2fsa.sherpa.onnx.dictation.parser.PosExtractor
 import com.k2fsa.sherpa.onnx.dictation.repository.WordbookRepository
-import com.k2fsa.sherpa.onnx.dictation.ui.components.ChapterSelectorDialog
-import com.k2fsa.sherpa.onnx.dictation.ui.components.DictationConfigBottomSheet
-import com.k2fsa.sherpa.onnx.dictation.ui.theme.AccentOrange
-import com.k2fsa.sherpa.onnx.dictation.ui.theme.CardBackground
-import com.k2fsa.sherpa.onnx.dictation.ui.theme.CardBorder
-import com.k2fsa.sherpa.onnx.dictation.ui.theme.CardHighlight
-import com.k2fsa.sherpa.onnx.dictation.ui.theme.DarkBackground
-import com.k2fsa.sherpa.onnx.dictation.ui.theme.EditorialInkOnDark
-import com.k2fsa.sherpa.onnx.dictation.ui.theme.EditorialSurfaceDark
 import com.k2fsa.sherpa.onnx.dictation.ui.theme.LocalAppColors
-import com.k2fsa.sherpa.onnx.dictation.ui.theme.TextMuted
-import com.k2fsa.sherpa.onnx.dictation.ui.theme.TextPrimary
-import com.k2fsa.sherpa.onnx.dictation.ui.theme.TextSecondary
-import com.k2fsa.sherpa.onnx.dictation.ui.theme.WarmGold
-import kotlinx.coroutines.launch
 import java.io.BufferedWriter
-import java.io.File
 import java.io.OutputStreamWriter
 import java.nio.charset.StandardCharsets
+import java.util.Locale
 import java.util.UUID
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
+/**
+ * 在学词书详情页 — 「06 · 极简纯词典」+ 48 单元轻量锚定浮层
+ * 零阴影、零渐变、零原生 Emoji，支持双模式精密色值、2点连选区间、纯英文听写配置与一键导出。
+ */
+private data class WordListPalette(
+    val isDark: Boolean,
+    val appBg: Color,
+    val surface: Color,
+    val surfaceSec: Color,
+    val border: Color,
+    val popoverBorder: Color,
+    val inkPrimary: Color,
+    val inkSecondary: Color,
+    val inkMuted: Color,
+    val gold: Color,
+    val goldTint: Color,
+    val goldBorder: Color,
+    val errFg: Color,
+    val errBg: Color,
+    val errBorder: Color,
+    val sage: Color,
+    val pillActiveBg: Color,
+    val pillActiveInk: Color,
+    val primaryBtnBg: Color,
+    val primaryBtnInk: Color
+)
+
+@Composable
+private fun rememberWordListPalette(): WordListPalette {
+    val isDark = LocalAppColors.current.isDark
+    return remember(isDark) {
+        if (isDark) {
+            WordListPalette(
+                isDark = true,
+                appBg = Color(0xFF121210),
+                surface = Color(0xFF1A1917),
+                surfaceSec = Color(0xFF24221F),
+                border = Color(0xFF2D2B27),
+                popoverBorder = Color(0xFF38352F),
+                inkPrimary = Color(0xFFF2EFE9),
+                inkSecondary = Color(0xFF9E9A92),
+                inkMuted = Color(0xFF66625C),
+                gold = Color(0xFFD4A045),
+                goldTint = Color(0xFF2A2318),
+                goldBorder = Color(0xFF4F3F23),
+                errFg = Color(0xFFE06C5F),
+                errBg = Color(0xFF2A1917),
+                errBorder = Color(0xFF4D2824),
+                sage = Color(0xFF6BB892),
+                pillActiveBg = Color(0xFFF2EFE9),
+                pillActiveInk = Color(0xFF121210),
+                primaryBtnBg = Color(0xFFD4A045),
+                primaryBtnInk = Color(0xFF121210)
+            )
+        } else {
+            WordListPalette(
+                isDark = false,
+                appBg = Color(0xFFF7F5F0),
+                surface = Color(0xFFFFFFFF),
+                surfaceSec = Color(0xFFEFECE5),
+                border = Color(0xFFE6E1D6),
+                popoverBorder = Color(0xFFD8D2C5),
+                inkPrimary = Color(0xFF161513),
+                inkSecondary = Color(0xFF6E6A63),
+                inkMuted = Color(0xFF9E9990),
+                gold = Color(0xFFC89236),
+                goldTint = Color(0xFFF7EFE1),
+                goldBorder = Color(0xFFE3CCA3),
+                errFg = Color(0xFFC44536),
+                errBg = Color(0xFFFBEEEC),
+                errBorder = Color(0xFFF0D1CD),
+                sage = Color(0xFF2D6A4F),
+                pillActiveBg = Color(0xFF161513),
+                pillActiveInk = Color(0xFFF7F5F0),
+                primaryBtnBg = Color(0xFF161513),
+                primaryBtnInk = Color(0xFFF7F5F0)
+            )
+        }
+    }
+}
+
+private enum class ActivePopover { UNIT, SORT }
+private enum class UnitViewMode { MATRIX, LIST }
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun WordListScreen(
     wordbook: Wordbook,
@@ -122,17 +218,14 @@ fun WordListScreen(
     onBack: () -> Unit,
     onStartDictationSession: (DictationConfig, List<WordItem>, Int, List<WordItem>, String) -> Unit
 ) {
-    BackHandler { onBack() }
-
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val palette = rememberWordListPalette()
+    val density = LocalDensity.current
 
-    val safeChapters = remember(wordbook.chapters) {
-        wordbook.chapters ?: emptyList()
-    }
-    val safeWordbookTitle = wordbook.title ?: "在学词书"
+    val safeChapters = remember(wordbook.chapters) { wordbook.chapters }
+    val safeWordbookTitle = wordbook.title.ifBlank { "在学词书" }
 
-    // 1. 从 SharedPreferences 自动恢复持久化的筛选与排序状态 (模块二)
     val savedFilterState = remember(wordbook.id) {
         WordListFilterStateStore.getFilterState(context, wordbook.id)
     }
@@ -145,32 +238,33 @@ fun WordListScreen(
         mutableIntStateOf(savedFilterState.selectedStudyStatus.let { if (it in 0..4) it else 0 })
     }
 
-    // 章节多选集合 (持久化恢复)
-    var selectedChapterIds by remember {
-        mutableStateOf<Set<String>>(savedFilterState.selectedChapterIds)
-    }
-    var showChapterSelector by remember { mutableStateOf(false) }
+    // 单元多选集合 + 清空态标识
+    var selectedChapterIds by remember { mutableStateOf(savedFilterState.selectedChapterIds) }
+    var isUnitsClearedEmpty by remember { mutableStateOf(false) }
 
-    // 排序模式：默认原书顺序 / A-Z 正序 / Z-A 倒序 / 随机乱序
-    val initialSort = savedFilterState.sortOrder
-    var currentSortOrder by remember {
-        mutableStateOf(initialSort)
-    }
-    var randomSeedKey by remember { mutableIntStateOf(0) }
+    // 轻量锚定浮层控制
+    var openPopover by remember { mutableStateOf<ActivePopover?>(null) }
+    var unitViewMode by remember { mutableStateOf(UnitViewMode.MATRIX) }
+    var unitSearchQuery by remember { mutableStateOf("") }
+    var rangeMode by remember { mutableStateOf(false) }
+    var rangeStartIndex by remember { mutableStateOf<Int?>(null) }
 
-    // 手点单词锚点 ID (模块四：半透明发白高亮 + 听写锚定)
-    var selectedAnchorWordId by remember {
-        mutableStateOf<String?>(savedFilterState.lastSelectedWordId)
-    }
+    // 排序模式
+    var currentSortOrder by remember { mutableStateOf(savedFilterState.sortOrder) }
+    var randomOrderSeed by remember { mutableIntStateOf(0) }
 
-    // 听写设置弹窗
-    var showDictationConfigSheet by remember { mutableStateOf(false) }
+    // 锚点词 & 定位高亮闪烁
+    var selectedAnchorWordId by remember { mutableStateOf(savedFilterState.lastSelectedWordId) }
+    var locateFlashWordId by remember { mutableStateOf<String?>(null) }
 
-    // 显示设置：错题统计标签、连续全对标签、达标阈值、是否记住选词位置、释义显隐 (全部全局持久化)
+    // 底部弹窗
+    var showDictationSheet by remember { mutableStateOf(false) }
+    var showExportSheet by remember { mutableStateOf(false) }
+
+    // 显示设置
     val hideGradingRecords by DisplaySettingsRepository.hideGradingRecords.collectAsState()
-    val showErrorStatsBadge by DisplaySettingsRepository.showErrorStatsBadge.collectAsState()
-    val showConsecutiveCorrect by DisplaySettingsRepository.showConsecutiveCorrect.collectAsState()
     val targetConsecutiveCorrect by DisplaySettingsRepository.targetConsecutiveCorrect.collectAsState()
+    val effectiveTargetStreak = targetConsecutiveCorrect.coerceAtLeast(2)
     val rememberPosition by DisplaySettingsRepository.rememberLastWordPosition.collectAsState()
     val isMeaningVisible by DisplaySettingsRepository.isMeaningVisible.collectAsState()
 
@@ -178,19 +272,34 @@ fun WordListScreen(
         DisplaySettingsRepository.initialize(context)
     }
 
-    // 搜索开关
+    // 纯净默写模式下的单行偷看词 ID 集合
+    var peekedWordIds by remember(isMeaningVisible) { mutableStateOf(emptySet<String>()) }
+
+    // 搜索状态
     var searchQuery by remember { mutableStateOf("") }
     var isSearchActive by remember { mutableStateOf(false) }
 
-    // 列表滚动状态恢复与持久化
+    // 列表滚动状态
     val lazyListState = rememberLazyListState(
         initialFirstVisibleItemIndex = if (rememberPosition) savedFilterState.lastScrollIndex else 0,
         initialFirstVisibleItemScrollOffset = if (rememberPosition) savedFilterState.lastScrollOffset else 0
     )
 
-    // 当前正在发音的词条与播放 Job
+    // 语音播放状态
     var playingWordId by remember { mutableStateOf<String?>(null) }
     var currentPlayJob by remember { mutableStateOf<Job?>(null) }
+
+    // 长按操作菜单
+    var activeActionWordItem by remember { mutableStateOf<WordItem?>(null) }
+
+    BackHandler {
+        when {
+            openPopover != null -> openPopover = null
+            showDictationSheet -> showDictationSheet = false
+            showExportSheet -> showExportSheet = false
+            else -> onBack()
+        }
+    }
 
     DisposableEffect(Unit) {
         onDispose {
@@ -199,21 +308,25 @@ fun WordListScreen(
         }
     }
 
-    // 长按词条操作
-    var activeActionWordItem by remember { mutableStateOf<WordItem?>(null) }
+    LaunchedEffect(locateFlashWordId) {
+        if (locateFlashWordId != null) {
+            delay(1100L)
+            locateFlashWordId = null
+        }
+    }
 
-    // 监听列表滚动，持久化记录滚动偏移与锚点 (采用 400ms 防抖，彻底杜绝逐像素高频 I/O 导致的滑动卡顿)
+    // 防抖保存滚动偏移与锚点
     LaunchedEffect(lazyListState, rememberPosition) {
         if (!rememberPosition) return@LaunchedEffect
         snapshotFlow { lazyListState.firstVisibleItemIndex to lazyListState.firstVisibleItemScrollOffset }
             .distinctUntilChanged()
             .collectLatest { (idx, offset) ->
-                kotlinx.coroutines.delay(400L)
+                delay(400L)
                 withContext(Dispatchers.IO) {
                     WordListFilterStateStore.saveLastSelectedWord(
-                    context = context,
-                    wordbookId = wordbook.id,
-                    wordId = selectedAnchorWordId,
+                        context = context,
+                        wordbookId = wordbook.id,
+                        wordId = selectedAnchorWordId,
                         scrollIndex = idx,
                         scrollOffset = offset
                     )
@@ -221,7 +334,6 @@ fun WordListScreen(
             }
     }
 
-    // 实时持久化保存筛选与排序状态
     LaunchedEffect(selectedChapterIds, selectedStatusIndex, currentSortOrder, selectedAnchorWordId) {
         WordListFilterStateStore.saveFilterState(
             context,
@@ -240,7 +352,7 @@ fun WordListScreen(
     fun reloadWords() {
         scope.launch {
             isLoading = true
-            allWords = repository.getWords(wordbook.id ?: "")
+            allWords = repository.getWords(wordbook.id)
             isLoading = false
         }
     }
@@ -250,6 +362,7 @@ fun WordListScreen(
     LaunchedEffect(wordbook.id, wordbook.chapters.size, wordbook.totalWords) {
         val latestState = WordListFilterStateStore.getFilterState(context, wordbook.id)
         selectedChapterIds = latestState.selectedChapterIds
+        isUnitsClearedEmpty = false
         selectedStatusIndex = latestState.selectedStudyStatus.let { if (it in 0..4) it else 0 }
         if (rememberPosition && latestState.lastSelectedWordId != null) {
             selectedAnchorWordId = latestState.lastSelectedWordId
@@ -258,6 +371,7 @@ fun WordListScreen(
         reloadWords()
     }
 
+    // 合并词书章节列表
     val mergedChapters = remember(safeChapters, allWords) {
         val result = mutableListOf<ChapterInfo>()
         val seenIds = mutableSetOf<String>()
@@ -276,7 +390,7 @@ fun WordListScreen(
                         id = cid,
                         name = cname,
                         wordCount = if (list.isNotEmpty()) list.size else ch.wordCount,
-                        learnedCount = if (list.isNotEmpty()) list.count { it.studyStatus >= 1 } else ch.learnedCount
+                        learnedCount = if (list.isNotEmpty()) list.count { it.studyStatus == 3 } else ch.learnedCount
                     )
                 )
             }
@@ -293,7 +407,7 @@ fun WordListScreen(
                         id = cid,
                         name = cname,
                         wordCount = list.size,
-                        learnedCount = list.count { it.studyStatus >= 1 }
+                        learnedCount = list.count { it.studyStatus == 3 }
                     )
                 )
             }
@@ -301,18 +415,26 @@ fun WordListScreen(
         result
     }
 
+    val chapterCodeMap = remember(mergedChapters) {
+        val byId = mutableMapOf<String, String>()
+        val byName = mutableMapOf<String, String>()
+        mergedChapters.forEachIndexed { idx, ch ->
+            val code = "U" + String.format(Locale.US, "%02d", idx)
+            byId[ch.id] = code
+            byName[ch.name.trim()] = code
+        }
+        byId to byName
+    }
+
     val selectedChapterNames = remember(selectedChapterIds, mergedChapters) {
         mergedChapters.filter { selectedChapterIds.contains(it.id) }.map { it.name.trim() }.toSet()
     }
 
-    // 若持久化的章节筛选 ID 已失效或与当前词条完全不匹配，自动重置，避免页面卡死在“已筛出 X 个单元 | 共 0 词”
     LaunchedEffect(allWords, mergedChapters, isLoading) {
         if (!isLoading && allWords.isNotEmpty() && selectedChapterIds.isNotEmpty()) {
             val validIds = mergedChapters.map { it.id }.toSet()
             val hasAnyMatch = allWords.any { w ->
-                val chId = w.chapterId ?: ""
-                val chName = (w.chapterName ?: "").trim()
-                selectedChapterIds.contains(chId) || selectedChapterNames.contains(chName)
+                selectedChapterIds.contains(w.chapterId) || selectedChapterNames.contains(w.chapterName.trim())
             }
             if (validIds.isNotEmpty() && (!selectedChapterIds.any { it in validIds } || !hasAnyMatch)) {
                 selectedChapterIds = emptySet()
@@ -324,37 +446,79 @@ fun WordListScreen(
         allWords.mapIndexed { index, word -> word.id to index }.toMap()
     }
 
-    val scopeWordsIgnoreStatus = remember(allWords, selectedChapterIds, selectedChapterNames, searchQuery) {
-        val query = searchQuery.trim()
-        allWords.filter { word ->
-            val chId = word.chapterId ?: ""
-            val chName = (word.chapterName ?: "").trim()
-            val matchChapter = selectedChapterIds.isEmpty() ||
-                    selectedChapterIds.contains(chId) ||
-                    selectedChapterNames.contains(chName)
-            val w = word.word ?: ""
-            val m = word.meaning ?: ""
-            val matchSearch = query.isBlank() ||
-                    w.contains(query, ignoreCase = true) ||
-                    m.contains(query, ignoreCase = true)
-            matchChapter && matchSearch
+    // 章节已标熟进度统计 (done = studyStatus == 3, total = list.size)
+    val chapterProgressMap = remember(allWords, mergedChapters) {
+        val groupedById = allWords.groupBy { it.chapterId }
+        val groupedByName = allWords.groupBy { it.chapterName.trim() }
+        mergedChapters.associate { ch ->
+            val list = groupedById[ch.id].takeUnless { it.isNullOrEmpty() }
+                ?: groupedByName[ch.name.trim()].orEmpty()
+            val total = if (list.isNotEmpty()) list.size else ch.wordCount
+            val mastered = if (list.isNotEmpty()) list.count { it.studyStatus == 3 } else ch.learnedCount.coerceAtMost(total)
+            ch.id to Pair(mastered, total)
         }
     }
 
-    // 根据【章节】+【学习状态】+【搜索关键词】多重过滤并按照【排序模式】排序
-    val filteredWords = remember(scopeWordsIgnoreStatus, selectedStatusIndex, currentSortOrder, randomSeedKey, originalIndexMap) {
+    val isUnitsFiltered = isUnitsClearedEmpty || selectedChapterIds.isNotEmpty()
+    val effectiveSelectedChapterIds = remember(isUnitsClearedEmpty, selectedChapterIds, mergedChapters) {
+        when {
+            isUnitsClearedEmpty -> emptySet()
+            selectedChapterIds.isEmpty() -> mergedChapters.map { it.id }.toSet()
+            else -> selectedChapterIds
+        }
+    }
+
+    // 先按单元与搜索关键词过滤 (用于状态栏各标签实时计数)
+    val scopeWordsIgnoreStatus = remember(
+        allWords,
+        isUnitsClearedEmpty,
+        selectedChapterIds,
+        selectedChapterNames,
+        searchQuery
+    ) {
+        if (isUnitsClearedEmpty) {
+            emptyList()
+        } else {
+            val query = searchQuery.trim()
+            allWords.filter { word ->
+                val matchChapter = selectedChapterIds.isEmpty() ||
+                    selectedChapterIds.contains(word.chapterId) ||
+                    selectedChapterNames.contains(word.chapterName.trim())
+                val matchSearch = query.isBlank() ||
+                    word.word.contains(query, ignoreCase = true) ||
+                    word.meaning.contains(query, ignoreCase = true)
+                matchChapter && matchSearch
+            }
+        }
+    }
+
+    val statusCounts = remember(scopeWordsIgnoreStatus) {
+        listOf(
+            scopeWordsIgnoreStatus.count { it.studyStatus != 3 },
+            scopeWordsIgnoreStatus.count { it.studyStatus == 0 },
+            scopeWordsIgnoreStatus.count { it.studyStatus == 1 || it.studyStatus == 2 },
+            scopeWordsIgnoreStatus.count { w ->
+                val totalErr = (if (w.wordErrorCount > 0) w.wordErrorCount else w.errorCount) +
+                    w.meaningErrorCount + w.posErrorCount
+                w.studyStatus != 3 && totalErr > 0
+            },
+            scopeWordsIgnoreStatus.count { it.studyStatus == 3 }
+        )
+    }
+
+    // 再按学习状态与排序过滤出最终单词列表
+    val filteredWords = remember(scopeWordsIgnoreStatus, selectedStatusIndex, currentSortOrder, randomOrderSeed, originalIndexMap) {
         val filtered = scopeWordsIgnoreStatus.filter { word ->
             when (selectedStatusIndex) {
-                0 -> word.studyStatus != 3 // [全部] 展示除【已标熟】外的全部在学词条（含直入终检词，避免整书显示 0 词）
-                1 -> word.studyStatus == 0 // 未学习
-                2 -> word.studyStatus == 1 || word.studyStatus == 2 // 复习中 / 熟词终检中
+                0 -> word.studyStatus != 3
+                1 -> word.studyStatus == 0
+                2 -> word.studyStatus == 1 || word.studyStatus == 2
                 3 -> {
-                    // [错误单词]：历史累计发生过错误（单词/意思/词性错）且未标熟的单词与短语
                     val totalErr = (if (word.wordErrorCount > 0) word.wordErrorCount else word.errorCount) +
-                            word.meaningErrorCount + word.posErrorCount
+                        word.meaningErrorCount + word.posErrorCount
                     word.studyStatus != 3 && totalErr > 0
                 }
-                4 -> word.studyStatus == 3 // 已标熟
+                4 -> word.studyStatus == 3
                 else -> word.studyStatus != 3
             }
         }
@@ -362,10 +526,9 @@ fun WordListScreen(
         when (currentSortOrder) {
             WordSortOrder.BOOK_ORIGINAL -> {
                 if (selectedStatusIndex == 3) {
-                    // 【错误单词】标签页下，默认优先按总错误次数从高到低排序 (错得最多的排最前面)
                     filtered.sortedByDescending {
                         (if (it.wordErrorCount > 0) it.wordErrorCount else it.errorCount) +
-                                it.meaningErrorCount + it.posErrorCount
+                            it.meaningErrorCount + it.posErrorCount
                     }
                 } else {
                     filtered.sortedBy { originalIndexMap[it.id] ?: 0 }
@@ -377,63 +540,34 @@ fun WordListScreen(
         }
     }
 
-    // 按章节分组
-    val groupedWords = remember(filteredWords, currentSortOrder) {
-        if (currentSortOrder == WordSortOrder.RANDOM_SHUFFLE) {
-            // 随机乱序模式下将所有随机排列的单词合并为一个整体清单展示
-            mapOf("随机排序列表" to filteredWords)
-        } else {
-            filteredWords.groupBy { (it.chapterName ?: "").ifBlank { "默认章节" } }
-        }
-    }
-
-    // 自动滚动锚定恢复 (模块四 & 任务一)
-    // 当从听写返回或进入词书且开启了“记住上次选词与列表位置”时，精准滚动并留出上方 2 行视野
+    // 自动滚动至上次锚点词
     LaunchedEffect(filteredWords.size, selectedAnchorWordId, rememberPosition) {
         if (!rememberPosition || selectedAnchorWordId == null || filteredWords.isEmpty()) return@LaunchedEffect
         if (!hasScrolledToInitialAnchor) {
-            var itemIndexInLazyColumn = 0
-            for ((_, wordsInChapter) in groupedWords) {
-                itemIndexInLazyColumn++ // 分组 Header 项
-                val idxInGroup = wordsInChapter.indexOfFirst { it.id == selectedAnchorWordId }
-                if (idxInGroup >= 0) {
-                    val targetIndex = itemIndexInLazyColumn + idxInGroup
-                    val scrollTarget = (targetIndex - 2).coerceAtLeast(0)
-                    lazyListState.scrollToItem(scrollTarget)
-                    hasScrolledToInitialAnchor = true
-                    break
-                }
-                itemIndexInLazyColumn += wordsInChapter.size
+            val targetIdx = filteredWords.indexOfFirst { it.id == selectedAnchorWordId }
+            if (targetIdx >= 0) {
+                lazyListState.scrollToItem((targetIdx - 2).coerceAtLeast(0))
+                hasScrolledToInitialAnchor = true
             }
         }
     }
 
-    // 所见即所得精准动态 TXT 导出 Launcher (模块五)
     val exportTxtLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("text/plain")
     ) { uri: Uri? ->
         if (uri != null) {
             scope.launch {
                 try {
-                    val sb = StringBuilder()
-                    val exportGroups = filteredWords.groupBy { (it.chapterName ?: "").ifBlank { "默认章节" } }
-                    exportGroups.forEach { (chapterName, wordsInChapter) ->
-                        sb.append("#$chapterName\n")
-                        wordsInChapter.forEach { word ->
-                            val text = word.word.trim()
-                            val pos = if (word.partOfSpeech.isNotBlank()) "${word.partOfSpeech} " else ""
-                            val meaning = (word.meaning ?: "").trim()
-                            sb.append("$text|$pos$meaning\n")
+                    val content = buildExportTxtContent(filteredWords)
+                    withContext(Dispatchers.IO) {
+                        context.contentResolver.openOutputStream(uri)?.use { os ->
+                            BufferedWriter(OutputStreamWriter(os, StandardCharsets.UTF_8)).use { writer ->
+                                writer.write(content)
+                                writer.flush()
+                            }
                         }
-                        sb.append("\n")
                     }
-
-                    context.contentResolver.openOutputStream(uri)?.use { os ->
-                        val writer = BufferedWriter(OutputStreamWriter(os, StandardCharsets.UTF_8))
-                        writer.write(sb.toString())
-                        writer.flush()
-                    }
-                    Toast.makeText(context, "成功导出 ${filteredWords.size} 个词条到 TXT 文件", Toast.LENGTH_LONG).show()
+                    Toast.makeText(context, "已导出 ${filteredWords.size} 词到 TXT", Toast.LENGTH_LONG).show()
                 } catch (e: Exception) {
                     Toast.makeText(context, "导出失败: ${e.message}", Toast.LENGTH_SHORT).show()
                 }
@@ -441,915 +575,1663 @@ fun WordListScreen(
         }
     }
 
-    Box(
+    Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(DarkBackground)
+            .background(palette.appBg)
             .statusBarsPadding()
             .navigationBarsPadding()
     ) {
-        Column(modifier = Modifier.fillMaxSize()) {
-            // 1. 顶部标题栏
-            WordListTopBar(
-                title = safeWordbookTitle,
-                isMeaningVisible = isMeaningVisible,
-                onBack = onBack,
-                onToggleSearch = { isSearchActive = !isSearchActive },
-                onToggleMeaning = {
-                    val newVisible = !isMeaningVisible
-                    DisplaySettingsRepository.setMeaningVisible(context, newVisible)
-                    Toast.makeText(
-                        context,
-                        if (newVisible) "已显示中文释义与词性" else "已隐藏释义与词性 (纯净默写模式)",
-                        Toast.LENGTH_SHORT
-                    ).show()
+        // A. TOP NAVIGATION BAR (52.dp)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(52.dp)
+                .padding(horizontal = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                FlatCircleIconBtn(
+                    palette = palette,
+                    isActive = false,
+                    onClick = onBack
+                ) {
+                    DictBackArrowIcon(color = palette.inkPrimary)
                 }
-            )
-
-            // 搜索框（若激活）
-            if (isSearchActive) {
-                OutlinedTextField(
-                    value = searchQuery,
-                    onValueChange = { searchQuery = it },
-                    placeholder = { Text("搜索单词或释义...", color = TextMuted) },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 6.dp),
-                    singleLine = true,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = AccentOrange,
-                        unfocusedBorderColor = CardBorder,
-                        focusedTextColor = TextPrimary,
-                        unfocusedTextColor = TextPrimary
-                    )
+                Text(
+                    text = safeWordbookTitle,
+                    color = palette.inkPrimary,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
 
-            // 2. 二级状态筛选胶囊栏 (全部 | 未学习 | 复习中 | 错误单词 | 已标熟)
-            SegmentedStatusFilterRow(
-                selectedIndex = selectedStatusIndex,
-                onSelectIndex = { selectedStatusIndex = it }
-            )
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            // 3. 单元筛选控制行 + 排序切换按钮 (模块三 & 模块二)
-            val totalChaptersCount = if (mergedChapters.isNotEmpty()) mergedChapters.size else groupedWords.keys.size
-            ChapterFilterAndSortControlRow(
-                totalChaptersCount = totalChaptersCount,
-                selectedChaptersCount = selectedChapterIds.size,
-                filteredWordsCount = filteredWords.size,
-                isFiltered = selectedChapterIds.isNotEmpty(),
-                isErrorWordsTab = (selectedStatusIndex == 3),
-                sortOrder = currentSortOrder,
-                onRowClick = { showChapterSelector = true },
-                onClearFilter = {
-                    selectedChapterIds = emptySet()
-                    selectedAnchorWordId = null
-                    WordListFilterStateStore.clearFilter(context, wordbook.id)
-                },
-                onSelectSortOrder = { newSort ->
-                    if (newSort == WordSortOrder.RANDOM_SHUFFLE) {
-                        randomSeedKey++
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlatCircleIconBtn(
+                    palette = palette,
+                    isActive = isSearchActive,
+                    onClick = {
+                        isSearchActive = !isSearchActive
+                        if (!isSearchActive && searchQuery.isNotBlank()) {
+                            searchQuery = ""
+                        }
                     }
-                    currentSortOrder = newSort
-                    val sortTip = when (newSort) {
-                        WordSortOrder.BOOK_ORIGINAL -> "已切换为 1. 默认排序 (原书顺序)"
-                        WordSortOrder.ALPHA_ASC -> "已切换为 2. A 到 Z 正序"
-                        WordSortOrder.ALPHA_DESC -> "已切换为 3. Z 到 A 倒序"
-                        WordSortOrder.RANDOM_SHUFFLE -> "已打乱列表为 4. 随机排序"
-                    }
-                    Toast.makeText(context, sortTip, Toast.LENGTH_SHORT).show()
-                }
-            )
-
-            Spacer(modifier = Modifier.height(6.dp))
-
-            // 4. 按章节或排序呈现的单词列表
-            if (isLoading) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f),
-                    contentAlignment = Alignment.Center
                 ) {
-                    CircularProgressIndicator(color = AccentOrange)
+                    DictSearchIcon(color = if (isSearchActive) palette.gold else palette.inkPrimary, sizeDp = 15)
+                }
+                FlatCircleIconBtn(
+                    palette = palette,
+                    isActive = !isMeaningVisible,
+                    onClick = {
+                        val nextVisible = !isMeaningVisible
+                        DisplaySettingsRepository.setMeaningVisible(context, nextVisible)
+                        Toast.makeText(
+                            context,
+                            if (nextVisible) "已恢复显示词性与释义" else "纯净默写模式：点击单行可偷看释义",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                ) {
+                    DictEyeIcon(
+                        isHidden = !isMeaningVisible,
+                        color = if (!isMeaningVisible) palette.gold else palette.inkPrimary
+                    )
+                }
+            }
+        }
+
+        // INLINE SEARCH BAR
+        AnimatedVisibility(visible = isSearchActive) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 16.dp, end = 16.dp, bottom = 8.dp)
+                    .height(36.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(palette.surface)
+                    .border(1.dp, if (searchQuery.isNotBlank()) palette.gold else palette.border, RoundedCornerShape(10.dp))
+                    .padding(horizontal = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp)
+            ) {
+                DictSearchIcon(color = palette.inkMuted, sizeDp = 14)
+                Box(modifier = Modifier.weight(1f)) {
+                    if (searchQuery.isEmpty()) {
+                        Text(
+                            text = "搜索单词、短语或中文释义...",
+                            color = palette.inkMuted,
+                            fontSize = 13.sp
+                        )
+                    }
+                    BasicTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        singleLine = true,
+                        textStyle = TextStyle(color = palette.inkPrimary, fontSize = 13.sp),
+                        cursorBrush = SolidColor(palette.gold),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                if (searchQuery.isNotEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .size(20.dp)
+                            .clickable { searchQuery = "" },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        DictCloseIcon(color = palette.inkMuted, sizeDp = 11)
+                    }
+                }
+            }
+        }
+
+        // B. STATUS FILTER STRIP (Compact 30.dp Pills with live counts)
+        val statusLabels = listOf("全部", "未学习", "复习中", "错误单词", "已标熟")
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            statusLabels.forEachIndexed { idx, label ->
+                val isSelected = selectedStatusIndex == idx
+                Row(
+                    modifier = Modifier
+                        .height(30.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(if (isSelected) palette.pillActiveBg else palette.surfaceSec)
+                        .border(
+                            1.dp,
+                            if (isSelected) palette.pillActiveBg else palette.border,
+                            RoundedCornerShape(999.dp)
+                        )
+                        .clickable { selectedStatusIndex = idx }
+                        .padding(horizontal = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = label,
+                        color = if (isSelected) palette.pillActiveInk else palette.inkSecondary,
+                        fontSize = 12.sp,
+                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                        maxLines = 1
+                    )
+                    Text(
+                        text = "${statusCounts[idx]}",
+                        style = TextStyle(
+                            fontFamily = FontFamily.Monospace,
+                            fontFeatureSettings = "tnum"
+                        ),
+                        color = if (isSelected) palette.pillActiveInk.copy(alpha = 0.72f) else palette.inkSecondary.copy(alpha = 0.72f),
+                        fontSize = 10.5.sp,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+
+        // C. 38.dp SWISS COMPACT CONTROL BAR + ANCHORED POPOVERS
+        val totalChapters = mergedChapters.size
+        val selectedCount = effectiveSelectedChapterIds.size
+        val unitTriggerLabel = when {
+            isUnitsClearedEmpty -> "已选 0 单元 · 0 词"
+            selectedChapterIds.isNotEmpty() -> "已选 $selectedCount 单元 · ${filteredWords.size} 词"
+            else -> "全部单元 · ${filteredWords.size} 词"
+        }
+        val sortShortLabel = when (currentSortOrder) {
+            WordSortOrder.BOOK_ORIGINAL -> "1. 原书顺序"
+            WordSortOrder.ALPHA_ASC -> "2. A→Z 正序"
+            WordSortOrder.ALPHA_DESC -> "3. Z→A 倒序"
+            WordSortOrder.RANDOM_SHUFFLE -> "4. 随机排序"
+        }
+
+        val popoverTopOffsetPx = with(density) { 36.dp.roundToPx() }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(38.dp)
+                .padding(horizontal = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            // 左侧：单元触发胶囊 + 24.dp × 重置键 + 锚定单元浮层
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Box {
+                    Row(
+                        modifier = Modifier
+                            .height(30.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(if (isUnitsFiltered) palette.goldTint else palette.surface)
+                            .border(
+                                1.dp,
+                                when {
+                                    openPopover == ActivePopover.UNIT -> palette.gold
+                                    isUnitsFiltered -> palette.goldBorder
+                                    else -> palette.border
+                                },
+                                RoundedCornerShape(999.dp)
+                            )
+                            .clickable {
+                                openPopover = if (openPopover == ActivePopover.UNIT) null else ActivePopover.UNIT
+                            }
+                            .padding(horizontal = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        DictFilterLinesIcon(
+                            color = if (isUnitsFiltered) palette.gold else palette.inkPrimary
+                        )
+                        Text(
+                            text = unitTriggerLabel,
+                            style = TextStyle(fontFeatureSettings = "tnum"),
+                            color = if (isUnitsFiltered) palette.gold else palette.inkPrimary,
+                            fontSize = 12.sp,
+                            fontWeight = if (isUnitsFiltered) FontWeight.SemiBold else FontWeight.Medium,
+                            maxLines = 1
+                        )
+                        DictChevronDownIcon(
+                            color = if (isUnitsFiltered) palette.gold else palette.inkPrimary
+                        )
+                    }
+
+                    // 48-Unit Lightweight Anchored Popover (NO dark scrim!)
+                    if (openPopover == ActivePopover.UNIT) {
+                        Popup(
+                            alignment = Alignment.TopStart,
+                            offset = IntOffset(0, popoverTopOffsetPx),
+                            onDismissRequest = { openPopover = null },
+                            properties = PopupProperties(focusable = true)
+                        ) {
+                            UnitAnchoredPopover(
+                                palette = palette,
+                                chapters = mergedChapters,
+                                effectiveSelectedIds = effectiveSelectedChapterIds,
+                                chapterProgressMap = chapterProgressMap,
+                                filteredWordsCount = filteredWords.size,
+                                viewMode = unitViewMode,
+                                unitSearch = unitSearchQuery,
+                                rangeMode = rangeMode,
+                                rangeStartIndex = rangeStartIndex,
+                                onSwitchViewMode = { unitViewMode = it },
+                                onUnitSearchChange = { unitSearchQuery = it },
+                                onBatchAll = {
+                                    rangeMode = false
+                                    rangeStartIndex = null
+                                    isUnitsClearedEmpty = false
+                                    selectedChapterIds = emptySet()
+                                },
+                                onBatchUnfinished = {
+                                    rangeMode = false
+                                    rangeStartIndex = null
+                                    val unfinished = mergedChapters.filter { ch ->
+                                        val (done, total) = chapterProgressMap[ch.id] ?: (0 to 0)
+                                        total == 0 || done < total
+                                    }.map { it.id }.toSet()
+                                    if (unfinished.isEmpty()) {
+                                        isUnitsClearedEmpty = true
+                                        selectedChapterIds = emptySet()
+                                    } else if (unfinished.size >= mergedChapters.size) {
+                                        isUnitsClearedEmpty = false
+                                        selectedChapterIds = emptySet()
+                                    } else {
+                                        isUnitsClearedEmpty = false
+                                        selectedChapterIds = unfinished
+                                    }
+                                },
+                                onToggleRangeMode = {
+                                    rangeMode = !rangeMode
+                                    rangeStartIndex = null
+                                },
+                                onCancelRangeMode = {
+                                    rangeMode = false
+                                    rangeStartIndex = null
+                                },
+                                onBatchClear = {
+                                    rangeMode = false
+                                    rangeStartIndex = null
+                                    isUnitsClearedEmpty = true
+                                    selectedChapterIds = emptySet()
+                                },
+                                onTapUnit = { idx, ch ->
+                                    if (rangeMode) {
+                                        val start = rangeStartIndex
+                                        if (start == null) {
+                                            rangeStartIndex = idx
+                                        } else {
+                                            val lo = minOf(start, idx)
+                                            val hi = maxOf(start, idx)
+                                            val picked = mergedChapters.subList(lo, hi + 1).map { it.id }.toSet()
+                                            if (picked.size >= mergedChapters.size) {
+                                                isUnitsClearedEmpty = false
+                                                selectedChapterIds = emptySet()
+                                            } else {
+                                                isUnitsClearedEmpty = false
+                                                selectedChapterIds = picked
+                                            }
+                                            rangeMode = false
+                                            rangeStartIndex = null
+                                            val loCode = "U" + String.format(Locale.US, "%02d", lo)
+                                            val hiCode = "U" + String.format(Locale.US, "%02d", hi)
+                                            Toast.makeText(
+                                                context,
+                                                "已连选 $loCode – $hiCode（共 ${picked.size} 单元）",
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                        }
+                                    } else {
+                                        val next = effectiveSelectedChapterIds.toMutableSet()
+                                        if (ch.id in next) next.remove(ch.id) else next.add(ch.id)
+                                        when {
+                                            next.isEmpty() -> {
+                                                isUnitsClearedEmpty = true
+                                                selectedChapterIds = emptySet()
+                                            }
+                                            next.size >= mergedChapters.size -> {
+                                                isUnitsClearedEmpty = false
+                                                selectedChapterIds = emptySet()
+                                            }
+                                            else -> {
+                                                isUnitsClearedEmpty = false
+                                                selectedChapterIds = next
+                                            }
+                                        }
+                                    }
+                                },
+                                onDone = { openPopover = null }
+                            )
+                        }
+                    }
+                }
+
+                if (isUnitsFiltered) {
+                    Box(
+                        modifier = Modifier
+                            .size(24.dp)
+                            .clip(CircleShape)
+                            .background(palette.surface)
+                            .border(1.dp, palette.border, CircleShape)
+                            .clickable {
+                                isUnitsClearedEmpty = false
+                                selectedChapterIds = emptySet()
+                                rangeMode = false
+                                rangeStartIndex = null
+                                Toast.makeText(context, "已恢复全部 $totalChapters 个单元", Toast.LENGTH_SHORT).show()
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        DictCloseIcon(color = palette.inkSecondary, sizeDp = 10)
+                    }
+                }
+            }
+
+            // 右侧：排序触发胶囊 + 锚定排序浮层
+            Box {
+                Row(
+                    modifier = Modifier
+                        .height(30.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(palette.surface)
+                        .border(
+                            1.dp,
+                            if (openPopover == ActivePopover.SORT) palette.gold else palette.border,
+                            RoundedCornerShape(999.dp)
+                        )
+                        .clickable {
+                            openPopover = if (openPopover == ActivePopover.SORT) null else ActivePopover.SORT
+                        }
+                        .padding(horizontal = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Text(
+                        text = sortShortLabel,
+                        color = palette.inkPrimary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1
+                    )
+                    DictChevronDownIcon(color = palette.inkPrimary)
+                }
+
+                if (openPopover == ActivePopover.SORT) {
+                    Popup(
+                        alignment = Alignment.TopEnd,
+                        offset = IntOffset(0, popoverTopOffsetPx),
+                        onDismissRequest = { openPopover = null },
+                        properties = PopupProperties(focusable = true)
+                    ) {
+                        SortAnchoredPopover(
+                            palette = palette,
+                            currentSortOrder = currentSortOrder,
+                            onSelectSort = { order ->
+                                if (order == WordSortOrder.RANDOM_SHUFFLE) {
+                                    randomOrderSeed++
+                                }
+                                currentSortOrder = order
+                                openPopover = null
+                            }
+                        )
+                    }
+                }
+            }
+        }
+        HorizontalDivider(thickness = 1.dp, color = palette.border)
+
+        // D. WORD LIST AREA ("06 · 极简纯词典")
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+        ) {
+            if (isLoading) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(color = palette.gold, strokeWidth = 2.dp)
                 }
             } else if (filteredWords.isEmpty()) {
-                val statusLabels = listOf("全部", "未学习", "复习中", "错误单词", "已标熟")
-                val currentStatusLabel = statusLabels.getOrElse(selectedStatusIndex) { "全部" }
-                val unmasteredInScope = scopeWordsIgnoreStatus.count { it.studyStatus != 3 && !(it.isInheritedMasteryCheck && it.studyStatus == 2) }
-                val inheritedFinalInScope = scopeWordsIgnoreStatus.count { it.isInheritedMasteryCheck && it.studyStatus == 2 }
-                val unlearnedInScope = scopeWordsIgnoreStatus.count { it.studyStatus == 0 }
-                val masteredInScope = scopeWordsIgnoreStatus.count { it.studyStatus == 3 }
-
-                Box(
+                Column(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f)
+                        .fillMaxSize()
                         .padding(horizontal = 24.dp),
-                    contentAlignment = Alignment.Center
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
                 ) {
-                    if (scopeWordsIgnoreStatus.isNotEmpty()) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Text(
-                                text = "当前【$currentStatusLabel】筛选下暂无单词",
-                                color = TextPrimary,
-                                fontSize = 16.sp,
-                                fontWeight = FontWeight.Bold,
-                                textAlign = TextAlign.Center
-                            )
-                            val inheritedTip = if (inheritedFinalInScope > 0) "\n另有 $inheritedFinalInScope 个曾标熟词已免复学直入【熟词终检】。" else ""
-                            Text(
-                                text = "所选范围共有 ${scopeWordsIgnoreStatus.size} 词（未学习 $unlearnedInScope 词 · 已标熟 $masteredInScope 词）。$inheritedTip",
-                                color = TextSecondary,
-                                fontSize = 13.sp,
-                                lineHeight = 19.sp,
-                                textAlign = TextAlign.Center
-                            )
-                            Spacer(modifier = Modifier.height(2.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                if (unmasteredInScope > 0 && selectedStatusIndex != 0) {
-                                    Button(
-                                        onClick = { selectedStatusIndex = 0 },
-                                        colors = ButtonDefaults.buttonColors(containerColor = AccentOrange),
-                                        shape = RoundedCornerShape(20.dp)
-                                    ) {
-                                        Text(
-                                            text = "切换到「全部」($unmasteredInScope 词)",
-                                            color = DarkBackground,
-                                            fontSize = 12.5.sp,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                    }
-                                }
-                                if (unlearnedInScope > 0 && selectedStatusIndex != 1) {
-                                    OutlinedButton(
-                                        onClick = { selectedStatusIndex = 1 },
-                                        shape = RoundedCornerShape(20.dp),
-                                        colors = ButtonDefaults.outlinedButtonColors(contentColor = AccentOrange)
-                                    ) {
-                                        Text(
-                                            text = "只看「未学习」($unlearnedInScope 词)",
-                                            fontSize = 12.5.sp,
-                                            fontWeight = FontWeight.SemiBold
-                                        )
-                                    }
-                                } else if (masteredInScope > 0 && selectedStatusIndex != 4) {
-                                    Button(
-                                        onClick = { selectedStatusIndex = 4 },
-                                        colors = ButtonDefaults.buttonColors(containerColor = AccentOrange),
-                                        shape = RoundedCornerShape(20.dp)
-                                    ) {
-                                        Text(
-                                            text = "查看「已标熟」($masteredInScope 词)",
-                                            color = DarkBackground,
-                                            fontSize = 12.5.sp,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    } else if (allWords.isNotEmpty() && (selectedChapterIds.isNotEmpty() || searchQuery.isNotBlank())) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Text(
-                                text = "当前筛选条件下暂无匹配单词",
-                                color = TextPrimary,
-                                fontSize = 16.sp,
-                                fontWeight = FontWeight.Bold,
-                                textAlign = TextAlign.Center
-                            )
-                            Text(
-                                text = "本书实际共有 ${allWords.size} 个词条，您可以清除筛选条件以查看全部词汇。",
-                                color = TextSecondary,
-                                fontSize = 13.sp,
-                                lineHeight = 19.sp,
-                                textAlign = TextAlign.Center
-                            )
-                            Button(
-                                onClick = {
+                    Text(
+                        text = "当前筛选条件下暂无单词",
+                        color = palette.inkMuted,
+                        fontSize = 13.5.sp,
+                        textAlign = TextAlign.Center
+                    )
+                    if (isUnitsFiltered || searchQuery.isNotBlank() || selectedStatusIndex != 0) {
+                        Spacer(modifier = Modifier.height(14.dp))
+                        Box(
+                            modifier = Modifier
+                                .height(32.dp)
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(palette.goldTint)
+                                .border(1.dp, palette.gold, RoundedCornerShape(999.dp))
+                                .clickable {
+                                    isUnitsClearedEmpty = false
                                     selectedChapterIds = emptySet()
                                     searchQuery = ""
                                     selectedStatusIndex = 0
                                     WordListFilterStateStore.clearFilter(context, wordbook.id)
-                                },
-                                colors = ButtonDefaults.buttonColors(containerColor = AccentOrange),
-                                shape = RoundedCornerShape(20.dp)
-                            ) {
-                                Text(
-                                    text = "清除筛选（查看全部 ${allWords.size} 词）",
-                                    color = DarkBackground,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
+                                }
+                                .padding(horizontal = 14.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = if (isUnitsFiltered) "恢复全部单元" else "清除筛选",
+                                color = palette.gold,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
                         }
-                    } else {
-                        Text(
-                            text = "暂无匹配的单词",
-                            color = TextSecondary,
-                            fontSize = 15.sp
-                        )
                     }
                 }
             } else {
                 LazyColumn(
                     state = lazyListState,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f)
-                        .padding(horizontal = 16.dp)
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(bottom = 16.dp)
                 ) {
-                    groupedWords.forEach { (chapterName, wordsInChapter) ->
-                        // 分组头
-                        item(key = "header_$chapterName", contentType = "chapter_header") {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(top = 16.dp, bottom = 8.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = "$chapterName  ${wordsInChapter.size}词",
-                                    color = TextSecondary,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Medium
-                                )
-                            }
-                        }
-
-                        // 章节内的单词列表
-                        items(
-                            items = wordsInChapter,
-                            key = { item -> item.id },
-                            contentType = { "word_item" }
-                        ) { wordItem ->
-                            val isPlaying = (playingWordId == wordItem.id)
-                            val isSelectedAnchor = (selectedAnchorWordId == wordItem.id)
-
-                            WordRowItem(
-                                wordItem = wordItem,
-                                isMeaningVisible = isMeaningVisible,
-                                hideGradingRecords = hideGradingRecords,
-                                showErrorStatsBadge = showErrorStatsBadge,
-                                showConsecutiveCorrect = showConsecutiveCorrect,
-                                targetConsecutiveCorrect = targetConsecutiveCorrect,
-                                isPlaying = isPlaying,
-                                isSelectedAnchor = isSelectedAnchor,
-                                onClick = {
-                                    // 模块四：手点选中单词，呈现半透明发白高亮反馈，并取消上一条朗读、安全播放当前点击词条
-                                    selectedAnchorWordId = wordItem.id
-                                    if (rememberPosition) {
-                                        WordListFilterStateStore.saveLastSelectedWord(
-                                            context = context,
-                                            wordbookId = wordbook.id,
-                                            wordId = wordItem.id,
-                                            scrollIndex = lazyListState.firstVisibleItemIndex,
-                                            scrollOffset = lazyListState.firstVisibleItemScrollOffset
-                                        )
-                                    }
-                                    playingWordId = wordItem.id
-                                    currentPlayJob?.cancel()
-                                    currentPlayJob = scope.launch(Dispatchers.IO) {
-                                        try {
-                                            val wText = wordItem.word.trim()
-                                            if (wText.contains(" ")) {
-                                                // 短语优先走带内存缓存的阻塞式播放，在 IO 线程执行彻底不卡 UI，且二次点击 0ms 秒播
-                                                SherpaTtsEngineManager.synthesizeAndPlayBlocking(wText)
-                                            } else {
-                                                SherpaTtsEngineManager.speakWithFallback(context, wordItem.word)
-                                            }
-                                        } catch (e: Exception) {
-                                            e.printStackTrace()
-                                        } finally {
-                                            withContext(Dispatchers.Main) {
-                                                if (playingWordId == wordItem.id) {
-                                                    playingWordId = null
-                                                }
+                    items(
+                        items = filteredWords,
+                        key = { it.id },
+                        contentType = { "dict_row" }
+                    ) { wordItem ->
+                        val unitCode = chapterCodeMap.first[wordItem.chapterId]
+                            ?: chapterCodeMap.second[wordItem.chapterName.trim()]
+                            ?: ""
+                        MinimalDictionaryRow(
+                            wordItem = wordItem,
+                            unitCode = unitCode,
+                            palette = palette,
+                            isMeaningVisible = isMeaningVisible,
+                            isPeeked = wordItem.id in peekedWordIds,
+                            hideGradingRecords = hideGradingRecords,
+                            targetStreak = effectiveTargetStreak,
+                            isPlaying = playingWordId == wordItem.id,
+                            isSelectedAnchor = selectedAnchorWordId == wordItem.id,
+                            isFlashingLocate = locateFlashWordId == wordItem.id,
+                            onRowClick = {
+                                selectedAnchorWordId = wordItem.id
+                                if (rememberPosition) {
+                                    WordListFilterStateStore.saveLastSelectedWord(
+                                        context = context,
+                                        wordbookId = wordbook.id,
+                                        wordId = wordItem.id,
+                                        scrollIndex = lazyListState.firstVisibleItemIndex,
+                                        scrollOffset = lazyListState.firstVisibleItemScrollOffset
+                                    )
+                                }
+                                if (!isMeaningVisible && wordItem.id !in peekedWordIds) {
+                                    peekedWordIds = peekedWordIds + wordItem.id
+                                    return@MinimalDictionaryRow
+                                }
+                                playingWordId = wordItem.id
+                                currentPlayJob?.cancel()
+                                currentPlayJob = scope.launch(Dispatchers.IO) {
+                                    try {
+                                        val wText = wordItem.word.trim()
+                                        if (wText.contains(" ")) {
+                                            SherpaTtsEngineManager.synthesizeAndPlayBlocking(wText)
+                                        } else {
+                                            SherpaTtsEngineManager.speakWithFallback(context, wordItem.word)
+                                        }
+                                    } catch (e: Exception) {
+                                        e.printStackTrace()
+                                    } finally {
+                                        withContext(Dispatchers.Main) {
+                                            if (playingWordId == wordItem.id) {
+                                                playingWordId = null
                                             }
                                         }
                                     }
-                                },
-                                onLongClick = {
-                                    activeActionWordItem = wordItem
                                 }
-                            )
-                        }
-                    }
-
-                    item(key = "footer_spacer") {
-                        Spacer(modifier = Modifier.height(100.dp))
+                            },
+                            onTogglePeek = {
+                                peekedWordIds = if (wordItem.id in peekedWordIds) {
+                                    peekedWordIds - wordItem.id
+                                } else {
+                                    peekedWordIds + wordItem.id
+                                }
+                            },
+                            onSpeakerClick = {
+                                selectedAnchorWordId = wordItem.id
+                                playingWordId = wordItem.id
+                                currentPlayJob?.cancel()
+                                currentPlayJob = scope.launch(Dispatchers.IO) {
+                                    try {
+                                        val wText = wordItem.word.trim()
+                                        if (wText.contains(" ")) {
+                                            SherpaTtsEngineManager.synthesizeAndPlayBlocking(wText)
+                                        } else {
+                                            SherpaTtsEngineManager.speakWithFallback(context, wordItem.word)
+                                        }
+                                    } catch (e: Exception) {
+                                        e.printStackTrace()
+                                    } finally {
+                                        withContext(Dispatchers.Main) {
+                                            if (playingWordId == wordItem.id) {
+                                                playingWordId = null
+                                            }
+                                        }
+                                    }
+                                }
+                            },
+                            onLongClick = { activeActionWordItem = wordItem }
+                        )
                     }
                 }
             }
         }
 
-        // 5. 底部悬浮毛玻璃胶囊工具栏
-        FloatingBottomCapsuleBar(
+        // E. FIXED FLAT BOTTOM ACTION BAR (60.dp)
+        HorizontalDivider(thickness = 1.dp, color = palette.border)
+        Row(
             modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .padding(bottom = 24.dp, start = 20.dp, end = 20.dp),
-            onDictationClick = {
-                val targetWords = if (filteredWords.isNotEmpty()) filteredWords else allWords
-                if (targetWords.isEmpty()) {
-                    Toast.makeText(context, "当前列表暂无单词可听写", Toast.LENGTH_SHORT).show()
-                } else {
-                    showDictationConfigSheet = true
+                .fillMaxWidth()
+                .height(60.dp)
+                .background(palette.appBg)
+                .padding(horizontal = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            // 开始听写 (Primary)
+            Row(
+                modifier = Modifier
+                    .weight(1.25f)
+                    .height(42.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(palette.primaryBtnBg)
+                    .border(1.dp, palette.primaryBtnBg, RoundedCornerShape(999.dp))
+                    .clickable {
+                        openPopover = null
+                        val targetWords = if (filteredWords.isNotEmpty()) filteredWords else allWords
+                        if (targetWords.isEmpty()) {
+                            Toast.makeText(context, "当前列表暂无单词可听写", Toast.LENGTH_SHORT).show()
+                        } else {
+                            showDictationSheet = true
+                        }
+                    },
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center
+            ) {
+                DictPlayTriangleIcon(color = palette.primaryBtnInk)
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = "开始听写",
+                    color = palette.primaryBtnInk,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1
+                )
+            }
+
+            // 导出 TXT (Secondary)
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(42.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(palette.surface)
+                    .border(1.dp, palette.border, RoundedCornerShape(999.dp))
+                    .clickable {
+                        openPopover = null
+                        if (filteredWords.isEmpty()) {
+                            Toast.makeText(context, "当前列表没有单词可导出", Toast.LENGTH_SHORT).show()
+                        } else {
+                            showExportSheet = true
+                        }
+                    },
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center
+            ) {
+                DictDownloadIcon(color = palette.inkPrimary)
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = "导出 TXT",
+                    color = palette.inkPrimary,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1
+                )
+            }
+
+            // 38.dp 圆形定位当前词按钮
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(CircleShape)
+                    .background(palette.surface)
+                    .border(1.dp, palette.gold, CircleShape)
+                    .clickable {
+                        if (selectedAnchorWordId.isNullOrBlank()) {
+                            Toast.makeText(context, "请先在列表中点击任意单词设置定位点", Toast.LENGTH_SHORT).show()
+                        } else {
+                            val targetIdx = filteredWords.indexOfFirst { it.id == selectedAnchorWordId }
+                            if (targetIdx >= 0) {
+                                locateFlashWordId = selectedAnchorWordId
+                                scope.launch {
+                                    lazyListState.animateScrollToItem((targetIdx - 2).coerceAtLeast(0))
+                                }
+                            } else {
+                                Toast.makeText(context, "当前筛选条件不含已定位单词", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                DictCrosshairIcon(color = palette.gold)
+            }
+        }
+    }
+
+    // ==================== 长按词条操作弹窗 (纯扁平，无 Emoji) ====================
+    val actionItem = activeActionWordItem
+    if (actionItem != null) {
+        AlertDialog(
+            onDismissRequest = { activeActionWordItem = null },
+            containerColor = palette.surface,
+            tonalElevation = 0.dp,
+            shape = RoundedCornerShape(16.dp),
+            title = {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = actionItem.word,
+                        color = palette.inkPrimary,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 18.sp
+                    )
+                    val p = actionItem.phonetic.trim()
+                    if (p.isNotBlank()) {
+                        Text(
+                            text = "[$p]",
+                            fontFamily = FontFamily.Monospace,
+                            color = palette.inkMuted,
+                            fontSize = 13.sp
+                        )
+                    }
                 }
             },
-            onExportClick = {
-                if (filteredWords.isEmpty()) {
-                    Toast.makeText(context, "当前列表没有单词可导出", Toast.LENGTH_SHORT).show()
-                } else {
-                    // 模块五：使用精准公式动态生成文件名
-                    val exportFileName = ExportFileNameGenerator.generate(
-                        wordbookTitle = safeWordbookTitle,
-                        selectedChapterIds = selectedChapterIds,
-                        allChapters = safeChapters
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlatDialogActionBtn(
+                        text = if (actionItem.studyStatus == 3) "取消标熟 (恢复学习)" else "标熟 (此词不再出现)",
+                        palette = palette,
+                        onClick = {
+                            val target = actionItem
+                            activeActionWordItem = null
+                            val newStatus = if (target.studyStatus == 3) 1 else 3
+                            allWords = allWords.map { if (it.id == target.id) it.copy(studyStatus = newStatus) else it }
+                            scope.launch {
+                                repository.updateWordStudyStatus(wordbook.id, target.id, newStatus)
+                                reloadWords()
+                                Toast.makeText(
+                                    context,
+                                    if (newStatus == 3) "已将 ${target.word} 标记为已标熟" else "已取消标熟: ${target.word}",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        }
                     )
-                    exportTxtLauncher.launch(exportFileName)
+                    FlatDialogActionBtn(
+                        text = "联网查音并记录",
+                        palette = palette,
+                        onClick = {
+                            val target = actionItem
+                            activeActionWordItem = null
+                            currentPlayJob?.cancel()
+                            Toast.makeText(context, "正在联网查询发音: ${target.word}...", Toast.LENGTH_SHORT).show()
+                            currentPlayJob = scope.launch(Dispatchers.IO) {
+                                val isUk = SherpaTtsEngineManager.isUkAccent()
+                                val res = DictionaryAudioFallback.fetchOnlinePronunciationAndRecord(context, target.word, isUk)
+                                val resolvedPhone = if (isUk) {
+                                    res.phoneticUk.ifBlank { res.phoneticUs }
+                                } else {
+                                    res.phoneticUs.ifBlank { res.phoneticUk }
+                                }
+                                if (resolvedPhone.isNotBlank()) {
+                                    repository.updateWordPhonetic(wordbook.id, target.id, resolvedPhone)
+                                    withContext(Dispatchers.Main) {
+                                        allWords = allWords.map {
+                                            if (it.id == target.id) it.copy(phonetic = resolvedPhone) else it
+                                        }
+                                    }
+                                }
+                                if (res.audioDownloaded) {
+                                    withContext(Dispatchers.Main) {
+                                        playingWordId = target.id
+                                        val phoneTip = if (resolvedPhone.isNotBlank()) " [$resolvedPhone]" else ""
+                                        Toast.makeText(context, "已联网记录真人发音: ${target.word}$phoneTip", Toast.LENGTH_SHORT).show()
+                                    }
+                                    DictionaryAudioFallback.playCachedAudioIfExists(context, target.word, isUk)
+                                    withContext(Dispatchers.Main) {
+                                        if (playingWordId == target.id) playingWordId = null
+                                    }
+                                } else {
+                                    withContext(Dispatchers.Main) {
+                                        val tip = res.errorMessage.ifBlank { "请检查网络后重试" }
+                                        Toast.makeText(context, "联网查音失败: $tip", Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                            }
+                        }
+                    )
+                    FlatDialogActionBtn(
+                        text = "复制单词",
+                        palette = palette,
+                        onClick = {
+                            val target = actionItem
+                            activeActionWordItem = null
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                            cm?.setPrimaryClip(ClipData.newPlainText("word", target.word))
+                            Toast.makeText(context, "已复制: ${target.word}", Toast.LENGTH_SHORT).show()
+                        }
+                    )
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { activeActionWordItem = null }) {
+                    Text("关闭", color = palette.inkSecondary)
                 }
             }
         )
+    }
 
-        // 5.1 右下角一键回到选中词 (📍) 快速定位悬浮按钮 (44.dp 圆形，位于胶囊工具栏上方 16.dp，即 bottom = 96.dp)
-        val isDarkTheme = LocalAppColors.current.isDark
-        Surface(
-            onClick = {
-                if (selectedAnchorWordId.isNullOrBlank()) {
-                    Toast.makeText(context, "当前未选中定位词，请先在列表中点击任意单词进行定位", Toast.LENGTH_SHORT).show()
-                } else {
-                    val targetIndex = run {
-                        var runningIdx = 0
-                        for ((_, wordsInCh) in groupedWords) {
-                            runningIdx++ // 章节标题占据 LazyColumn 1 项
-                            val idx = wordsInCh.indexOfFirst { it.id == selectedAnchorWordId }
-                            if (idx >= 0) return@run runningIdx + idx
-                            runningIdx += wordsInCh.size
-                        }
-                        null
-                    }
-                    if (targetIndex != null) {
-                        scope.launch {
-                            lazyListState.animateScrollToItem((targetIndex - 2).coerceAtLeast(0))
-                        }
-                    } else {
-                        Toast.makeText(context, "当前过滤模式下未找到选中的定位词", Toast.LENGTH_SHORT).show()
-                    }
-                }
-            },
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(end = 20.dp, bottom = 96.dp)
-                .size(44.dp)
-                .shadow(6.dp, CircleShape),
-            shape = CircleShape,
-            color = if (isDarkTheme) Color(0xFF262B40) else Color(0xFFFFFFFF),
-            border = if (isDarkTheme) BorderStroke(1.dp, CardBorder) else BorderStroke(1.dp, Color(0xFFE2E8F0))
-        ) {
-            Box(
-                modifier = Modifier.fillMaxSize(),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Default.MyLocation,
-                    contentDescription = "快速定位至选中词",
-                    tint = if (isDarkTheme) Color(0xFFF5A623) else Color(0xFFF59E0B),
-                    modifier = Modifier.size(22.dp)
-                )
-            }
+    // ==================== 1. 纯英文听写设置抽屉 (彻底删除「听释义」) ====================
+    if (showDictationSheet) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        val savedCfg = remember { DisplaySettingsRepository.getDictationConfig(context) }
+        var selectedFilter by remember { mutableIntStateOf(savedCfg.contentFilter) }
+        var selectedInterval by remember { mutableIntStateOf(savedCfg.intervalSeconds.let { if (it in listOf(2, 4, 6, 8)) it else 2 }) }
+
+        val rawTargetWords = if (filteredWords.isNotEmpty()) filteredWords else allWords
+        val nonInheritedTarget = rawTargetWords.filter { !(it.isInheritedMasteryCheck && it.studyStatus == 2) }
+        val baseTargetWords = if (selectedStatusIndex == 0 && nonInheritedTarget.isNotEmpty()) {
+            nonInheritedTarget
+        } else {
+            rawTargetWords
+        }
+        val filteredByType = when (selectedFilter) {
+            DictationConfig.FILTER_WORDS_ONLY -> baseTargetWords.filter { !it.word.trim().contains(" ") }
+            DictationConfig.FILTER_PHRASES_ONLY -> baseTargetWords.filter { it.word.trim().contains(" ") }
+            else -> baseTargetWords
         }
 
-        // 词条长按弹出多功能操作菜单
-        if (activeActionWordItem != null) {
-            val item = activeActionWordItem!!
-            AlertDialog(
-                onDismissRequest = { activeActionWordItem = null },
-                containerColor = CardBackground,
-                shape = RoundedCornerShape(16.dp),
-                title = {
-                    Column {
-                        Text(item.word, color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 18.sp)
-                        val p = (item.phonetic ?: "").trim()
-                        if (p.isNotBlank()) {
-                            Text("[$p]", color = TextMuted, fontSize = 13.sp)
+        val scopeDesc = when {
+            isUnitsClearedEmpty -> "已选 0 单元"
+            selectedChapterIds.isNotEmpty() -> "已选 ${selectedChapterIds.size} 单元"
+            else -> "全部 ${mergedChapters.size} 单元"
+        }
+
+        ModalBottomSheet(
+            onDismissRequest = { showDictationSheet = false },
+            sheetState = sheetState,
+            containerColor = palette.surface,
+            tonalElevation = 0.dp,
+            dragHandle = null,
+            shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
+        ) {
+            HorizontalDivider(thickness = 1.dp, color = palette.border)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 18.dp, vertical = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "听写设置",
+                        color = palette.inkPrimary,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Box(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(CircleShape)
+                            .background(palette.appBg)
+                            .border(1.dp, palette.border, CircleShape)
+                            .clickable { showDictationSheet = false },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        DictCloseIcon(color = palette.inkSecondary, sizeDp = 11)
+                    }
+                }
+
+                // 当前范围汇总条
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(palette.appBg)
+                        .border(1.dp, palette.border, RoundedCornerShape(10.dp))
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "当前范围：$scopeDesc",
+                        color = palette.inkSecondary,
+                        fontSize = 12.sp
+                    )
+                    Text(
+                        text = "共 ${filteredByType.size} 词",
+                        style = TextStyle(fontFeatureSettings = "tnum"),
+                        color = palette.gold,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
+                // 词条范围 (3列)
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "词条范围",
+                        color = palette.inkSecondary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf(
+                            DictationConfig.FILTER_WORDS_ONLY to "单词模式",
+                            DictationConfig.FILTER_PHRASES_ONLY to "短语专属",
+                            DictationConfig.FILTER_ALL to "混合模式"
+                        ).forEach { (filterVal, label) ->
+                            val active = selectedFilter == filterVal
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(36.dp)
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .background(if (active) palette.pillActiveBg else palette.appBg)
+                                    .border(
+                                        1.dp,
+                                        if (active) palette.pillActiveBg else palette.border,
+                                        RoundedCornerShape(9.dp)
+                                    )
+                                    .clickable { selectedFilter = filterVal },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = label,
+                                    color = if (active) palette.pillActiveInk else palette.inkSecondary,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium
+                                )
+                            }
                         }
                     }
-                },
-                text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(
-                            onClick = {
-                                val target = item
-                                activeActionWordItem = null
-                                val newStatus = if (target.studyStatus == 3) 1 else 3
-                                allWords = allWords.map { if (it.id == target.id) it.copy(studyStatus = newStatus) else it }
-                                scope.launch {
-                                    repository.updateWordStudyStatus(wordbook.id, target.id, newStatus)
-                                    reloadWords()
-                                    Toast.makeText(
-                                        context,
-                                        if (newStatus == 3) "✅ 已将 ${target.word} 标记为已标熟" else "已取消标熟: ${target.word}",
-                                        Toast.LENGTH_SHORT
-                                    ).show()
-                                }
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                            colors = ButtonDefaults.buttonColors(containerColor = CardHighlight)
-                        ) {
-                            Text(
-                                text = if (item.studyStatus == 3) "取消标熟 (恢复学习)" else "✓ 标熟 (此词不再出现)",
-                                color = TextPrimary
+                }
+
+                // 播放间隔 (4列)
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "播放间隔",
+                        color = palette.inkSecondary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf(2, 4, 6, 8).forEach { sec ->
+                            val active = selectedInterval == sec
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(36.dp)
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .background(if (active) palette.pillActiveBg else palette.appBg)
+                                    .border(
+                                        1.dp,
+                                        if (active) palette.pillActiveBg else palette.border,
+                                        RoundedCornerShape(9.dp)
+                                    )
+                                    .clickable { selectedInterval = sec },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "${sec}秒",
+                                    color = if (active) palette.pillActiveInk else palette.inkSecondary,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // 启动纯英文听写大按钮 (强制 mode = 0)
+                Button(
+                    onClick = {
+                        if (filteredByType.isEmpty()) {
+                            Toast.makeText(context, "当前词条范围下暂无单词或短语", Toast.LENGTH_SHORT).show()
+                            return@Button
+                        }
+                        showDictationSheet = false
+                        val finalConfig = savedCfg.copy(
+                            mode = 0,
+                            contentFilter = selectedFilter,
+                            intervalSeconds = selectedInterval
+                        )
+                        DisplaySettingsRepository.updateDictationConfig(context, finalConfig)
+                        val isRandom = finalConfig.isRandomOrder || (currentSortOrder == WordSortOrder.RANDOM_SHUFFLE)
+                        val sessionMode = if (isRandom) "RANDOM" else "SEQUENTIAL"
+                        val finalOrdered = if (finalConfig.isRandomOrder) filteredByType.shuffled() else filteredByType
+                        val anchorIndex = if (finalConfig.isRandomOrder) {
+                            0
+                        } else {
+                            DictationConfig.resolveSmartStartIndex(
+                                fullOrderedList = baseTargetWords,
+                                filteredList = finalOrdered,
+                                anchorWordId = selectedAnchorWordId
                             )
                         }
+                        onStartDictationSession(finalConfig, finalOrdered, anchorIndex, baseTargetWords, sessionMode)
+                    },
+                    enabled = filteredByType.isNotEmpty(),
+                    shape = RoundedCornerShape(999.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = palette.primaryBtnBg,
+                        contentColor = palette.primaryBtnInk,
+                        disabledContainerColor = palette.primaryBtnBg.copy(alpha = 0.35f),
+                        disabledContentColor = palette.primaryBtnInk.copy(alpha = 0.65f)
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(44.dp)
+                ) {
+                    Text(
+                        text = "开始英文听写 (${filteredByType.size} 词)",
+                        style = TextStyle(fontFeatureSettings = "tnum"),
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        }
+    }
 
-                        Button(
-                            onClick = {
-                                val target = item
-                                activeActionWordItem = null
-                                currentPlayJob?.cancel()
-                                Toast.makeText(context, "正在联网查询发音: ${target.word}...", Toast.LENGTH_SHORT).show()
-                                currentPlayJob = scope.launch(Dispatchers.IO) {
-                                    val isUk = SherpaTtsEngineManager.isUkAccent()
-                                    val res = com.k2fsa.sherpa.onnx.dictation.engine.DictionaryAudioFallback
-                                        .fetchOnlinePronunciationAndRecord(context, target.word, isUk)
-                                    val resolvedPhone = if (isUk) {
-                                        res.phoneticUk.ifBlank { res.phoneticUs }
-                                    } else {
-                                        res.phoneticUs.ifBlank { res.phoneticUk }
-                                    }
-                                    if (resolvedPhone.isNotBlank()) {
-                                        repository.updateWordPhonetic(wordbook.id, target.id, resolvedPhone)
-                                        withContext(Dispatchers.Main) {
-                                            allWords = allWords.map {
-                                                if (it.id == target.id) it.copy(phonetic = resolvedPhone) else it
-                                            }
-                                        }
-                                    }
-                                    if (res.audioDownloaded) {
-                                        withContext(Dispatchers.Main) {
-                                            playingWordId = target.id
-                                            val phoneTip = if (resolvedPhone.isNotBlank()) " [$resolvedPhone]" else ""
-                                            Toast.makeText(context, "✅ 已联网记录真人发音: ${target.word}$phoneTip", Toast.LENGTH_SHORT).show()
-                                        }
-                                        com.k2fsa.sherpa.onnx.dictation.engine.DictionaryAudioFallback
-                                            .playCachedAudioIfExists(context, target.word, isUk)
-                                        withContext(Dispatchers.Main) {
-                                            if (playingWordId == target.id) playingWordId = null
-                                        }
-                                    } else {
-                                        withContext(Dispatchers.Main) {
-                                            val tip = res.errorMessage.ifBlank { "请检查网络后重试" }
-                                            Toast.makeText(context, "联网查音失败: $tip", Toast.LENGTH_SHORT).show()
-                                        }
-                                    }
-                                }
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                            colors = ButtonDefaults.buttonColors(containerColor = CardHighlight)
-                        ) {
-                            Text("🌐 联网查音并记录", color = TextPrimary)
-                        }
+    // ==================== 2. 导出 TXT 预览与下载抽屉 ====================
+    if (showExportSheet) {
+        val exportSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        val previewText = remember(filteredWords) { buildExportTxtContent(filteredWords) }
 
-                        Button(
-                            onClick = {
-                                val target = item
-                                activeActionWordItem = null
-                                val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
-                                cm?.setPrimaryClip(android.content.ClipData.newPlainText("word", target.word))
-                                Toast.makeText(context, "已复制: ${target.word}", Toast.LENGTH_SHORT).show()
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                            colors = ButtonDefaults.buttonColors(containerColor = CardHighlight)
-                        ) {
-                            Text("📋 复制单词", color = TextPrimary)
-                        }
-                    }
-                },
-                confirmButton = {},
-                dismissButton = {
-                    TextButton(onClick = { activeActionWordItem = null }) {
-                        Text("关闭", color = TextSecondary)
+        ModalBottomSheet(
+            onDismissRequest = { showExportSheet = false },
+            sheetState = exportSheetState,
+            containerColor = palette.surface,
+            tonalElevation = 0.dp,
+            dragHandle = null,
+            shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
+        ) {
+            HorizontalDivider(thickness = 1.dp, color = palette.border)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 18.dp, vertical = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "导出 TXT (${filteredWords.size} 词)",
+                        style = TextStyle(fontFeatureSettings = "tnum"),
+                        color = palette.inkPrimary,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Box(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(CircleShape)
+                            .background(palette.appBg)
+                            .border(1.dp, palette.border, CircleShape)
+                            .clickable { showExportSheet = false },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        DictCloseIcon(color = palette.inkSecondary, sizeDp = 11)
                     }
                 }
-            )
-        }
 
-        // 听写设置弹窗 (支持从选中词锚点开始听写，并为错误单词标签展示专项弱项提示)
-        if (showDictationConfigSheet) {
-            val rawTargetWords = if (filteredWords.isNotEmpty()) filteredWords else allWords
-            val inheritedInTarget = rawTargetWords.count { it.isInheritedMasteryCheck && it.studyStatus == 2 }
-            val nonInheritedTarget = rawTargetWords.filter { !(it.isInheritedMasteryCheck && it.studyStatus == 2) }
-            val targetWords = if (selectedStatusIndex == 0 && nonInheritedTarget.isNotEmpty()) {
-                nonInheritedTarget
-            } else {
-                rawTargetWords
-            }
-            val planSummary = if (selectedStatusIndex == 3) {
-                "🎯 专项弱项听写：当前已锁定【错误单词】标签，将对 ${targetWords.size} 个历史错词进行专项听写"
-            } else if (selectedChapterIds.isNotEmpty()) {
-                val skipNote = if (selectedStatusIndex == 0 && inheritedInTarget > 0 && nonInheritedTarget.isNotEmpty()) {
-                    "（已自动跳过 $inheritedInTarget 个直入【熟词终检】词）"
-                } else ""
-                "📚 单元听写：已选 ${selectedChapterIds.size} 个单元，共 ${targetWords.size} 个单词$skipNote"
-            } else if (selectedStatusIndex == 0 && inheritedInTarget > 0 && nonInheritedTarget.isNotEmpty()) {
-                "✨ 本次将听写 ${targetWords.size} 个在学词条（另有 $inheritedInTarget 个曾标熟词已免复学直入【熟词终检】）"
-            } else {
-                null
-            }
+                OutlinedTextField(
+                    value = previewText,
+                    onValueChange = {},
+                    readOnly = true,
+                    textStyle = TextStyle(
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.5.sp,
+                        lineHeight = 18.sp
+                    ),
+                    shape = RoundedCornerShape(10.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = palette.appBg,
+                        unfocusedContainerColor = palette.appBg,
+                        focusedBorderColor = palette.border,
+                        unfocusedBorderColor = palette.border,
+                        focusedTextColor = palette.inkPrimary,
+                        unfocusedTextColor = palette.inkPrimary
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(200.dp)
+                )
 
-            DictationConfigBottomSheet(
-                planSummaryText = planSummary,
-                onDismiss = { showDictationConfigSheet = false },
-                onStartDictation = { config ->
-                    showDictationConfigSheet = false
-                    if (targetWords.isEmpty()) {
-                        Toast.makeText(context, "当前列表暂无单词可听写", Toast.LENGTH_SHORT).show()
-                        return@DictationConfigBottomSheet
-                    }
-                    val filteredByType = when (config.contentFilter) {
-                        DictationConfig.FILTER_WORDS_ONLY -> targetWords.filter { !it.word.trim().contains(" ") }
-                        DictationConfig.FILTER_PHRASES_ONLY -> targetWords.filter { it.word.trim().contains(" ") }
-                        else -> targetWords
-                    }
-                    if (filteredByType.isEmpty()) {
-                        if (config.contentFilter == DictationConfig.FILTER_PHRASES_ONLY) {
-                            Toast.makeText(context, "当前单元暂无短语/词组，请切换为【📘 单词模式】", Toast.LENGTH_SHORT).show()
-                        } else {
-                            Toast.makeText(context, "当前选择下没有符合条件的单词/短语", Toast.LENGTH_SHORT).show()
-                        }
-                        return@DictationConfigBottomSheet
-                    }
-                    val isRandom = config.isRandomOrder || (currentSortOrder == WordSortOrder.RANDOM_SHUFFLE)
-                    val sessionMode = if (isRandom) "RANDOM" else "SEQUENTIAL"
-                    val finalFiltered = if (config.isRandomOrder) filteredByType.shuffled() else filteredByType
-                    val anchorIndex = if (config.isRandomOrder) {
-                        0
-                    } else {
-                        DictationConfig.resolveSmartStartIndex(
-                            fullOrderedList = targetWords,
-                            filteredList = finalFiltered,
-                            anchorWordId = selectedAnchorWordId
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(40.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(palette.primaryBtnBg)
+                            .clickable {
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                cm?.setPrimaryClip(ClipData.newPlainText("wordbook_export", previewText))
+                                Toast.makeText(context, "已复制全部词条", Toast.LENGTH_SHORT).show()
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "复制全部",
+                            color = palette.primaryBtnInk,
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.SemiBold
                         )
                     }
 
-                    onStartDictationSession(config, finalFiltered, anchorIndex, targetWords, sessionMode)
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(40.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(palette.surface)
+                            .border(1.dp, palette.border, RoundedCornerShape(999.dp))
+                            .clickable {
+                                showExportSheet = false
+                                val exportFileName = ExportFileNameGenerator.generate(
+                                    wordbookTitle = safeWordbookTitle,
+                                    selectedChapterIds = selectedChapterIds,
+                                    allChapters = safeChapters
+                                )
+                                exportTxtLauncher.launch(exportFileName)
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "下载 .txt",
+                            color = palette.inkPrimary,
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
                 }
-            )
-        }
-
-        // 章节筛选弹窗（自动合并书内元信息章节与词条中的全部真实章节）
-        val dialogChapters = remember(mergedChapters, groupedWords) {
-            if (mergedChapters.isNotEmpty()) mergedChapters
-            else groupedWords.keys.mapIndexed { idx, name ->
-                ChapterInfo(
-                    id = "ch_dyn_$idx",
-                    name = name,
-                    wordCount = groupedWords[name]?.size ?: 0
-                )
             }
-        }
-
-        val chapterProgressMap = remember(allWords, dialogChapters) {
-            val groupedById = allWords.groupBy { it.chapterId }
-            val groupedByName = allWords.groupBy { it.chapterName.trim() }
-            dialogChapters.associate { ch ->
-                val list = groupedById[ch.id].takeUnless { it.isNullOrEmpty() }
-                    ?: groupedByName[ch.name.trim()].orEmpty()
-                val total = if (list.isNotEmpty()) list.size else ch.wordCount
-                val remaining = if (list.isNotEmpty()) list.count { it.studyStatus != 3 } else (ch.wordCount - ch.learnedCount).coerceAtLeast(0)
-                ch.id to Pair(remaining, total)
-            }
-        }
-
-        if (showChapterSelector) {
-            val statusLabels = listOf("全部", "未学习", "复习中", "错误单词", "已标熟")
-            ChapterSelectorDialog(
-                chapters = dialogChapters,
-                selectedChapterIds = selectedChapterIds,
-                chapterProgressMap = chapterProgressMap,
-                activeStatusLabel = statusLabels.getOrNull(selectedStatusIndex),
-                onDismiss = { showChapterSelector = false },
-                onConfirm = { selectedIds ->
-                    selectedChapterIds = selectedIds
-                    showChapterSelector = false
-                }
-            )
         }
     }
 }
 
+private fun buildExportTxtContent(words: List<WordItem>): String {
+    val sb = StringBuilder()
+    val exportGroups = words.groupBy { it.chapterName.ifBlank { "默认章节" } }
+    exportGroups.forEach { (chapterName, wordsInChapter) ->
+        sb.append("#").append(chapterName).append('\n')
+        wordsInChapter.forEach { word ->
+            val text = word.word.trim()
+            val pos = if (word.partOfSpeech.isNotBlank()) "${word.partOfSpeech} " else ""
+            val meaning = word.meaning.trim()
+            sb.append(text).append('|').append(pos).append(meaning).append('\n')
+        }
+        sb.append('\n')
+    }
+    return sb.toString().trimEnd()
+}
+
 /**
- * 顶部导航栏
+ * 48 单元轻量锚定浮层 (Anchored Popover，零黑幕遮罩、5段紧凑结构)
  */
 @Composable
-private fun WordListTopBar(
-    title: String,
-    isMeaningVisible: Boolean,
-    onBack: () -> Unit,
-    onToggleSearch: () -> Unit,
-    onToggleMeaning: () -> Unit
+private fun UnitAnchoredPopover(
+    palette: WordListPalette,
+    chapters: List<ChapterInfo>,
+    effectiveSelectedIds: Set<String>,
+    chapterProgressMap: Map<String, Pair<Int, Int>>,
+    filteredWordsCount: Int,
+    viewMode: UnitViewMode,
+    unitSearch: String,
+    rangeMode: Boolean,
+    rangeStartIndex: Int?,
+    onSwitchViewMode: (UnitViewMode) -> Unit,
+    onUnitSearchChange: (String) -> Unit,
+    onBatchAll: () -> Unit,
+    onBatchUnfinished: () -> Unit,
+    onToggleRangeMode: () -> Unit,
+    onCancelRangeMode: () -> Unit,
+    onBatchClear: () -> Unit,
+    onTapUnit: (Int, ChapterInfo) -> Unit,
+    onDone: () -> Unit
 ) {
-    Row(
+    val totalCount = chapters.size
+    val selectedCount = effectiveSelectedIds.size
+    val statusText = if (selectedCount >= totalCount && totalCount > 0) {
+        "全部 $totalCount 单元"
+    } else {
+        "已选 $selectedCount / $totalCount 单元"
+    }
+
+    Column(
         modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
+            .width(320.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(palette.surface)
+            .border(1.dp, palette.popoverBorder, RoundedCornerShape(12.dp))
     ) {
+        // 1. 顶栏 (38.dp): 状态 + 矩阵|列表 切换
         Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(38.dp)
+                .padding(horizontal = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.weight(1f)
+            horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Box(
-                modifier = Modifier
-                    .size(36.dp)
-                    .clip(CircleShape)
-                    .background(CardBackground)
-                    .clickable { onBack() },
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    painter = painterResource(id = R.drawable.ic_arrow_back),
-                    contentDescription = "返回",
-                    tint = TextPrimary,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
-
-            Spacer(modifier = Modifier.width(12.dp))
-
             Text(
-                text = title,
-                color = TextPrimary,
-                fontSize = 18.sp,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                text = statusText,
+                style = TextStyle(fontFeatureSettings = "tnum"),
+                color = palette.inkPrimary,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(7.dp))
+                    .background(palette.surfaceSec)
+                    .border(1.dp, palette.border, RoundedCornerShape(7.dp))
+                    .padding(2.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                listOf(UnitViewMode.MATRIX to "矩阵", UnitViewMode.LIST to "列表").forEach { (mode, label) ->
+                    val active = viewMode == mode
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(if (active) palette.surface else Color.Transparent)
+                            .clickable { onSwitchViewMode(mode) }
+                            .padding(horizontal = 8.dp, vertical = 2.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = label,
+                            color = if (active) palette.inkPrimary else palette.inkSecondary,
+                            fontSize = 11.sp,
+                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium
+                        )
+                    }
+                }
+            }
+        }
+        HorizontalDivider(thickness = 1.dp, color = palette.border)
+
+        // 2. 批量与区间条 (34.dp)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(34.dp)
+                .background(palette.appBg)
+                .padding(horizontal = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                PopoverBatchChip(label = "全选", isActive = false, palette = palette, onClick = onBatchAll)
+                PopoverBatchChip(label = "仅未满", isActive = false, palette = palette, onClick = onBatchUnfinished)
+                PopoverBatchChip(label = "连选区间", isActive = rangeMode, palette = palette, onClick = onToggleRangeMode)
+            }
+            Text(
+                text = "清空",
+                color = palette.inkMuted,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier
+                    .clickable { onBatchClear() }
+                    .padding(horizontal = 4.dp, vertical = 2.dp)
             )
         }
+        HorizontalDivider(thickness = 1.dp, color = palette.border)
 
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(
+        // 连选提示条
+        if (rangeMode) {
+            Row(
                 modifier = Modifier
-                    .size(36.dp)
-                    .clip(CircleShape)
-                    .background(CardBackground)
-                    .clickable { onToggleSearch() },
-                contentAlignment = Alignment.Center
+                    .fillMaxWidth()
+                    .background(palette.goldTint)
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Text(text = "🔍", fontSize = 16.sp)
-            }
-
-            Spacer(modifier = Modifier.width(8.dp))
-
-            Box(
-                modifier = Modifier
-                    .size(36.dp)
-                    .clip(CircleShape)
-                    .background(CardBackground)
-                    .clickable { onToggleMeaning() },
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    painter = painterResource(
-                        id = if (isMeaningVisible) R.drawable.ic_eye_visible else R.drawable.ic_eye_hidden
-                    ),
-                    contentDescription = "释义开关",
-                    tint = if (isMeaningVisible) AccentOrange else TextMuted,
-                    modifier = Modifier.size(18.dp)
+                val hint = if (rangeStartIndex == null) {
+                    "连选模式：点起点，再点终点即可选中区间"
+                } else {
+                    val code = "U" + String.format(Locale.US, "%02d", rangeStartIndex)
+                    "已定起点 $code，请点终点单元"
+                }
+                Text(
+                    text = hint,
+                    color = palette.gold,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium
+                )
+                Text(
+                    text = "退出",
+                    color = palette.gold,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier
+                        .clickable { onCancelRangeMode() }
+                        .padding(horizontal = 4.dp)
                 )
             }
+            HorizontalDivider(thickness = 1.dp, color = palette.border)
+        }
+
+        // 3. 列表模式内联快搜 (34.dp)
+        if (viewMode == UnitViewMode.LIST) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(34.dp)
+                    .background(palette.surface)
+                    .padding(horizontal = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                DictSearchIcon(color = palette.inkMuted, sizeDp = 12)
+                Box(modifier = Modifier.weight(1f)) {
+                    if (unitSearch.isEmpty()) {
+                        Text(
+                            text = "输入单元号或关键词（如 38）...",
+                            color = palette.inkMuted,
+                            fontSize = 12.sp
+                        )
+                    }
+                    BasicTextField(
+                        value = unitSearch,
+                        onValueChange = onUnitSearchChange,
+                        singleLine = true,
+                        textStyle = TextStyle(color = palette.inkPrimary, fontSize = 12.sp),
+                        cursorBrush = SolidColor(palette.gold),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+            HorizontalDivider(thickness = 1.dp, color = palette.border)
+        }
+
+        // 4. 可滚动单元内容区 (heightIn(max = 256.dp))
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 256.dp)
+                .background(palette.surface)
+        ) {
+            if (viewMode == UnitViewMode.MATRIX) {
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(5),
+                    contentPadding = PaddingValues(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    itemsIndexed(chapters, key = { _, ch -> ch.id }) { idx, ch ->
+                        val isSel = ch.id in effectiveSelectedIds
+                        val isStart = rangeMode && rangeStartIndex == idx
+                        val (done, total) = chapterProgressMap[ch.id] ?: (0 to ch.wordCount)
+                        val ratio = if (total > 0) (done.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
+                        val isFull = total > 0 && done >= total
+                        val numLabel = String.format(Locale.US, "%02d", idx)
+
+                        Box(
+                            modifier = Modifier
+                                .height(40.dp)
+                                .clip(RoundedCornerShape(7.dp))
+                                .background(
+                                    when {
+                                        isStart -> palette.goldTint
+                                        isSel -> palette.pillActiveBg
+                                        else -> palette.appBg
+                                    }
+                                )
+                                .border(
+                                    1.dp,
+                                    when {
+                                        isStart -> palette.gold
+                                        isSel -> palette.pillActiveBg
+                                        else -> palette.border
+                                    },
+                                    RoundedCornerShape(7.dp)
+                                )
+                                .clickable { onTapUnit(idx, ch) }
+                        ) {
+                            Text(
+                                text = numLabel,
+                                style = TextStyle(
+                                    fontFamily = FontFamily.Monospace,
+                                    fontFeatureSettings = "tnum"
+                                ),
+                                color = when {
+                                    isStart -> palette.gold
+                                    isSel -> palette.pillActiveInk
+                                    else -> palette.inkPrimary
+                                },
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.align(Alignment.Center)
+                            )
+
+                            if (isStart) {
+                                Text(
+                                    text = "起",
+                                    color = palette.gold,
+                                    fontSize = 8.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .padding(top = 2.dp, end = 3.dp)
+                                )
+                            } else if (isFull) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .padding(top = 4.dp, end = 4.dp)
+                                        .size(4.dp)
+                                        .clip(CircleShape)
+                                        .background(palette.sage)
+                                )
+                            }
+
+                            // 底部 2.dp 焦糖金进度条
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .fillMaxWidth()
+                                    .padding(start = 5.dp, end = 5.dp, bottom = 4.dp)
+                                    .height(2.dp)
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(if (isSel) palette.inkMuted.copy(alpha = 0.35f) else palette.border)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxHeight()
+                                        .fillMaxWidth(ratio)
+                                        .background(palette.gold)
+                                )
+                            }
+                        }
+                    }
+                }
+            } else {
+                val q = unitSearch.trim().lowercase()
+                val indexedMatched = chapters.mapIndexed { idx, ch -> idx to ch }.filter { (idx, ch) ->
+                    if (q.isEmpty()) true
+                    else {
+                        val code = "u" + String.format(Locale.US, "%02d", idx)
+                        val numStr = String.format(Locale.US, "%02d", idx)
+                        code.contains(q) || numStr.contains(q) || ch.name.lowercase().contains(q)
+                    }
+                }
+                if (indexedMatched.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(28.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(text = "无匹配单元", color = palette.inkMuted, fontSize = 12.sp)
+                    }
+                } else {
+                    LazyColumn {
+                        items(indexedMatched, key = { (_, ch) -> ch.id }) { (idx, ch) ->
+                            val isSel = ch.id in effectiveSelectedIds
+                            val isStart = rangeMode && rangeStartIndex == idx
+                            val (done, total) = chapterProgressMap[ch.id] ?: (0 to ch.wordCount)
+                            val isFull = total > 0 && done >= total
+                            val code = "U" + String.format(Locale.US, "%02d", idx)
+
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(38.dp)
+                                    .background(if (isStart) palette.goldTint else palette.surface)
+                                    .clickable { onTapUnit(idx, ch) }
+                                    .padding(horizontal = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    modifier = Modifier.weight(1f),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(14.dp)
+                                            .clip(RoundedCornerShape(4.dp))
+                                            .background(if (isSel) palette.pillActiveBg else Color.Transparent)
+                                            .border(
+                                                1.5.dp,
+                                                if (isSel) palette.pillActiveBg else palette.inkMuted,
+                                                RoundedCornerShape(4.dp)
+                                            ),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        if (isSel) {
+                                            DictCheckIcon(color = palette.pillActiveInk, sizeDp = 9)
+                                        }
+                                    }
+                                    Text(
+                                        text = code,
+                                        style = TextStyle(
+                                            fontFamily = FontFamily.Monospace,
+                                            fontFeatureSettings = "tnum"
+                                        ),
+                                        color = palette.inkSecondary,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Text(
+                                        text = (if (isStart) "[起点] " else "") + ch.name,
+                                        color = palette.inkPrimary,
+                                        fontSize = 12.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "$done/$total",
+                                    style = TextStyle(
+                                        fontFamily = FontFamily.Monospace,
+                                        fontFeatureSettings = "tnum"
+                                    ),
+                                    color = if (isFull) palette.inkMuted else palette.gold,
+                                    fontSize = 11.sp
+                                )
+                            }
+                            HorizontalDivider(thickness = 1.dp, color = palette.border)
+                        }
+                    }
+                }
+            }
+        }
+
+        // 5. 底栏 (34.dp): 实时词数 + 完成
+        HorizontalDivider(thickness = 1.dp, color = palette.border)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(34.dp)
+                .background(palette.appBg)
+                .padding(horizontal = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = "实时筛选：共 $filteredWordsCount 词",
+                style = TextStyle(fontFeatureSettings = "tnum"),
+                color = palette.inkSecondary,
+                fontSize = 11.5.sp
+            )
+            Text(
+                text = "完成",
+                color = palette.gold,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier
+                    .clickable { onDone() }
+                    .padding(horizontal = 6.dp, vertical = 4.dp)
+            )
         }
     }
 }
 
-/**
- * 状态筛选分段胶囊栏
- */
 @Composable
-private fun SegmentedStatusFilterRow(
-    selectedIndex: Int,
-    onSelectIndex: (Int) -> Unit
+private fun PopoverBatchChip(
+    label: String,
+    isActive: Boolean,
+    palette: WordListPalette,
+    onClick: () -> Unit
 ) {
-    val tabs = listOf("全部", "未学习", "复习中", "错误单词", "已标熟")
-    val isDark = LocalAppColors.current.isDark
-
-    Row(
+    Box(
         modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
+            .height(24.dp)
+            .clip(RoundedCornerShape(6.dp))
+            .background(if (isActive) palette.goldTint else palette.surface)
+            .border(1.dp, if (isActive) palette.gold else palette.border, RoundedCornerShape(6.dp))
+            .clickable { onClick() }
+            .padding(horizontal = 8.dp),
+        contentAlignment = Alignment.Center
     ) {
-        tabs.forEachIndexed { index, label ->
-            val isSelected = (index == selectedIndex)
-            val bgColor = if (isSelected) {
-                if (isDark) WarmGold else EditorialSurfaceDark
-            } else CardHighlight
-            val textColor = if (isSelected) {
-                if (isDark) EditorialSurfaceDark else EditorialInkOnDark
-            } else TextSecondary
+        Text(
+            text = label,
+            color = if (isActive) palette.gold else palette.inkSecondary,
+            fontSize = 11.sp,
+            fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Medium,
+            maxLines = 1
+        )
+    }
+}
 
-            Box(
+@Composable
+private fun SortAnchoredPopover(
+    palette: WordListPalette,
+    currentSortOrder: WordSortOrder,
+    onSelectSort: (WordSortOrder) -> Unit
+) {
+    val options = listOf(
+        WordSortOrder.BOOK_ORIGINAL to "1. 默认排序 (原书顺序)",
+        WordSortOrder.ALPHA_ASC to "2. A 到 Z 正序",
+        WordSortOrder.ALPHA_DESC to "3. Z 到 A 倒序",
+        WordSortOrder.RANDOM_SHUFFLE to "4. 随机排序"
+    )
+    Column(
+        modifier = Modifier
+            .width(196.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(palette.surface)
+            .border(1.dp, palette.popoverBorder, RoundedCornerShape(12.dp))
+            .padding(4.dp)
+    ) {
+        options.forEach { (order, label) ->
+            val isActive = order == currentSortOrder
+            Row(
                 modifier = Modifier
-                    .weight(1f)
-                    .height(32.dp)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(bgColor)
-                    .clickable { onSelectIndex(index) },
-                contentAlignment = Alignment.Center
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(if (isActive) palette.goldTint else Color.Transparent)
+                    .clickable { onSelectSort(order) }
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(
                     text = label,
-                    color = textColor,
+                    color = if (isActive) palette.gold else palette.inkSecondary,
                     fontSize = 12.sp,
-                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
+                    fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Medium
                 )
+                if (isActive) {
+                    DictCheckIcon(color = palette.gold, sizeDp = 12)
+                }
             }
         }
     }
 }
 
 /**
- * 单元筛选 + 排序切换控制栏 (模块三 & 模块二)
+ * 「06 · 极简纯词典」单行词条
  */
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
-private fun ChapterFilterAndSortControlRow(
-    totalChaptersCount: Int,
-    selectedChaptersCount: Int,
-    filteredWordsCount: Int,
-    isFiltered: Boolean,
-    isErrorWordsTab: Boolean = false,
-    sortOrder: WordSortOrder,
-    onRowClick: () -> Unit,
-    onClearFilter: () -> Unit,
-    onSelectSortOrder: (WordSortOrder) -> Unit
-) {
-    val isDark = LocalAppColors.current.isDark
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 4.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        // 左侧：单元筛选触发与当前结果汇总
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier
-                .clip(RoundedCornerShape(8.dp))
-                .clickable { onRowClick() }
-                .padding(vertical = 4.dp, horizontal = 2.dp)
-        ) {
-            Icon(
-                painter = painterResource(id = R.drawable.ic_filter),
-                contentDescription = null,
-                tint = if (isFiltered || isErrorWordsTab) AccentOrange else Color(0xFF6B728D),
-                modifier = Modifier.size(16.dp)
-            )
-            Spacer(modifier = Modifier.width(6.dp))
-            val unitText = if (isFiltered) "已筛出 $selectedChaptersCount 个单元" else "全部 $totalChaptersCount 个单元"
-            val wordText = if (isErrorWordsTab) "共 $filteredWordsCount 个错误单词" else "共 $filteredWordsCount 词"
-            Text(
-                text = "$unitText | $wordText",
-                color = if (isFiltered || isErrorWordsTab) AccentOrange else TextPrimary,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold
-            )
-            Text(text = " ▾", color = TextMuted, fontSize = 12.sp)
-        }
-
-        // 右侧操作群：排序切换胶囊 (下拉单选) + 清除筛选
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            var sortMenuExpanded by remember { mutableStateOf(false) }
-            val sortLabel = when (sortOrder) {
-                WordSortOrder.BOOK_ORIGINAL -> "1. 默认排序"
-                WordSortOrder.ALPHA_ASC -> "2. A 到 Z 正序"
-                WordSortOrder.ALPHA_DESC -> "3. Z 到 A 倒序"
-                WordSortOrder.RANDOM_SHUFFLE -> "4. 随机排序"
-            }
-            Box {
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(if (isDark) Color(0xFF25293C) else Color(0xFFEEF2F6))
-                        .border(1.dp, CardBorder, RoundedCornerShape(12.dp))
-                        .clickable { sortMenuExpanded = true }
-                        .padding(horizontal = 8.dp, vertical = 4.dp)
-                ) {
-                    Text(
-                        text = "$sortLabel ▾",
-                        color = AccentOrange,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium
-                    )
-                }
-
-                DropdownMenu(
-                    expanded = sortMenuExpanded,
-                    onDismissRequest = { sortMenuExpanded = false },
-                    modifier = Modifier.background(CardBackground)
-                ) {
-                    DropdownMenuItem(
-                        text = {
-                            Text(
-                                "1. 默认排序 (原书顺序)",
-                                color = if (sortOrder == WordSortOrder.BOOK_ORIGINAL) AccentOrange else TextPrimary,
-                                fontWeight = if (sortOrder == WordSortOrder.BOOK_ORIGINAL) FontWeight.Bold else FontWeight.Normal
-                            )
-                        },
-                        onClick = {
-                            sortMenuExpanded = false
-                            onSelectSortOrder(WordSortOrder.BOOK_ORIGINAL)
-                        }
-                    )
-                    DropdownMenuItem(
-                        text = {
-                            Text(
-                                "2. A 到 Z 正序",
-                                color = if (sortOrder == WordSortOrder.ALPHA_ASC) AccentOrange else TextPrimary,
-                                fontWeight = if (sortOrder == WordSortOrder.ALPHA_ASC) FontWeight.Bold else FontWeight.Normal
-                            )
-                        },
-                        onClick = {
-                            sortMenuExpanded = false
-                            onSelectSortOrder(WordSortOrder.ALPHA_ASC)
-                        }
-                    )
-                    DropdownMenuItem(
-                        text = {
-                            Text(
-                                "3. Z 到 A 倒序",
-                                color = if (sortOrder == WordSortOrder.ALPHA_DESC) AccentOrange else TextPrimary,
-                                fontWeight = if (sortOrder == WordSortOrder.ALPHA_DESC) FontWeight.Bold else FontWeight.Normal
-                            )
-                        },
-                        onClick = {
-                            sortMenuExpanded = false
-                            onSelectSortOrder(WordSortOrder.ALPHA_DESC)
-                        }
-                    )
-                    DropdownMenuItem(
-                        text = {
-                            Text(
-                                "4. 随机排序",
-                                color = if (sortOrder == WordSortOrder.RANDOM_SHUFFLE) AccentOrange else TextPrimary,
-                                fontWeight = if (sortOrder == WordSortOrder.RANDOM_SHUFFLE) FontWeight.Bold else FontWeight.Normal
-                            )
-                        },
-                        onClick = {
-                            sortMenuExpanded = false
-                            onSelectSortOrder(WordSortOrder.RANDOM_SHUFFLE)
-                        }
-                    )
-                }
-            }
-
-            if (isFiltered) {
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = "清除筛选",
-                    color = Color(0xFFFF5252),
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
-                    modifier = Modifier
-                        .clickable { onClearFilter() }
-                        .padding(4.dp)
-                )
-            }
-        }
-    }
-}
-
-/**
- * 单词列表项 (模块三：词性 POS 强制展示；模块四：手点发白高亮反馈)
- */
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-private fun WordRowItem(
+private fun MinimalDictionaryRow(
     wordItem: WordItem,
+    unitCode: String,
+    palette: WordListPalette,
     isMeaningVisible: Boolean,
-    hideGradingRecords: Boolean = false,
-    showErrorStatsBadge: Boolean = false,
-    showConsecutiveCorrect: Boolean = false,
-    targetConsecutiveCorrect: Int = 3,
+    isPeeked: Boolean,
+    hideGradingRecords: Boolean,
+    targetStreak: Int,
     isPlaying: Boolean,
     isSelectedAnchor: Boolean,
-    onClick: () -> Unit,
+    isFlashingLocate: Boolean,
+    onRowClick: () -> Unit,
+    onTogglePeek: () -> Unit,
+    onSpeakerClick: () -> Unit,
     onLongClick: () -> Unit
 ) {
-    val wordText = wordItem.word ?: ""
-    val phoneticText = (wordItem.phonetic ?: "").trim()
+    val flashBg by animateColorAsState(
+        targetValue = if (isFlashingLocate) palette.goldTint else Color.Transparent,
+        animationSpec = tween(durationMillis = 360),
+        label = "locateFlashBg"
+    )
 
-    // 词性提取与多词性分段清洗 (采用 DatabasePosNormalizer 高速缓存清洗，列表滚动重组 0 阻塞)
+    val wordText = wordItem.word.trim()
+    val phoneticText = wordItem.phonetic.trim()
+
     val posSegments = remember(wordItem.word, wordItem.meaning, wordItem.pos, wordItem.partOfSpeech) {
         DatabasePosNormalizer.extractPosSegments(
             word = wordText,
@@ -1358,358 +2240,516 @@ private fun WordRowItem(
         )
     }
 
-    // 手点高亮发白背景与边框 (模块四)
-    val cardBackground = if (isSelectedAnchor) {
-        Color.White.copy(alpha = 0.18f)
-    } else {
-        Color.Transparent
-    }
-    val cardBorder = if (isSelectedAnchor) {
-        androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.35f))
-    } else {
-        null
-    }
+    val wordErr = if (wordItem.wordErrorCount > 0) wordItem.wordErrorCount else wordItem.errorCount
+    val meanErr = wordItem.meaningErrorCount
+    val posErr = wordItem.posErrorCount
+    val hasErrors = !hideGradingRecords && (wordErr > 0 || meanErr > 0 || posErr > 0)
 
-    Box(
+    val streak = maxOf(wordItem.seqCorrectStreak, wordItem.consecutiveCorrectCount)
+    val isMastered = wordItem.studyStatus == 3 || streak >= targetStreak
+
+    Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(cardBackground)
-            .then(if (cardBorder != null) Modifier.border(cardBorder, RoundedCornerShape(12.dp)) else Modifier)
-            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
-            .padding(horizontal = 8.dp, vertical = 10.dp)
+            .background(flashBg)
+            .combinedClickable(onClick = onRowClick, onLongClick = onLongClick)
+            .drawAnchorStripe(isActive = isSelectedAnchor, stripeColor = palette.gold)
+            .padding(
+                start = if (isSelectedAnchor) 14.dp else 16.dp,
+                end = 16.dp,
+                top = 13.dp,
+                bottom = 13.dp
+            ),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(5.dp)
         ) {
-            // 左侧定位指示条 (被选中为锚点时点亮为琥珀橙)
-            if (isSelectedAnchor) {
-                Box(
-                    modifier = Modifier
-                        .width(3.5.dp)
-                        .height(34.dp)
-                        .clip(RoundedCornerShape(2.dp))
-                        .background(AccentOrange)
+            // Line 1: 词目 + 音标 + 微小单元标签 + 条件错题微章 (零「已听」字样)
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = wordText,
+                    color = if (isPlaying) palette.gold else palette.inkPrimary,
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    lineHeight = 22.sp
                 )
-                Spacer(modifier = Modifier.width(8.dp))
-            }
-
-            Column(modifier = Modifier.weight(1f)) {
-                // 第一行：单词 + 音标
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                if (phoneticText.isNotBlank()) {
+                    val formattedIpa = if (phoneticText.startsWith("[") && phoneticText.endsWith("]")) {
+                        phoneticText
+                    } else {
+                        "[$phoneticText]"
+                    }
                     Text(
-                        text = wordText,
-                        color = if (isPlaying) AccentOrange else TextPrimary,
-                        fontSize = 17.sp,
-                        fontWeight = FontWeight.Bold
+                        text = formattedIpa,
+                        fontFamily = FontFamily.Monospace,
+                        color = palette.inkMuted,
+                        fontSize = 12.5.sp,
+                        modifier = Modifier.align(Alignment.CenterVertically)
                     )
-                    if (phoneticText.isNotBlank()) {
-                        Spacer(modifier = Modifier.width(8.dp))
+                }
+                if (unitCode.isNotBlank()) {
+                    Text(
+                        text = unitCode,
+                        style = TextStyle(
+                            fontFamily = FontFamily.Monospace,
+                            fontFeatureSettings = "tnum"
+                        ),
+                        color = palette.inkMuted.copy(alpha = 0.8f),
+                        fontSize = 10.sp,
+                        modifier = Modifier.align(Alignment.CenterVertically)
+                    )
+                }
+                if (hasErrors) {
+                    val parts = buildList {
+                        if (wordErr > 0) add("词错 $wordErr")
+                        if (meanErr > 0) add("意错 $meanErr")
+                        if (posErr > 0) add("性错 $posErr")
+                    }
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.CenterVertically)
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(palette.errBg)
+                            .border(1.dp, palette.errBorder, RoundedCornerShape(4.dp))
+                            .padding(horizontal = 5.dp, vertical = 1.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(4.dp)
+                                .clip(CircleShape)
+                                .background(palette.errFg)
+                        )
                         Text(
-                            text = "[$phoneticText]",
-                            color = TextMuted,
-                            fontSize = 13.sp
+                            text = parts.joinToString(" · "),
+                            style = TextStyle(
+                                fontFamily = FontFamily.Monospace,
+                                fontFeatureSettings = "tnum"
+                            ),
+                            color = palette.errFg,
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.SemiBold
                         )
                     }
                 }
+            }
 
-                // 第二行：【多词性分段胶囊】+【中文意思】规范化展示 (受 isMeaningVisible 严格控制)
-                // 铁律：当隐藏释义时，连同词性胶囊一起彻底隐藏，绝不允许在隐藏中文意思时把 n./vt. 等词性露在外面！
-                val hasPosOrMeaning = posSegments.any { it.pos.isNotBlank() || it.meaning.isNotBlank() }
-                if (isMeaningVisible && hasPosOrMeaning) {
-                    Spacer(modifier = Modifier.height(4.dp))
-                    val isDark = LocalAppColors.current.isDark
-                    Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(3.dp)
-                    ) {
-                        posSegments.forEach { seg ->
-                            if (seg.pos.isNotBlank() || seg.meaning.isNotBlank()) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    if (seg.pos.isNotBlank()) {
-                                        val posTags = seg.pos.split("/").filter { it.isNotBlank() }
-                                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                            posTags.forEach { singlePos ->
-                                                val (posBg, posTextColor) = resolvePosPillColors(singlePos, isDark)
-                                                Box(
-                                                    modifier = Modifier
-                                                        .wrapContentWidth(unbounded = false)
-                                                        .clip(RoundedCornerShape(4.dp))
-                                                        .background(posBg)
-                                                        .padding(horizontal = 6.dp, vertical = 2.dp)
-                                                ) {
-                                                    Text(
-                                                        text = "[$singlePos]",
-                                                        color = posTextColor,
-                                                        fontSize = 11.sp,
-                                                        fontWeight = FontWeight.Bold,
-                                                        maxLines = 1
-                                                    )
-                                                }
-                                            }
+            // Line 2: 5 色克制词性胶囊 + 释义 (或纯净默写模式偷看条)
+            val hasPosOrMeaning = posSegments.any { it.pos.isNotBlank() || it.meaning.isNotBlank() }
+            if (!isMeaningVisible && !isPeeked) {
+                Box(
+                    modifier = Modifier
+                        .height(22.dp)
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(palette.surfaceSec)
+                        .border(1.dp, palette.border, RoundedCornerShape(5.dp))
+                        .clickable { onTogglePeek() }
+                        .padding(horizontal = 10.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "点击偷看释义",
+                        color = palette.inkMuted,
+                        fontSize = 11.sp
+                    )
+                }
+            } else if (hasPosOrMeaning) {
+                Column(
+                    modifier = Modifier.then(
+                        if (!isMeaningVisible && isPeeked) Modifier.clickable { onTogglePeek() } else Modifier
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    posSegments.forEach { seg ->
+                        if (seg.pos.isNotBlank() || seg.meaning.isNotBlank()) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                verticalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                if (seg.pos.isNotBlank()) {
+                                    seg.pos.split("/").filter { it.isNotBlank() }.forEach { singlePos ->
+                                        val (bg, fg) = resolvePosPillColors(singlePos, palette.isDark)
+                                        Box(
+                                            modifier = Modifier
+                                                .align(Alignment.CenterVertically)
+                                                .clip(RoundedCornerShape(4.dp))
+                                                .background(bg)
+                                                .padding(horizontal = 5.dp, vertical = 1.dp)
+                                        ) {
+                                            Text(
+                                                text = singlePos,
+                                                fontFamily = FontFamily.Monospace,
+                                                color = fg,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1
+                                            )
                                         }
-                                    }
-                                    if (seg.meaning.isNotBlank()) {
-                                        if (seg.pos.isNotBlank()) {
-                                            Spacer(modifier = Modifier.width(6.dp))
-                                        }
-                                        Text(
-                                            text = seg.meaning,
-                                            color = TextSecondary,
-                                            fontSize = 13.sp,
-                                            maxLines = 4,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f, fill = false)
-                                        )
                                     }
                                 }
-                            }
-                        }
-                    }
-                }
-
-                // 第三行：多次听写累计错题透明展示 (受【显示设置】集中调控，默认关闭隐藏)
-                val wordErr = if (wordItem.wordErrorCount > 0) wordItem.wordErrorCount else wordItem.errorCount
-                val totalErrors = wordErr + wordItem.meaningErrorCount + wordItem.posErrorCount
-                // 单次听写最多在单个维度错 1 次，因此总听写次数的下界是各维度最大错误数而非三维度之和
-                val maxDimensionErrors = maxOf(wordErr, wordItem.meaningErrorCount, wordItem.posErrorCount)
-                val totalDictations = wordItem.dictationTotalCount.coerceAtLeast(maxDimensionErrors)
-
-                if (showErrorStatsBadge && totalErrors > 0) {
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        val badgeColor = if (totalErrors >= 3) Color(0xFFFF4D4F) else Color(0xFFF5A623)
-                        val badgeBg = if (totalErrors >= 3) Color(0x26FF4D4F) else Color(0x26F5A623)
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(4.dp))
-                                .background(badgeBg)
-                                .padding(horizontal = 6.dp, vertical = 2.dp)
-                        ) {
-                            Text(
-                                text = "📊 已听 ${totalDictations} 次 | ❌ 词错 $wordErr 次 · 意错 ${wordItem.meaningErrorCount} 次 · 性错 ${wordItem.posErrorCount} 次",
-                                color = badgeColor,
-                                fontSize = 10.5.sp,
-                                fontWeight = FontWeight.Medium
-                            )
-                        }
-                    }
-                }
-
-                // 第四行：双轨自动标熟晋升与连对徽章（跨书曾标熟直入终检始终显式提示，其余受【显示设置】调控）
-                val isInheritedFinalBadge = wordItem.isInheritedMasteryCheck && wordItem.studyStatus == 2
-                if ((showConsecutiveCorrect || isInheritedFinalBadge) && wordItem.studyStatus != 3) {
-                    val targetStreak = targetConsecutiveCorrect.coerceAtLeast(2)
-                    val streak = maxOf(wordItem.seqCorrectStreak, wordItem.consecutiveCorrectCount)
-                    val isDark = LocalAppColors.current.isDark
-                    if (streak >= targetStreak || wordItem.isInFinalCheck || wordItem.studyStatus == 2) {
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(4.dp))
-                                    .background(if (isDark) Color(0xFF0F382E) else Color(0xFFD1FAE5))
-                                    .border(1.dp, if (isDark) Color(0xFF2DD4BF) else Color(0xFF10B981), RoundedCornerShape(4.dp))
-                                    .padding(horizontal = 6.dp, vertical = 2.dp)
-                            ) {
-                                Text(
-                                    text = if (wordItem.isInheritedMasteryCheck) "🏆 曾标熟 (直入熟词终检)" else "🎯 已全对 $streak/$targetStreak 次 (进入熟词终检)",
-                                    color = if (isDark) Color(0xFF34D399) else Color(0xFF047857),
-                                    fontSize = 10.5.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                            if (wordItem.dailyCorrectDayStreak > 0) {
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(4.dp))
-                                        .background(if (isDark) Color(0xFF332014) else Color(0xFFFFF7ED))
-                                        .padding(horizontal = 6.dp, vertical = 2.dp)
-                                        .border(0.5.dp, if (isDark) Color(0xFFEA580C) else Color(0xFFFDBA74), RoundedCornerShape(4.dp))
-                                ) {
+                                if (seg.meaning.isNotBlank()) {
                                     Text(
-                                        text = "🔥 今日完成连对 ${wordItem.dailyCorrectDayStreak}/3 天",
-                                        color = if (isDark) Color(0xFFFDBA74) else Color(0xFFEA580C),
-                                        fontSize = 10.5.sp,
-                                        fontWeight = FontWeight.Medium
+                                        text = seg.meaning,
+                                        color = palette.inkSecondary,
+                                        fontSize = 13.5.sp,
+                                        lineHeight = 19.sp
                                     )
                                 }
                             }
-                        }
-                    } else if (streak in 1 until targetStreak) {
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(4.dp))
-                                    .background(if (isDark) Color(0xFF132F24) else Color(0xFFECFDF5))
-                                    .border(1.dp, if (isDark) Color(0xFF2DD4BF).copy(alpha = 0.5f) else Color(0xFF10B981).copy(alpha = 0.5f), RoundedCornerShape(4.dp))
-                                    .padding(horizontal = 6.dp, vertical = 2.dp)
-                            ) {
-                                Text(
-                                    text = "🎯 顺序连对 $streak/$targetStreak 次",
-                                    color = if (isDark) Color(0xFF6EE7B7) else Color(0xFF059669),
-                                    fontSize = 10.5.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                            if (wordItem.dailyCorrectDayStreak > 0) {
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(4.dp))
-                                        .background(if (isDark) Color(0xFF332014) else Color(0xFFFFF7ED))
-                                        .padding(horizontal = 6.dp, vertical = 2.dp)
-                                        .border(0.5.dp, if (isDark) Color(0xFFEA580C) else Color(0xFFFDBA74), RoundedCornerShape(4.dp))
-                                ) {
-                                    Text(
-                                        text = "🔥 今日完成连对 ${wordItem.dailyCorrectDayStreak}/3 天",
-                                        color = if (isDark) Color(0xFFFDBA74) else Color(0xFFEA580C),
-                                        fontSize = 10.5.sp,
-                                        fontWeight = FontWeight.Medium
-                                    )
-                                }
-                            }
-                        }
-                    } else if (wordItem.dailyCorrectDayStreak > 0) {
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(4.dp))
-                                .background(if (isDark) Color(0xFF332014) else Color(0xFFFFF7ED))
-                                .padding(horizontal = 6.dp, vertical = 2.dp)
-                                .border(0.5.dp, if (isDark) Color(0xFFEA580C) else Color(0xFFFDBA74), RoundedCornerShape(4.dp))
-                        ) {
-                            Text(
-                                text = "🔥 今日完成连对 ${wordItem.dailyCorrectDayStreak}/3 天",
-                                color = if (isDark) Color(0xFFFDBA74) else Color(0xFFEA580C),
-                                fontSize = 10.5.sp,
-                                fontWeight = FontWeight.Medium
-                            )
                         }
                     }
                 }
             }
+        }
 
-            if (isPlaying) {
-                Text(text = "🔊", fontSize = 16.sp)
+        // Right Rail: 2 点连对圆点 + 32.dp 喇叭 / 3-bar 声波按钮
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(3.5.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                StreakDot(
+                    filledColor = when {
+                        isMastered -> palette.sage
+                        streak >= 1 -> palette.gold
+                        else -> null
+                    },
+                    borderColor = palette.border
+                )
+                StreakDot(
+                    filledColor = when {
+                        isMastered -> palette.sage
+                        streak >= 2 -> palette.gold
+                        else -> null
+                    },
+                    borderColor = palette.border
+                )
+            }
+
+            Box(
+                modifier = Modifier
+                    .size(32.dp)
+                    .clip(CircleShape)
+                    .background(if (isPlaying) palette.goldTint else Color.Transparent)
+                    .border(
+                        1.dp,
+                        if (isPlaying) palette.gold else Color.Transparent,
+                        CircleShape
+                    )
+                    .clickable { onSpeakerClick() },
+                contentAlignment = Alignment.Center
+            ) {
+                if (isPlaying) {
+                    AnimatedSpeakingWave(color = palette.gold)
+                } else {
+                    DictSpeakerIcon(color = palette.inkMuted)
+                }
             }
         }
     }
+    HorizontalDivider(thickness = 1.dp, color = palette.border)
+}
 
-    HorizontalDivider(thickness = 0.5.dp, color = CardBorder)
+private fun Modifier.drawAnchorStripe(isActive: Boolean, stripeColor: Color): Modifier {
+    if (!isActive) return this
+    return this.drawBehind {
+        drawRect(
+            color = stripeColor,
+            topLeft = Offset.Zero,
+            size = Size(2.dp.toPx(), size.height)
+        )
+    }
+}
+
+@Composable
+private fun StreakDot(filledColor: Color?, borderColor: Color) {
+    Box(
+        modifier = Modifier
+            .size(6.dp)
+            .clip(CircleShape)
+            .background(filledColor ?: Color.Transparent)
+            .border(1.dp, filledColor ?: borderColor, CircleShape)
+    )
+}
+
+@Composable
+private fun AnimatedSpeakingWave(color: Color) {
+    val transition = rememberInfiniteTransition(label = "dictSpeakWave")
+    val h1 by transition.animateFloat(
+        initialValue = 0.35f,
+        targetValue = 1.0f,
+        animationSpec = infiniteRepeatable(tween(420), RepeatMode.Reverse),
+        label = "b1"
+    )
+    val h2 by transition.animateFloat(
+        initialValue = 1.0f,
+        targetValue = 0.35f,
+        animationSpec = infiniteRepeatable(tween(420, delayMillis = 120), RepeatMode.Reverse),
+        label = "b2"
+    )
+    val h3 by transition.animateFloat(
+        initialValue = 0.45f,
+        targetValue = 0.95f,
+        animationSpec = infiniteRepeatable(tween(420, delayMillis = 240), RepeatMode.Reverse),
+        label = "b3"
+    )
+    Row(
+        modifier = Modifier.size(13.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        verticalAlignment = Alignment.Bottom
+    ) {
+        listOf(h1, h2, h3).forEach { frac ->
+            Box(
+                modifier = Modifier
+                    .width(2.2.dp)
+                    .fillMaxHeight(frac)
+                    .clip(RoundedCornerShape(1.dp))
+                    .background(color)
+            )
+        }
+    }
+}
+
+@Composable
+private fun FlatCircleIconBtn(
+    palette: WordListPalette,
+    isActive: Boolean,
+    onClick: () -> Unit,
+    content: @Composable () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .size(34.dp)
+            .clip(CircleShape)
+            .background(if (isActive) palette.goldTint else palette.surface)
+            .border(1.dp, if (isActive) palette.gold else palette.border, CircleShape)
+            .clickable { onClick() },
+        contentAlignment = Alignment.Center
+    ) {
+        content()
+    }
+}
+
+@Composable
+private fun FlatDialogActionBtn(
+    text: String,
+    palette: WordListPalette,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(40.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(palette.appBg)
+            .border(1.dp, palette.border, RoundedCornerShape(10.dp))
+            .clickable { onClick() },
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = text,
+            color = palette.inkPrimary,
+            fontSize = 13.5.sp,
+            fontWeight = FontWeight.Medium
+        )
+    }
 }
 
 /**
- * 底部悬浮毛玻璃胶囊工具栏
+ * 5 色克制词性胶囊配色
  */
+private fun resolvePosPillColors(posTag: String, isDark: Boolean): Pair<Color, Color> {
+    val p = posTag.trim().lowercase()
+    return when {
+        p.contains("phr") -> if (isDark) Color(0xFF271E29) to Color(0xFFBC8CC2) else Color(0xFFF3ECF4) to Color(0xFF764B7A)
+        p.contains("adj") || p == "a." -> if (isDark) Color(0xFF1B2330) to Color(0xFF7FA3D6) else Color(0xFFEAF0F8) to Color(0xFF3A5A8C)
+        p.contains("adv") || p == "ad." -> if (isDark) Color(0xFF2B2418) to Color(0xFFD8AC5E) else Color(0xFFF7F0E1) to Color(0xFF9A6B1F)
+        p.startsWith("v") || p == "aux." -> if (isDark) Color(0xFF192922) to Color(0xFF6BB892) else Color(0xFFE8F3EE) to Color(0xFF2D6A4F)
+        p == "n." -> if (isDark) Color(0xFF2D1D1B) to Color(0xFFE08275) else Color(0xFFF8ECEA) to Color(0xFFB24A3B)
+        else -> if (isDark) Color(0xFF271E29) to Color(0xFFBC8CC2) else Color(0xFFF3ECF4) to Color(0xFF764B7A)
+    }
+}
+
+// ==================== 极简矢量 SVG 图标 (1.5dp~1.8dp 描边) ====================
+
 @Composable
-private fun FloatingBottomCapsuleBar(
-    modifier: Modifier = Modifier,
-    onDictationClick: () -> Unit,
-    onExportClick: () -> Unit
-) {
-    Surface(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(58.dp)
-            .shadow(16.dp, RoundedCornerShape(29.dp)),
-        shape = RoundedCornerShape(29.dp),
-        color = CardBackground,
-        border = androidx.compose.foundation.BorderStroke(1.dp, CardBorder)
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceEvenly
-        ) {
-            // 开始听写按钮
-            val isDark = LocalAppColors.current.isDark
-            val primaryBtnBg = if (isDark) WarmGold else EditorialSurfaceDark
-            val primaryBtnFg = if (isDark) EditorialSurfaceDark else EditorialInkOnDark
-            Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .height(44.dp)
-                    .clip(RoundedCornerShape(22.dp))
-                    .background(primaryBtnBg)
-                    .clickable { onDictationClick() },
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Center
-            ) {
-                Icon(
-                    painter = painterResource(id = R.drawable.ic_dictation_pen),
-                    contentDescription = null,
-                    tint = primaryBtnFg,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                    text = "开始听写",
-                    color = primaryBtnFg,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Bold
-                )
-            }
+private fun DictBackArrowIcon(color: Color) {
+    Canvas(modifier = Modifier.size(16.dp)) {
+        val sw = 1.75.dp.toPx()
+        val path = Path().apply {
+            moveTo(size.width * 0.62f, size.height * 0.24f)
+            lineTo(size.width * 0.36f, size.height * 0.50f)
+            lineTo(size.width * 0.62f, size.height * 0.76f)
+        }
+        drawPath(path, color = color, style = Stroke(width = sw, cap = StrokeCap.Round, join = StrokeJoin.Round))
+    }
+}
 
-            Spacer(modifier = Modifier.width(10.dp))
+@Composable
+private fun DictSearchIcon(color: Color, sizeDp: Int) {
+    Canvas(modifier = Modifier.size(sizeDp.dp)) {
+        val sw = 1.75.dp.toPx()
+        val r = size.width * 0.31f
+        val c = Offset(size.width * 0.45f, size.height * 0.45f)
+        drawCircle(color = color, radius = r, center = c, style = Stroke(width = sw))
+        drawLine(
+            color = color,
+            start = Offset(c.x + r * 0.72f, c.y + r * 0.72f),
+            end = Offset(size.width * 0.85f, size.height * 0.85f),
+            strokeWidth = sw,
+            cap = StrokeCap.Round
+        )
+    }
+}
 
-            // 导出当前 TXT 按钮
-            Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .height(44.dp)
-                    .clip(RoundedCornerShape(22.dp))
-                    .background(CardHighlight)
-                    .border(1.dp, CardBorder, RoundedCornerShape(22.dp))
-                    .clickable { onExportClick() },
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Center
-            ) {
-                Icon(
-                    painter = painterResource(id = R.drawable.ic_export_doc),
-                    contentDescription = null,
-                    tint = TextPrimary,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                    text = "导出 TXT",
-                    color = TextPrimary,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Medium
-                )
-            }
+@Composable
+private fun DictEyeIcon(isHidden: Boolean, color: Color) {
+    Canvas(modifier = Modifier.size(16.dp)) {
+        val sw = 1.7.dp.toPx()
+        val w = size.width
+        val h = size.height
+        val upper = Path().apply {
+            moveTo(w * 0.08f, h * 0.50f)
+            quadraticTo(w * 0.50f, h * 0.14f, w * 0.92f, h * 0.50f)
+            quadraticTo(w * 0.50f, h * 0.86f, w * 0.08f, h * 0.50f)
+        }
+        drawPath(upper, color = color, style = Stroke(width = sw, cap = StrokeCap.Round, join = StrokeJoin.Round))
+        drawCircle(color = color, radius = w * 0.13f, center = Offset(w * 0.50f, h * 0.50f), style = Stroke(width = sw))
+        if (isHidden) {
+            drawLine(color, Offset(w * 0.14f, h * 0.14f), Offset(w * 0.86f, h * 0.86f), strokeWidth = sw, cap = StrokeCap.Round)
         }
     }
 }
 
-private fun resolvePosPillColors(posTag: String, isDark: Boolean): Pair<Color, Color> {
-    return when (posTag.trim().lowercase()) {
-        "n." -> if (isDark) Color(0xFF1E3A5F) to Color(0xFF60A5FA) else Color(0xFFDBEAFE) to Color(0xFF1D4ED8)
-        "v.", "vt.", "vi.", "aux." -> if (isDark) Color(0xFF064E3B) to Color(0xFF34D399) else Color(0xFFD1FAE5) to Color(0xFF047857)
-        "adj.", "a." -> if (isDark) Color(0xFF3B1F5E) to Color(0xFFC084FC) else Color(0xFFF3E8FF) to Color(0xFF7E22CE)
-        "adv.", "ad." -> if (isDark) Color(0xFF134E4A) to Color(0xFF2DD4BF) else Color(0xFFCCFBF1) to Color(0xFF0F766E)
-        "prep.", "conj.", "pron.", "art.", "num.", "int." -> if (isDark) Color(0xFF3F2E18) to Color(0xFFFBBF24) else Color(0xFFFEF3C7) to Color(0xFFB45309)
-        "phr." -> if (isDark) Color(0xFF3B2618) to AccentOrange else Color(0xFFFFEDD5) to Color(0xFFC2410C)
-        else -> if (isDark) Color(0xFF2E334D) to AccentOrange else Color(0xFFE2E8F0) to Color(0xFF475569)
+@Composable
+private fun DictFilterLinesIcon(color: Color) {
+    Canvas(modifier = Modifier.size(13.dp)) {
+        val sw = 1.7.dp.toPx()
+        drawLine(color, Offset(size.width * 0.16f, size.height * 0.25f), Offset(size.width * 0.84f, size.height * 0.25f), strokeWidth = sw, cap = StrokeCap.Round)
+        drawLine(color, Offset(size.width * 0.29f, size.height * 0.50f), Offset(size.width * 0.71f, size.height * 0.50f), strokeWidth = sw, cap = StrokeCap.Round)
+        drawLine(color, Offset(size.width * 0.41f, size.height * 0.75f), Offset(size.width * 0.59f, size.height * 0.75f), strokeWidth = sw, cap = StrokeCap.Round)
     }
 }
 
+@Composable
+private fun DictChevronDownIcon(color: Color) {
+    Canvas(modifier = Modifier.size(11.dp)) {
+        val sw = 1.7.dp.toPx()
+        val path = Path().apply {
+            moveTo(size.width * 0.22f, size.height * 0.36f)
+            lineTo(size.width * 0.50f, size.height * 0.64f)
+            lineTo(size.width * 0.78f, size.height * 0.36f)
+        }
+        drawPath(path, color = color, style = Stroke(width = sw, cap = StrokeCap.Round, join = StrokeJoin.Round))
+    }
+}
+
+@Composable
+private fun DictCloseIcon(color: Color, sizeDp: Int) {
+    Canvas(modifier = Modifier.size(sizeDp.dp)) {
+        val sw = 1.8.dp.toPx()
+        drawLine(color, Offset(size.width * 0.18f, size.height * 0.18f), Offset(size.width * 0.82f, size.height * 0.82f), strokeWidth = sw, cap = StrokeCap.Round)
+        drawLine(color, Offset(size.width * 0.82f, size.height * 0.18f), Offset(size.width * 0.18f, size.height * 0.82f), strokeWidth = sw, cap = StrokeCap.Round)
+    }
+}
+
+@Composable
+private fun DictCheckIcon(color: Color, sizeDp: Int) {
+    Canvas(modifier = Modifier.size(sizeDp.dp)) {
+        val sw = 2.dp.toPx()
+        val path = Path().apply {
+            moveTo(size.width * 0.18f, size.height * 0.52f)
+            lineTo(size.width * 0.40f, size.height * 0.74f)
+            lineTo(size.width * 0.84f, size.height * 0.28f)
+        }
+        drawPath(path, color = color, style = Stroke(width = sw, cap = StrokeCap.Round, join = StrokeJoin.Round))
+    }
+}
+
+@Composable
+private fun DictSpeakerIcon(color: Color) {
+    Canvas(modifier = Modifier.size(15.dp)) {
+        val w = size.width
+        val h = size.height
+        val sw = 1.65.dp.toPx()
+        val cone = Path().apply {
+            moveTo(w * 0.46f, h * 0.22f)
+            lineTo(w * 0.26f, h * 0.38f)
+            lineTo(w * 0.12f, h * 0.38f)
+            lineTo(w * 0.12f, h * 0.62f)
+            lineTo(w * 0.26f, h * 0.62f)
+            lineTo(w * 0.46f, h * 0.78f)
+            close()
+        }
+        drawPath(cone, color = color, style = Stroke(width = sw, cap = StrokeCap.Round, join = StrokeJoin.Round))
+        drawArc(
+            color = color,
+            startAngle = -45f,
+            sweepAngle = 90f,
+            useCenter = false,
+            topLeft = Offset(w * 0.44f, h * 0.30f),
+            size = Size(w * 0.34f, h * 0.40f),
+            style = Stroke(width = sw, cap = StrokeCap.Round)
+        )
+    }
+}
+
+@Composable
+private fun DictPlayTriangleIcon(color: Color) {
+    Canvas(modifier = Modifier.size(13.dp)) {
+        val path = Path().apply {
+            moveTo(size.width * 0.22f, size.height * 0.14f)
+            lineTo(size.width * 0.86f, size.height * 0.50f)
+            lineTo(size.width * 0.22f, size.height * 0.86f)
+            close()
+        }
+        drawPath(path, color = color)
+    }
+}
+
+@Composable
+private fun DictDownloadIcon(color: Color) {
+    Canvas(modifier = Modifier.size(14.dp)) {
+        val w = size.width
+        val h = size.height
+        val sw = 1.75.dp.toPx()
+        drawLine(color, Offset(w * 0.50f, h * 0.14f), Offset(w * 0.50f, h * 0.66f), strokeWidth = sw, cap = StrokeCap.Round)
+        val arrow = Path().apply {
+            moveTo(w * 0.29f, h * 0.46f)
+            lineTo(w * 0.50f, h * 0.67f)
+            lineTo(w * 0.71f, h * 0.46f)
+        }
+        drawPath(arrow, color = color, style = Stroke(width = sw, cap = StrokeCap.Round, join = StrokeJoin.Round))
+        val tray = Path().apply {
+            moveTo(w * 0.16f, h * 0.66f)
+            lineTo(w * 0.16f, h * 0.84f)
+            lineTo(w * 0.84f, h * 0.84f)
+            lineTo(w * 0.84f, h * 0.66f)
+        }
+        drawPath(tray, color = color, style = Stroke(width = sw, cap = StrokeCap.Round, join = StrokeJoin.Round))
+    }
+}
+
+@Composable
+private fun DictCrosshairIcon(color: Color) {
+    Canvas(modifier = Modifier.size(16.dp)) {
+        val w = size.width
+        val h = size.height
+        val sw = 1.7.dp.toPx()
+        drawCircle(color = color, radius = w * 0.22f, center = Offset(w * 0.5f, h * 0.5f), style = Stroke(width = sw))
+        drawLine(color, Offset(w * 0.5f, h * 0.08f), Offset(w * 0.5f, h * 0.22f), strokeWidth = sw, cap = StrokeCap.Round)
+        drawLine(color, Offset(w * 0.5f, h * 0.78f), Offset(w * 0.5f, h * 0.92f), strokeWidth = sw, cap = StrokeCap.Round)
+        drawLine(color, Offset(w * 0.08f, h * 0.5f), Offset(w * 0.22f, h * 0.5f), strokeWidth = sw, cap = StrokeCap.Round)
+        drawLine(color, Offset(w * 0.78f, h * 0.5f), Offset(w * 0.92f, h * 0.5f), strokeWidth = sw, cap = StrokeCap.Round)
+    }
+}

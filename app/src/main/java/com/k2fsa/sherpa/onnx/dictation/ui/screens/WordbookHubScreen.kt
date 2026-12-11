@@ -138,6 +138,7 @@ fun WordbookHubScreen(
     var allErrorWords by remember { mutableStateOf<List<WordItem>>(emptyList()) }
     var todayLearnedWordsCount by remember { mutableIntStateOf(0) }
     var allLearnedWordsCount by remember { mutableIntStateOf(0) }
+    var currentBookRemainingWords by remember { mutableIntStateOf(0) }
     var masteryCheckWordsCount by remember { mutableIntStateOf(0) }
 
     var showTodayConfigSheet by remember { mutableStateOf(false) }
@@ -188,14 +189,20 @@ fun WordbookHubScreen(
             val allWords = repository.getAllLearnedWords(null)
             allLearnedWordsCount = allWords.size
 
-            currentWordbook?.let { wb ->
+            val wb = currentWordbook
+            if (wb != null) {
                 allErrorWords = repository.getErrorWords(wb.id)
                 val wbWords = repository.getWords(wb.id)
+                currentBookRemainingWords = wbWords.count { it.studyStatus != 3 }
                 val targetStreak = DisplaySettingsRepository.getTargetConsecutiveCorrect(context).coerceAtLeast(2)
                 masteryCheckWordsCount = wbWords.count {
                     val streak = maxOf(it.seqCorrectStreak, it.consecutiveCorrectCount)
                     it.studyStatus != 3 && (it.studyStatus == 2 || it.isInFinalCheck || streak >= targetStreak)
                 }
+            } else {
+                allErrorWords = emptyList()
+                currentBookRemainingWords = 0
+                masteryCheckWordsCount = 0
             }
         }
     }
@@ -367,7 +374,7 @@ fun WordbookHubScreen(
         item {
             CoreFeatureGrid(
                 currentBookTitle = currentWordbook?.title,
-                currentBookTotalWords = currentWordbook?.totalWords ?: 0,
+                currentBookRemainingWords = currentBookRemainingWords,
                 todayBatchesCount = todayBatches.size,
                 allErrorWordsCount = allErrorWords.size,
                 masteryCheckWordsCount = masteryCheckWordsCount,

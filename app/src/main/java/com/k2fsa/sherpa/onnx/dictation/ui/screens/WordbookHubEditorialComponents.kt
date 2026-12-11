@@ -295,7 +295,7 @@ internal fun DictationHeroConsoleCard(
 @Composable
 internal fun CoreFeatureGrid(
     currentBookTitle: String?,
-    currentBookTotalWords: Int,
+    currentBookRemainingWords: Int,
     todayBatchesCount: Int,
     allErrorWordsCount: Int,
     masteryCheckWordsCount: Int,
@@ -399,26 +399,36 @@ internal fun CoreFeatureGrid(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.Bottom
                 ) {
-                    Row(verticalAlignment = Alignment.Bottom) {
+                    Column {
+                        Row(verticalAlignment = Alignment.Bottom) {
+                            Text(
+                                text = "$currentBookRemainingWords",
+                                style = TextStyle(
+                                    fontFamily = FontFamily.Serif,
+                                    fontFeatureSettings = "tnum"
+                                ),
+                                color = TextPrimary,
+                                fontSize = 34.sp,
+                                lineHeight = 34.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = "词",
+                                color = TextSecondary,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.padding(bottom = 4.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(3.dp))
                         Text(
-                            text = "$currentBookTotalWords",
-                            style = TextStyle(
-                                fontFamily = FontFamily.Serif,
-                                fontFeatureSettings = "tnum"
-                            ),
-                            color = TextPrimary,
-                            fontSize = 34.sp,
-                            lineHeight = 34.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(
-                            text = "词",
-                            color = TextSecondary,
-                            fontSize = 11.5.sp,
+                            text = "剩余未标熟",
+                            color = TextMuted,
+                            fontSize = 10.5.sp,
                             fontWeight = FontWeight.Medium,
-                            modifier = Modifier.padding(bottom = 4.dp)
+                            maxLines = 1
                         )
                     }
                     DualToneOpenBookIcon(sizeDp = 34)
@@ -569,22 +579,12 @@ internal fun CoreFeatureGrid(
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1
                     )
-                    val dotColor = if (allErrorWordsCount > 0) EditorialTerracotta else TextMuted
-                    val haloColor = if (allErrorWordsCount > 0) EditorialTerracottaSoft else Color.Transparent
-                    Box(
-                        modifier = Modifier
-                            .size(14.dp)
-                            .clip(CircleShape)
-                            .background(haloColor),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(8.dp)
-                                .clip(CircleShape)
-                                .background(dotColor)
-                        )
-                    }
+                    Icon(
+                        painter = painterResource(id = R.drawable.ic_arrow_right),
+                        contentDescription = null,
+                        tint = TextMuted,
+                        modifier = Modifier.size(12.dp)
+                    )
                 }
 
                 Row(
