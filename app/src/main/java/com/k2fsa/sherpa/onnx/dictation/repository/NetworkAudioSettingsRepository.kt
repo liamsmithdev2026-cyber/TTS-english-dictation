@@ -82,6 +82,31 @@ object NetworkAudioSettingsRepository {
     private val _auditLogsFlow = MutableStateFlow<List<NetworkAuditRecord>>(emptyList())
     val auditLogsFlow: StateFlow<List<NetworkAuditRecord>> = _auditLogsFlow.asStateFlow()
 
+    fun reloadFromDisk(context: Context) {
+        synchronized(lock) {
+            val sp = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            prefs = sp
+
+            val settingsJson = sp.getString(KEY_SETTINGS_JSON, null)
+            _settingsFlow.value = if (!settingsJson.isNullOrBlank()) {
+                runCatching { gson.fromJson(settingsJson, NetworkAudioSettings::class.java) }.getOrNull()
+                    ?: NetworkAudioSettings()
+            } else {
+                NetworkAudioSettings()
+            }
+
+            val logsJson = sp.getString(KEY_AUDIT_LOGS_JSON, null)
+            _auditLogsFlow.value = if (!logsJson.isNullOrBlank()) {
+                runCatching {
+                    val type = object : TypeToken<List<NetworkAuditRecord>>() {}.type
+                    gson.fromJson<List<NetworkAuditRecord>>(logsJson, type)
+                }.getOrNull()?.take(MAX_AUDIT_LOGS) ?: emptyList()
+            } else {
+                emptyList()
+            }
+        }
+    }
+
     fun initialize(context: Context) {
         if (prefs != null) return
         synchronized(lock) {

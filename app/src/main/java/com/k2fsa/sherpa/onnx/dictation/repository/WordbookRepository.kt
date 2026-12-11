@@ -1486,6 +1486,15 @@ class WordbookRepository(private val context: Context) {
             inFinalCheckCount = finalCheckSet.count { it !in allMastered }
         )
     }
+
+    suspend fun reloadAllFromDisk() = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val list = loadWordbooksFromDisk()
+            _wordbooksFlow.value = list
+            _currentWordbookFlow.value = list.firstOrNull { it.isCurrent } ?: list.firstOrNull()
+        }
+        refreshStats()
+    }
 }
 
 data class MasteredVocabularyStats(

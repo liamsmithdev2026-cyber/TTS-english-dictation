@@ -14,6 +14,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.BufferedReader
+import java.io.File
+import java.io.FileOutputStream
 import java.io.InputStream
 import java.io.InputStreamReader
 import java.nio.charset.StandardCharsets
@@ -449,5 +451,36 @@ object LexiconDatabaseRepository {
         }
         cursor.close()
         sb.toString()
+    }
+
+    fun checkpointAndCloseForBackup() {
+        runCatching {
+            val db = dbHelper?.writableDatabase
+            if (db != null && db.isOpen) {
+                db.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", null)?.use { }
+            }
+        }
+        runCatching { dbHelper?.close() }
+        dbHelper = null
+    }
+
+    suspend fun replaceDatabaseFile(context: Context, inputStream: InputStream) = withContext(Dispatchers.IO) {
+        val appCtx = context.applicationContext
+        checkpointAndCloseForBackup()
+        val dbFile = appCtx.getDatabasePath(DB_NAME)
+        dbFile.parentFile?.mkdirs()
+        File("${dbFile.absolutePath}-wal").delete()
+        File("${dbFile.absolutePath}-shm").delete()
+        val tmpFile = File(dbFile.parentFile, "${DB_NAME}.restore.tmp")
+        FileOutputStream(tmpFile).use { output ->
+            inputStream.copyTo(output)
+        }
+        if (dbFile.exists()) dbFile.delete()
+        if (!tmpFile.renameTo(dbFile)) {
+            tmpFile.copyTo(dbFile, overwrite = true)
+            tmpFile.delete()
+        }
+        dbHelper = DBHelper(appCtx)
+        refreshCounts()
     }
 }

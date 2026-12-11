@@ -2,26 +2,19 @@ package com.k2fsa.sherpa.onnx.dictation.ui.screens
 
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -31,6 +24,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
@@ -41,7 +35,6 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -50,50 +43,139 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
-import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.k2fsa.sherpa.onnx.dictation.engine.DatabasePosNormalizer
 import com.k2fsa.sherpa.onnx.dictation.engine.DictationQueueRunner
-import com.k2fsa.sherpa.onnx.dictation.engine.PhraseSkeletonGenerator
 import com.k2fsa.sherpa.onnx.dictation.engine.SherpaTtsEngineManager
-import androidx.compose.ui.text.font.FontFamily
+import com.k2fsa.sherpa.onnx.dictation.engine.StudyTimeTracker
 import com.k2fsa.sherpa.onnx.dictation.model.DictationConfig
 import com.k2fsa.sherpa.onnx.dictation.model.WordItem
 import com.k2fsa.sherpa.onnx.dictation.model.WordListFilterStateStore
 import com.k2fsa.sherpa.onnx.dictation.parser.PosAndMeaningFormatter
+import com.k2fsa.sherpa.onnx.dictation.repository.DailyStudyLogRepository
 import com.k2fsa.sherpa.onnx.dictation.repository.DictationHistoryRepository
 import com.k2fsa.sherpa.onnx.dictation.repository.WordbookRepository
 import com.k2fsa.sherpa.onnx.dictation.ui.components.DictationConfigBottomSheet
-import com.k2fsa.sherpa.onnx.dictation.ui.theme.AccentOrange
-import com.k2fsa.sherpa.onnx.dictation.ui.theme.CardBackground
-import com.k2fsa.sherpa.onnx.dictation.ui.theme.CardBorder
-import com.k2fsa.sherpa.onnx.dictation.ui.theme.CardHighlight
-import com.k2fsa.sherpa.onnx.dictation.ui.theme.DarkBackground
 import com.k2fsa.sherpa.onnx.dictation.ui.theme.LocalAppColors
-import com.k2fsa.sherpa.onnx.dictation.ui.theme.TextMuted
-import com.k2fsa.sherpa.onnx.dictation.ui.theme.TextPrimary
-import com.k2fsa.sherpa.onnx.dictation.ui.theme.TextSecondary
 import kotlinx.coroutines.launch
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.exp
+import kotlin.math.pow
+import kotlin.math.sin
+
+private data class VelvetPalette(
+    val canvas: Color,
+    val surface: Color,
+    val surfaceBorder: Color,
+    val oat: Color,
+    val cardFrontBg: Color,
+    val cardFrontBorder: Color,
+    val cardBackBg: Color,
+    val cardBackBorder: Color,
+    val gold: Color,
+    val terracotta: Color,
+    val inkPrimary: Color,
+    val inkSecondary: Color,
+    val inkMuted: Color,
+    val btnIcon: Color,
+    val playBg: Color,
+    val playIcon: Color,
+    val eyeActiveBg: Color,
+    val eyeActiveIcon: Color,
+    val autoText: Color,
+    val dotInactive: Color,
+    val waveMain: Color,
+    val waveSecondary: Color,
+    val waveTertiary: Color
+)
+
+@Composable
+private fun rememberVelvetPalette(): VelvetPalette {
+    val isDark = LocalAppColors.current.isDark
+    return remember(isDark) {
+        if (isDark) {
+            VelvetPalette(
+                canvas = Color(0xFF0E0E0D),
+                surface = Color(0xFF171614),
+                surfaceBorder = Color(0xFF2A2824),
+                oat = Color(0xFF1F1D1A),
+                cardFrontBg = Color(0xFF171614),
+                cardFrontBorder = Color(0xFF2A2824),
+                cardBackBg = Color(0xFF1F1D1A),
+                cardBackBorder = Color(0xFF33302A),
+                gold = Color(0xFFD49B42),
+                terracotta = Color(0xFFDF7463),
+                inkPrimary = Color(0xFFF2EFE9),
+                inkSecondary = Color(0xFFA6A095),
+                inkMuted = Color(0xFF6E6961),
+                btnIcon = Color(0xFFEAE6DF),
+                playBg = Color(0xFFD49B42),
+                playIcon = Color(0xFF141311),
+                eyeActiveBg = Color(0xFFD49B42),
+                eyeActiveIcon = Color(0xFF141311),
+                autoText = Color(0xFFA6A095),
+                dotInactive = Color(0xFF2E2B26),
+                waveMain = Color(0xFFD49B42),
+                waveSecondary = Color(0xFFF0EDE6).copy(alpha = 0.40f),
+                waveTertiary = Color(0xFFD49B42).copy(alpha = 0.24f)
+            )
+        } else {
+            VelvetPalette(
+                canvas = Color(0xFFF7F4EE),
+                surface = Color(0xFFFFFFFF),
+                surfaceBorder = Color(0xFFE5DFD3),
+                oat = Color(0xFFF2EDE4),
+                cardFrontBg = Color(0xFFFFFFFF),
+                cardFrontBorder = Color(0xFFE5DFD3),
+                cardBackBg = Color(0xFFF2EDE4),
+                cardBackBorder = Color(0xFFE0D8C9),
+                gold = Color(0xFFC28B34),
+                terracotta = Color(0xFFC25948),
+                inkPrimary = Color(0xFF181715),
+                inkSecondary = Color(0xFF6E685F),
+                inkMuted = Color(0xFF9E978C),
+                btnIcon = Color(0xFF1C1A17),
+                playBg = Color(0xFF181715),
+                playIcon = Color(0xFFFFFFFF),
+                eyeActiveBg = Color(0xFFC28B34),
+                eyeActiveIcon = Color(0xFFFFFFFF),
+                autoText = Color(0xFF5C564E),
+                dotInactive = Color(0xFFDCD5C7),
+                waveMain = Color(0xFFC28B34),
+                waveSecondary = Color(0xFF1C1A17).copy(alpha = 0.38f),
+                waveTertiary = Color(0xFFC28B34).copy(alpha = 0.26f)
+            )
+        }
+    }
+}
 
 /**
- * 极简黑胶唱盘“纸笔听写”专属播放器界面 (1:1 还原图 5)
+ * 沉浸式听写 — 丝绒地平线 (Velvet Horizon) 100% 纯扁平极简播放器
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -111,6 +193,7 @@ fun DictationPlayerScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val palette = rememberVelvetPalette()
 
     val fullWordsList = remember(allWords, words) {
         if (allWords.isNotEmpty()) allWords else words
@@ -122,8 +205,6 @@ fun DictationPlayerScreen(
     val currentRepeat by queueRunner.currentRepeatPass.collectAsState()
     val isPlaying by queueRunner.isPlaying.collectAsState()
     val isSpeaking by queueRunner.isSpeaking.collectAsState()
-    val countdownSeconds by queueRunner.countdownSeconds.collectAsState()
-    val countdownMillis by queueRunner.countdownMillis.collectAsState()
     val isCompleted by queueRunner.isCompleted.collectAsState()
 
     var currentConfig by remember { mutableStateOf(initialConfig) }
@@ -133,23 +214,21 @@ fun DictationPlayerScreen(
 
     val currentWord = currentWordsList.getOrNull(currentIndex)
 
-    // 收藏状态
-    var isFavorite by remember(currentWord?.id) {
-        mutableStateOf(currentWord?.isFavorite ?: false)
+    // 切换词条时强制翻回盲听正面
+    LaunchedEffect(currentIndex) {
+        isPeekAnswer = false
     }
 
     val onWordCompletedHandler: (WordItem) -> Unit = { word ->
         scope.launch {
             try {
-                // 注意：【今日完成】仅在上传批改 TXT 时才更新 lastStudiedTime，防止刚播放完音频就被当成“今日已学”从待批改列表中剔除
                 if (wordbookId.isNotBlank() && sessionTitle != "今日完成") {
                     repository.markWordLearned(wordbookId, word.id)
                 }
-                // 真实数据埋点：新学 vs 复习
                 if (word.studyStatus == 0) {
-                    com.k2fsa.sherpa.onnx.dictation.repository.DailyStudyLogRepository.recordLearned(context, 1)
+                    DailyStudyLogRepository.recordLearned(context, 1)
                 } else {
-                    com.k2fsa.sherpa.onnx.dictation.repository.DailyStudyLogRepository.recordReviewed(context, 1)
+                    DailyStudyLogRepository.recordReviewed(context, 1)
                 }
             } catch (e: Exception) {
                 android.util.Log.w("DictationPlayer", "markWordLearned error: ${e.message}")
@@ -160,18 +239,15 @@ fun DictationPlayerScreen(
     val onAllFinishedHandler: () -> Unit = {
         if (sessionTitle == "今日完成") {
             scope.launch {
-                // 阶段一：听写播报完毕，更新为待上传批改状态，严禁直接标100%或打绿勾！
                 DictationHistoryRepository.setTodayTaskDictatedPendingUpload(context)
             }
         } else if (sessionTitle.contains("复习")) {
             scope.launch {
-                // 阶段一：听写播报完毕，更新为待上传批改状态，严禁直接标100%或打绿勾！
                 DictationHistoryRepository.setReviewTaskDictatedPendingUpload(context)
             }
         }
     }
 
-    // 集中退出处理：双向同步锚点词位置到 SharedPreferences，安全停止放音并返回列表
     val handleExit: () -> Unit = {
         val currentWordId = currentWordsList.getOrNull(currentIndex)?.id
         if (wordbookId.isNotBlank() && currentWordId != null) {
@@ -181,12 +257,10 @@ fun DictationPlayerScreen(
         onExit()
     }
 
-    // 拦截系统返回键，安全停止听写并退出
     BackHandler {
         handleExit()
     }
 
-    // 启动纸笔听写会话 (Key 必须为 Unit，绝不能是 currentIndex！)
     LaunchedEffect(Unit) {
         queueRunner.startOrResume(
             words = currentWordsList,
@@ -213,9 +287,9 @@ fun DictationPlayerScreen(
     }
 
     DisposableEffect(Unit) {
-        com.k2fsa.sherpa.onnx.dictation.engine.StudyTimeTracker.startTracking(context)
+        StudyTimeTracker.startTracking(context)
         onDispose {
-            com.k2fsa.sherpa.onnx.dictation.engine.StudyTimeTracker.stopTracking(context)
+            StudyTimeTracker.stopTracking(context)
             queueRunner.stopAndRelease()
         }
     }
@@ -223,7 +297,7 @@ fun DictationPlayerScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(DarkBackground)
+            .background(palette.canvas)
             .statusBarsPadding()
             .navigationBarsPadding()
     ) {
@@ -234,138 +308,63 @@ fun DictationPlayerScreen(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.SpaceBetween
         ) {
-            // 1. 顶部操作栏 (TopBar)
-            DictationPlayerTopBar(
+            // 1. 顶部栏（严格无收藏星标按钮）
+            VelvetTopBar(
                 currentIndex = currentIndex,
                 totalCount = currentWordsList.size,
-                isFavorite = isFavorite,
-                isPhraseMode = currentConfig.isPhraseMode,
-                onBack = {
-                    handleExit()
-                },
-                onToggleFavorite = {
-                    currentWord?.let { word ->
-                        scope.launch {
-                            val newFav = repository.toggleFavorite(wordbookId, word.id)
-                            isFavorite = newFav
-                            Toast.makeText(
-                                context,
-                                if (newFav) "已添加到生词本 ★" else "已从生词本移除 ☆",
-                                Toast.LENGTH_SHORT
-                            ).show()
-                        }
-                    }
-                },
-                onOpenSettings = {
-                    showConfigSheet = true
-                }
+                palette = palette,
+                onBack = handleExit,
+                onOpenSettings = { showConfigSheet = true }
             )
 
-            Spacer(modifier = Modifier.weight(0.35f))
-
-            // 2. 核心黑胶唱盘卡片 (Vinyl Turntable Card)
-            VinylTurntableCard(
-                isSpeaking = isSpeaking,
-                isPeekAnswer = isPeekAnswer,
-                currentWord = currentWord,
-                isPhraseMode = currentConfig.isPhraseMode,
-                onCardClick = {
-                    isPeekAnswer = !isPeekAnswer
-                }
-            )
-
-            // 【短语结构骨架提示卡 (Phrase Skeleton Bar)】：短语模式且开启骨架提示且未开启看答案时显示
-            if (currentConfig.isPhraseMode && currentConfig.phraseSkeletonHint && !isPeekAnswer && currentWord != null) {
-                val skeleton = remember(currentWord.word) {
-                    PhraseSkeletonGenerator.generate(currentWord.word)
-                }
-                Spacer(modifier = Modifier.height(12.dp))
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth(0.92f)
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(CardBackground)
-                        .border(1.dp, CardBorder, RoundedCornerShape(16.dp))
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(CardHighlight)
-                                .padding(horizontal = 8.dp, vertical = 3.dp)
-                        ) {
-                            Text(
-                                text = "【 共 ${skeleton.wordCount} 词 】",
-                                color = Color(0xFF4EEBA3),
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Text(
-                            text = skeleton.skeletonText,
-                            color = Color(0xFFFFD166),
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = 1.sp
+            // 2. 中部核心：3D 折角纸面卡片 + 单一连播胶囊（无红色预警条）
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(24.dp, Alignment.CenterVertically)
+            ) {
+                VelvetHorizonFlipCard(
+                    isSpeaking = isSpeaking,
+                    isPeekAnswer = isPeekAnswer,
+                    currentWord = currentWord,
+                    palette = palette,
+                    onReplayBack = {
+                        queueRunner.replayCurrentWord(
+                            words = currentWordsList,
+                            configProvider = { currentConfig },
+                            onWordCompleted = onWordCompletedHandler,
+                            onAllFinished = onAllFinishedHandler
                         )
                     }
-                }
+                )
+
+                VelvetAdaptivePill(
+                    adaptiveOn = currentConfig.autoPlayNext,
+                    palette = palette,
+                    onToggle = {
+                        val nextOn = !currentConfig.autoPlayNext
+                        currentConfig = currentConfig.copy(autoPlayNext = nextOn)
+                        Toast.makeText(
+                            context,
+                            if (nextOn) "智能自适应连播已开启" else "智能自适应连播已关闭",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                )
             }
 
-            // 易错词高频警告红/橙色徽章 (不剧透单词本身)
-            val currentWordErr = currentWord?.let {
-                val wErr = if (it.wordErrorCount > 0) it.wordErrorCount else it.errorCount
-                wErr + it.meaningErrorCount + it.posErrorCount
-            } ?: 0
-
-            if (currentWordErr > 0) {
-                Spacer(modifier = Modifier.height(10.dp))
-                val badgeColor = if (currentWordErr >= 3) Color(0xFFFF4D4F) else Color(0xFFF5A623)
-                val badgeBg = if (currentWordErr >= 3) Color(0x26FF4D4F) else Color(0x26F5A623)
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(badgeBg)
-                        .border(1.dp, badgeColor.copy(alpha = 0.4f), RoundedCornerShape(12.dp))
-                        .padding(horizontal = 14.dp, vertical = 6.dp)
-                ) {
-                    Text(
-                        text = "⚠️ 易错高频词 (历史已错 ${currentWordErr} 次，注意拼写与释义)",
-                        color = badgeColor,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(14.dp))
-
-            // 【核心状态小字】：实时反馈自动连播状态与自适应倒计时
-            AutoPlayStatusIndicator(
-                autoPlayNext = currentConfig.autoPlayNext,
-                isAdaptive = currentConfig.adaptiveInterval,
-                wordLength = currentWord?.word?.length ?: 0,
-                countdownMillis = countdownMillis,
-                countdownSeconds = countdownSeconds
-            )
-
-            Spacer(modifier = Modifier.weight(0.65f))
-
-            // 3. 底部悬浮控制台 (Bottom Control Deck)
-            BottomControlDeck(
+            // 3. 底部 5 枚纯平圆形播控栏 + 播放次数圆点
+            VelvetBottomControlDeck(
                 isPlaying = isPlaying,
                 isPeekAnswer = isPeekAnswer,
                 currentRepeat = currentRepeat,
-                totalRepeats = currentConfig.repeatCount,
-                onToggleDrawer = { showWordListSheet = true },
+                totalRepeats = currentConfig.repeatCount.coerceAtLeast(1),
+                palette = palette,
+                onOpenQueue = { showWordListSheet = true },
                 onPrevious = {
+                    isPeekAnswer = false
                     queueRunner.skipToPrevious(
                         words = currentWordsList,
                         configProvider = { currentConfig },
@@ -382,6 +381,7 @@ fun DictationPlayerScreen(
                     )
                 },
                 onNext = {
+                    isPeekAnswer = false
                     queueRunner.skipToNext(
                         words = currentWordsList,
                         configProvider = { currentConfig },
@@ -389,10 +389,8 @@ fun DictationPlayerScreen(
                         onAllFinished = onAllFinishedHandler
                     )
                 },
-                onTogglePeek = { isPeekAnswer = !isPeekAnswer }
+                onToggleEye = { isPeekAnswer = !isPeekAnswer }
             )
-
-            Spacer(modifier = Modifier.height(28.dp))
         }
 
         // 听写完成弹窗
@@ -401,8 +399,8 @@ fun DictationPlayerScreen(
                 onDismissRequest = handleExit,
                 title = {
                     Text(
-                        text = "🎉 听写已完成",
-                        color = TextPrimary,
+                        text = "听写已完成",
+                        color = palette.inkPrimary,
                         fontSize = 18.sp,
                         fontWeight = FontWeight.Bold
                     )
@@ -410,9 +408,8 @@ fun DictationPlayerScreen(
                 text = {
                     Column {
                         Text(
-                            text = "太棒了！本次筛选的 ${currentWordsList.size} 个单词已全部听写完毕。\n\n" +
-                                    "所有词条已标记为完成，今日学习统计与词书进度已实时同步！",
-                            color = TextSecondary,
+                            text = "本次筛选的 ${currentWordsList.size} 个词条已全部听写完毕，学习统计与词书进度已同步。",
+                            color = palette.inkSecondary,
                             fontSize = 14.sp,
                             lineHeight = 22.sp
                         )
@@ -426,26 +423,30 @@ fun DictationPlayerScreen(
                                 },
                                 modifier = Modifier.fillMaxWidth(),
                                 shape = RoundedCornerShape(12.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = AccentOrange)
+                                colors = ButtonDefaults.buttonColors(containerColor = palette.gold)
                             ) {
-                                Text("👉 去导入批改结果完成学习反馈", color = DarkBackground, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                                Text(
+                                    text = "去导入批改结果完成学习反馈",
+                                    color = palette.playIcon,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
                             }
                         }
                     }
                 },
                 confirmButton = {
                     Button(
-                        onClick = {
-                            handleExit()
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = CardHighlight)
+                        onClick = handleExit,
+                        colors = ButtonDefaults.buttonColors(containerColor = palette.oat)
                     ) {
-                        Text("完成", color = TextPrimary, fontWeight = FontWeight.Bold)
+                        Text("完成", color = palette.inkPrimary, fontWeight = FontWeight.Bold)
                     }
                 },
                 dismissButton = {
                     TextButton(
                         onClick = {
+                            isPeekAnswer = false
                             queueRunner.jumpToIndex(
                                 words = currentWordsList,
                                 targetIndex = 0,
@@ -455,15 +456,15 @@ fun DictationPlayerScreen(
                             )
                         }
                     ) {
-                        Text("再听一遍", color = TextSecondary)
+                        Text("再听一遍", color = palette.inkSecondary)
                     }
                 },
-                containerColor = CardBackground,
+                containerColor = palette.surface,
                 shape = RoundedCornerShape(20.dp)
             )
         }
 
-        // 听写参数动态配置半屏弹窗
+        // 听写播控设置弹窗
         if (showConfigSheet) {
             DictationConfigBottomSheet(
                 initialConfig = currentConfig,
@@ -488,6 +489,7 @@ fun DictationPlayerScreen(
                                 anchorWordId = currentWordId
                             )
                             currentWordsList = newFiltered
+                            isPeekAnswer = false
                             queueRunner.jumpToIndex(
                                 words = newFiltered,
                                 targetIndex = newStartIndex,
@@ -512,12 +514,15 @@ fun DictationPlayerScreen(
             )
         }
 
-        // 单词清单快速抽屉
+        // 盲听遮罩词单抽屉
         if (showWordListSheet) {
             WordListDrawerSheet(
                 words = currentWordsList,
                 currentIndex = currentIndex,
+                isPeekAnswer = isPeekAnswer,
+                palette = palette,
                 onSelectWord = { index ->
+                    isPeekAnswer = false
                     queueRunner.jumpToIndex(
                         words = currentWordsList,
                         targetIndex = index,
@@ -533,530 +538,106 @@ fun DictationPlayerScreen(
     }
 }
 
-/**
- * 顶部导航栏 (还原图 5 顶部)
- */
 @Composable
-private fun DictationPlayerTopBar(
+private fun VelvetTopBar(
     currentIndex: Int,
     totalCount: Int,
-    isFavorite: Boolean,
-    isPhraseMode: Boolean = false,
+    palette: VelvetPalette,
     onBack: () -> Unit,
-    onToggleFavorite: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(top = 16.dp, bottom = 8.dp),
+            .padding(top = 16.dp, bottom = 4.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        // 左侧：返回箭头 + 进度
         Row(
+            modifier = Modifier.widthIn(min = 78.dp),
             verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.clickable { onBack() }
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Box(
-                modifier = Modifier
-                    .size(36.dp)
-                    .clip(CircleShape)
-                    .background(CardBackground),
-                contentAlignment = Alignment.Center
+            VelvetFlatIconButton(
+                size = 38.dp,
+                backgroundColor = palette.surface,
+                borderColor = palette.surfaceBorder,
+                onClick = onBack
             ) {
-                Text(
-                    text = "〈",
-                    color = TextPrimary,
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.Bold
-                )
+                Canvas(modifier = Modifier.size(17.dp)) {
+                    val path = Path().apply {
+                        moveTo(size.width * 0.62f, size.height * 0.25f)
+                        lineTo(size.width * 0.36f, size.height * 0.50f)
+                        lineTo(size.width * 0.62f, size.height * 0.75f)
+                    }
+                    drawPath(
+                        path = path,
+                        color = palette.btnIcon,
+                        style = Stroke(width = 1.6.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                    )
+                }
             }
-
-            Spacer(modifier = Modifier.width(10.dp))
 
             val displayIndex = if (totalCount > 0) currentIndex + 1 else 0
             Text(
                 text = "$displayIndex/$totalCount",
-                color = TextSecondary,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Medium
-            )
-        }
-
-        // 正中央：标题 (短语模式专属徽章展示)
-        if (isPhraseMode) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(
-                    text = "听写 · 📗 短语模式",
-                    color = TextPrimary,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Bold
-                )
-                Text(
-                    text = "纸上只写中文意思",
-                    color = Color(0xFF4EEBA3),
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Medium
-                )
-            }
-        } else {
-            Text(
-                text = "听写",
-                color = TextPrimary,
-                fontSize = 18.sp,
-                fontWeight = FontWeight.Bold
-            )
-        }
-
-        // 右侧：收藏星星 + 调音台设置
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            // 收藏按钮
-            Box(
-                modifier = Modifier
-                    .size(36.dp)
-                    .clip(CircleShape)
-                    .background(CardBackground)
-                    .clickable { onToggleFavorite() },
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = if (isFavorite) "★" else "☆",
-                    color = if (isFavorite) AccentOrange else TextSecondary,
-                    fontSize = 18.sp
-                )
-            }
-
-            Spacer(modifier = Modifier.width(10.dp))
-
-            // 设置按钮
-            Box(
-                modifier = Modifier
-                    .size(36.dp)
-                    .clip(CircleShape)
-                    .background(CardBackground)
-                    .clickable { onOpenSettings() },
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = "🎛️",
-                    fontSize = 16.sp
-                )
-            }
-        }
-    }
-}
-
-/**
- * 核心黑胶唱盘卡片 (Vinyl Turntable Card - 1:1 还原图 5)
- */
-@Composable
-private fun VinylTurntableCard(
-    isSpeaking: Boolean,
-    isPeekAnswer: Boolean,
-    currentWord: WordItem?,
-    isPhraseMode: Boolean = false,
-    onCardClick: () -> Unit
-) {
-    // 呼吸脉冲放大动效 (当发声朗读 isSpeaking 时产生平滑脉冲)
-    val infiniteTransition = rememberInfiniteTransition(label = "breathingPulse")
-    val pulseScale by infiniteTransition.animateFloat(
-        initialValue = 1.0f,
-        targetValue = 1.08f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 400, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "scale"
-    )
-
-    val currentScale = if (isSpeaking) pulseScale else 1.0f
-
-    val isDark = LocalAppColors.current.isDark
-    val cardGradColors = if (isDark) {
-        listOf(Color(0xFF222638), Color(0xFF191B28))
-    } else {
-        listOf(Color(0xFFFFFFFF), Color(0xFFF1F5F9))
-    }
-    val vinylTrackColor = if (isDark) Color(0xFF2B2F44).copy(alpha = 0.6f) else Color(0xFFCBD5E1).copy(alpha = 0.7f)
-    val bearingCenterColor = if (isDark) Color(0xFF151722) else Color(0xFFE2E8F0)
-    val bearingRimColor = if (isDark) Color(0xFF383E58) else Color(0xFF94A3B8)
-    val speakerGridColor = if (isDark) Color(0xFF454B68) else Color(0xFFCBD5E1)
-    val overlayBg = if (isDark) Color(0xF5131522) else Color(0xF8FFFFFF)
-    val wordTextColor = if (isDark) Color.White else Color(0xFF181A20)
-
-    Box(
-        modifier = Modifier
-            .fillMaxWidth(0.85f)
-            .aspectRatio(1.0f)
-            .shadow(16.dp, RoundedCornerShape(24.dp), ambientColor = Color.Black.copy(alpha = 0.1f), spotColor = Color.Black.copy(alpha = 0.15f))
-            .clip(RoundedCornerShape(24.dp))
-            .background(Brush.linearGradient(colors = cardGradColors))
-            .border(1.dp, CardBorder, RoundedCornerShape(24.dp))
-            .clickable { onCardClick() },
-        contentAlignment = Alignment.Center
-    ) {
-        // 1. 底层绘制黑胶唱片同心圆唱纹
-        Canvas(
-            modifier = Modifier
-                .fillMaxSize()
-                .scale(currentScale)
-        ) {
-            val center = Offset(size.width / 2f, size.height / 2f)
-            val maxR = size.width * 0.44f
-
-            // 同心圆黑胶音轨微细环线
-            val trackRatios = listOf(0.96f, 0.88f, 0.80f, 0.72f, 0.64f, 0.56f, 0.48f, 0.40f)
-            for (ratio in trackRatios) {
-                drawCircle(
-                    color = vinylTrackColor,
-                    radius = maxR * ratio,
-                    center = center,
-                    style = Stroke(width = 1.2f)
-                )
-            }
-
-            // 唱机中心金属圆盘轴承
-            drawCircle(
-                color = bearingCenterColor,
-                radius = maxR * 0.28f,
-                center = center
-            )
-            drawCircle(
-                color = bearingRimColor,
-                radius = maxR * 0.28f,
-                center = center,
-                style = Stroke(width = 2f)
-            )
-
-            // 中心小圆柱
-            drawCircle(
-                color = AccentOrange.copy(alpha = 0.9f),
-                radius = maxR * 0.08f,
-                center = center
-            )
-        }
-
-        // 2. 右下角微型扬声器网孔 (2排 x 3列点阵)
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(20.dp),
-            contentAlignment = Alignment.BottomEnd
-        ) {
-            Column(
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-                horizontalAlignment = Alignment.End
-            ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    repeat(3) {
-                        Box(
-                            modifier = Modifier
-                                .size(4.dp)
-                                .clip(CircleShape)
-                                .background(speakerGridColor)
-                        )
-                    }
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    repeat(3) {
-                        Box(
-                            modifier = Modifier
-                                .size(4.dp)
-                                .clip(CircleShape)
-                                .background(speakerGridColor)
-                        )
-                    }
-                }
-            }
-        }
-
-        // 3. 睁眼看答案遮罩层 (Answer Overlay)
-        AnimatedVisibility(
-            visible = isPeekAnswer,
-            enter = fadeIn(tween(200)),
-            exit = fadeOut(tween(200))
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(overlayBg)
-                    .padding(24.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center
-                ) {
-                    val wordItem = currentWord
-                    if (wordItem != null) {
-                        if (isPhraseMode) {
-                            // 英文短语
-                            Text(
-                                text = wordItem.word,
-                                color = wordTextColor,
-                                fontSize = 26.sp,
-                                fontWeight = FontWeight.Bold,
-                                textAlign = TextAlign.Center,
-                                maxLines = 3,
-                                overflow = TextOverflow.Ellipsis
-                            )
-
-                            Spacer(modifier = Modifier.height(10.dp))
-
-                            // 短语标签 [phr.]
-                            val phrBadgeBg = if (isDark) Color(0xFF1E3A2F) else Color(0xFFDCFCE7)
-                            val phrBadgeText = if (isDark) Color(0xFF4EEBA3) else Color(0xFF15803D)
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(4.dp))
-                                    .background(phrBadgeBg)
-                                    .padding(horizontal = 8.dp, vertical = 2.dp)
-                            ) {
-                                Text(
-                                    text = "[phr.]",
-                                    color = phrBadgeText,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-
-                            Spacer(modifier = Modifier.height(14.dp))
-
-                            // 专为短语设计的醒目大号中文释义
-                            val formatted = PosAndMeaningFormatter.format(
-                                word = wordItem.word,
-                                rawPos = wordItem.pos.ifBlank { wordItem.partOfSpeech },
-                                rawMeaning = wordItem.meaning
-                            )
-                            val phraseMeaning = formatted.meaning.ifBlank { wordItem.meaning }
-                            Text(
-                                text = phraseMeaning,
-                                color = if (isDark) Color(0xFFFFD166) else Color(0xFFD97706),
-                                fontSize = 24.sp,
-                                fontWeight = FontWeight.Bold,
-                                textAlign = TextAlign.Center,
-                                lineHeight = 30.sp
-                            )
-                        } else {
-                            // 英文单词
-                            Text(
-                                text = wordItem.word,
-                                color = wordTextColor,
-                                fontSize = 30.sp,
-                                fontWeight = FontWeight.Bold,
-                                textAlign = TextAlign.Center,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
-
-                            Spacer(modifier = Modifier.height(8.dp))
-
-                            // 音标或章节
-                            val phoneticText = (wordItem.phonetic ?: "").trim()
-                            val chapterText = (wordItem.chapterName ?: "").trim()
-                            val subtitleText = if (phoneticText.isNotBlank()) {
-                                if (chapterText.isNotBlank()) "[$phoneticText] • $chapterText" else "[$phoneticText]"
-                            } else {
-                                chapterText
-                            }
-                            Text(
-                                text = subtitleText,
-                                color = TextSecondary,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Normal,
-                                textAlign = TextAlign.Center
-                            )
-
-                            Spacer(modifier = Modifier.height(14.dp))
-
-                            // 中文释义与多词性分段胶囊 [n.] 气候 / [v.] ...
-                            val posSegments = DatabasePosNormalizer.extractPosSegments(
-                                word = wordItem.word,
-                                rawPos = wordItem.pos.ifBlank { wordItem.partOfSpeech },
-                                rawMeaning = wordItem.meaning
-                            )
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                posSegments.forEach { seg ->
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.Center
-                                    ) {
-                                        if (seg.pos.isNotBlank()) {
-                                            val posBg = if (isDark) Color(0xFF2E334D) else Color(0xFFFEF3C7)
-                                            seg.pos.split("/").filter { it.isNotBlank() }.forEach { tag ->
-                                                Box(
-                                                    modifier = Modifier
-                                                        .padding(end = 4.dp)
-                                                        .clip(RoundedCornerShape(4.dp))
-                                                        .background(posBg)
-                                                        .padding(horizontal = 6.dp, vertical = 2.dp)
-                                                ) {
-                                                    Text(
-                                                        text = "[$tag]",
-                                                        color = AccentOrange,
-                                                        fontSize = 12.sp,
-                                                        fontWeight = FontWeight.Bold
-                                                    )
-                                                }
-                                            }
-                                        }
-                                        val segText = seg.meaning.ifBlank { if (posSegments.size == 1) wordItem.meaning else "" }
-                                        if (segText.isNotBlank()) {
-                                            Text(
-                                                text = segText,
-                                                color = wordTextColor,
-                                                fontSize = 16.sp,
-                                                fontWeight = FontWeight.Medium,
-                                                textAlign = TextAlign.Center,
-                                                lineHeight = 22.sp
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    } else {
-                        Text(
-                            text = "准备发声中...",
-                            color = TextSecondary,
-                            fontSize = 16.sp
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-/**
- * 底部悬浮控制台 (Bottom Control Deck - 还原图 5 下半部分)
- */
-@Composable
-private fun BottomControlDeck(
-    isPlaying: Boolean,
-    isPeekAnswer: Boolean,
-    currentRepeat: Int,
-    totalRepeats: Int,
-    onToggleDrawer: () -> Unit,
-    onPrevious: () -> Unit,
-    onTogglePlayPause: () -> Unit,
-    onNext: () -> Unit,
-    onTogglePeek: () -> Unit
-) {
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        // 第一行：5 个圆形控制按钮
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 10.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            // 1. 列表抽屉 ☰
-            ControlRoundButton(
-                size = 46.dp,
-                backgroundColor = CardBackground,
-                onClick = onToggleDrawer
-            ) {
-                Text(
-                    text = "☰",
-                    color = TextPrimary,
-                    fontSize = 18.sp
-                )
-            }
-
-            // 2. 上一词 ← / ⏮
-            ControlRoundButton(
-                size = 48.dp,
-                backgroundColor = CardBackground,
-                onClick = onPrevious
-            ) {
-                Text(
-                    text = "〈",
-                    color = TextPrimary,
-                    fontSize = 20.sp,
-                    fontWeight = FontWeight.Bold
-                )
-            }
-
-            // 3. 中心播放/暂停大圆钮 ▶ / ⏸ (64dp)
-            val isDark = LocalAppColors.current.isDark
-            val playBtnBg = if (isDark) Color(0xFF282C40) else AccentOrange
-            ControlRoundButton(
-                size = 64.dp,
-                backgroundColor = playBtnBg,
-                borderColor = if (isDark) CardBorder else null,
-                onClick = onTogglePlayPause
-            ) {
-                Text(
-                    text = if (isPlaying) "⏸" else "▶",
-                    color = Color.White,
-                    fontSize = 24.sp
-                )
-            }
-
-            // 4. 下一词 → / ⏭
-            ControlRoundButton(
-                size = 48.dp,
-                backgroundColor = CardBackground,
-                onClick = onNext
-            ) {
-                Text(
-                    text = "〉",
-                    color = TextPrimary,
-                    fontSize = 20.sp,
-                    fontWeight = FontWeight.Bold
-                )
-            }
-
-            // 5. 睁眼偷看答案 👁
-            ControlRoundButton(
-                size = 46.dp,
-                backgroundColor = if (isPeekAnswer) AccentOrange else CardBackground,
-                onClick = onTogglePeek
-            ) {
-                Text(
-                    text = if (isPeekAnswer) "👁️" else "👁",
-                    color = if (isPeekAnswer) DarkBackground else TextPrimary,
-                    fontSize = 18.sp
-                )
-            }
-        }
-
-        Spacer(modifier = Modifier.height(24.dp))
-
-        // 第二行：播放次数状态指示器 (微型文字 + N个小圆点)
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center
-        ) {
-            Text(
-                text = "播放次数",
-                color = TextSecondary,
+                fontFamily = FontFamily.Monospace,
+                color = palette.inkSecondary,
                 fontSize = 13.sp,
-                fontWeight = FontWeight.Normal
+                fontWeight = FontWeight.SemiBold
             )
+        }
 
-            Spacer(modifier = Modifier.width(10.dp))
+        Text(
+            text = "听写",
+            color = palette.inkPrimary,
+            fontSize = 17.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = 0.5.sp
+        )
 
-            // 按照配置的 playCount 显示圆点 (当前播放的遍数点亮为琥珀橙)
-            val isDark = LocalAppColors.current.isDark
-            val dotInactive = if (isDark) Color(0xFF3E435C) else Color(0xFFCBD5E1)
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                for (r in 1..totalRepeats) {
-                    val isActive = (r <= currentRepeat)
-                    Box(
-                        modifier = Modifier
-                            .size(7.dp)
-                            .clip(CircleShape)
-                            .background(if (isActive) AccentOrange else dotInactive)
+        Box(
+            modifier = Modifier.widthIn(min = 78.dp),
+            contentAlignment = Alignment.CenterEnd
+        ) {
+            VelvetFlatIconButton(
+                size = 38.dp,
+                backgroundColor = palette.surface,
+                borderColor = palette.surfaceBorder,
+                onClick = onOpenSettings
+            ) {
+                Canvas(modifier = Modifier.size(16.dp)) {
+                    val strokeW = 1.6.dp.toPx()
+                    val yTop = size.height * 0.29f
+                    val yBot = size.height * 0.71f
+                    val r = size.width * 0.095f
+                    drawLine(
+                        color = palette.btnIcon,
+                        start = Offset(size.width * 0.16f, yTop),
+                        end = Offset(size.width * 0.84f, yTop),
+                        strokeWidth = strokeW,
+                        cap = StrokeCap.Round
+                    )
+                    drawCircle(color = palette.surface, radius = r, center = Offset(size.width * 0.37f, yTop))
+                    drawCircle(
+                        color = palette.btnIcon,
+                        radius = r,
+                        center = Offset(size.width * 0.37f, yTop),
+                        style = Stroke(width = strokeW)
+                    )
+                    drawLine(
+                        color = palette.btnIcon,
+                        start = Offset(size.width * 0.16f, yBot),
+                        end = Offset(size.width * 0.84f, yBot),
+                        strokeWidth = strokeW,
+                        cap = StrokeCap.Round
+                    )
+                    drawCircle(color = palette.surface, radius = r, center = Offset(size.width * 0.63f, yBot))
+                    drawCircle(
+                        color = palette.btnIcon,
+                        radius = r,
+                        center = Offset(size.width * 0.63f, yBot),
+                        style = Stroke(width = strokeW)
                     )
                 }
             }
@@ -1064,72 +645,676 @@ private fun BottomControlDeck(
     }
 }
 
+@Composable
+private fun VelvetHorizonFlipCard(
+    isSpeaking: Boolean,
+    isPeekAnswer: Boolean,
+    currentWord: WordItem?,
+    palette: VelvetPalette,
+    onReplayBack: () -> Unit
+) {
+    val flipAngle by animateFloatAsState(
+        targetValue = if (isPeekAnswer) 180f else 0f,
+        animationSpec = tween(
+            durationMillis = 550,
+            easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
+        ),
+        label = "velvetCardFlip"
+    )
+
+    // 严格仅由底部小眼睛触发翻转，卡片本身不可点击
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(310.dp)
+            .graphicsLayer {
+                rotationY = flipAngle
+                cameraDistance = 12f * density
+            }
+    ) {
+        if (flipAngle <= 90f) {
+            val frontShape = RoundedCornerShape(
+                topStart = 20.dp,
+                topEnd = 0.dp,
+                bottomEnd = 20.dp,
+                bottomStart = 20.dp
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(palette.cardFrontBg, frontShape)
+                    .border(1.dp, palette.cardFrontBorder, frontShape),
+                contentAlignment = Alignment.Center
+            ) {
+                VelvetHorizonWaveCanvas(
+                    isSpeaking = isSpeaking,
+                    palette = palette,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(180.dp)
+                        .padding(horizontal = 24.dp)
+                )
+
+                // 右上角 36dp 纯平几何金色折角
+                Canvas(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .size(36.dp)
+                ) {
+                    val outerNotch = Path().apply {
+                        moveTo(0f, 0f)
+                        lineTo(size.width, 0f)
+                        lineTo(size.width, size.height)
+                        close()
+                    }
+                    drawPath(path = outerNotch, color = palette.canvas)
+
+                    val foldTriangle = Path().apply {
+                        moveTo(0f, 0f)
+                        lineTo(size.width, size.height)
+                        lineTo(0f, size.height)
+                        close()
+                    }
+                    drawPath(path = foldTriangle, color = palette.gold)
+                }
+            }
+        } else {
+            val backShape = RoundedCornerShape(
+                topStart = 0.dp,
+                topEnd = 20.dp,
+                bottomEnd = 20.dp,
+                bottomStart = 20.dp
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { rotationY = 180f }
+                    .background(palette.cardBackBg, backShape)
+                    .border(1.dp, palette.cardBackBorder, backShape)
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxSize(),
+                    verticalArrangement = Arrangement.SpaceBetween
+                ) {
+                    // 背面右上角小喇叭重播按钮（仅重播，不翻回正面）
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 20.dp, end = 20.dp, top = 16.dp),
+                        horizontalArrangement = Arrangement.End
+                    ) {
+                        VelvetFlatIconButton(
+                            size = 36.dp,
+                            backgroundColor = palette.surface,
+                            borderColor = palette.surfaceBorder,
+                            onClick = onReplayBack
+                        ) {
+                            Canvas(modifier = Modifier.size(15.dp)) {
+                                val strokeW = 1.7.dp.toPx()
+                                val speakerPath = Path().apply {
+                                    moveTo(size.width * 0.46f, size.height * 0.21f)
+                                    lineTo(size.width * 0.25f, size.height * 0.375f)
+                                    lineTo(size.width * 0.08f, size.height * 0.375f)
+                                    lineTo(size.width * 0.08f, size.height * 0.625f)
+                                    lineTo(size.width * 0.25f, size.height * 0.625f)
+                                    lineTo(size.width * 0.46f, size.height * 0.79f)
+                                    close()
+                                }
+                                drawPath(
+                                    path = speakerPath,
+                                    color = palette.gold,
+                                    style = Stroke(width = strokeW, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                                )
+                                drawArc(
+                                    color = palette.gold,
+                                    startAngle = -45f,
+                                    sweepAngle = 90f,
+                                    useCenter = false,
+                                    topLeft = Offset(size.width * 0.45f, size.height * 0.29f),
+                                    size = Size(size.width * 0.38f, size.height * 0.42f),
+                                    style = Stroke(width = strokeW, cap = StrokeCap.Round)
+                                )
+                            }
+                        }
+                    }
+
+                    // 中央衬线词条 + 等宽音标 + 词性标签与中文释义
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .padding(horizontal = 24.dp),
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        if (currentWord != null) {
+                            Text(
+                                text = currentWord.word,
+                                fontFamily = FontFamily.Serif,
+                                fontSize = 25.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                lineHeight = 32.sp,
+                                color = palette.inkPrimary,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+
+                            val rawPhonetic = (currentWord.phonetic ?: "").trim()
+                            if (rawPhonetic.isNotBlank()) {
+                                val formattedIpa = if (rawPhonetic.startsWith("[") || rawPhonetic.startsWith("/")) {
+                                    rawPhonetic
+                                } else {
+                                    "[$rawPhonetic]"
+                                }
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Text(
+                                    text = formattedIpa,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 12.5.sp,
+                                    color = palette.gold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+
+                            val formatted = PosAndMeaningFormatter.format(
+                                word = currentWord.word,
+                                rawPos = currentWord.pos.ifBlank { currentWord.partOfSpeech },
+                                rawMeaning = currentWord.meaning
+                            )
+                            val posTag = formatted.pos.ifBlank {
+                                if (currentWord.word.trim().contains(" ")) "phr." else ""
+                            }
+                            val meaningText = formatted.meaning.ifBlank { currentWord.meaning }
+
+                            Spacer(modifier = Modifier.height(16.dp))
+                            Row(
+                                verticalAlignment = Alignment.Top,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                if (posTag.isNotBlank()) {
+                                    val tagShape = RoundedCornerShape(4.dp)
+                                    Box(
+                                        modifier = Modifier
+                                            .padding(top = 2.dp)
+                                            .background(palette.surface, tagShape)
+                                            .border(1.dp, palette.surfaceBorder, tagShape)
+                                            .padding(horizontal = 8.dp, vertical = 2.dp)
+                                    ) {
+                                        Text(
+                                            text = posTag,
+                                            fontFamily = FontFamily.Monospace,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = palette.inkSecondary
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = meaningText,
+                                    fontSize = 14.5.sp,
+                                    lineHeight = 22.sp,
+                                    color = palette.inkSecondary,
+                                    maxLines = 3,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        } else {
+                            Text(
+                                text = "准备发声中",
+                                fontSize = 15.sp,
+                                color = palette.inkSecondary
+                            )
+                        }
+                    }
+
+                    // 底部 1dp 细线 + 单行静默错因统计
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Box(
+                            modifier = Modifier
+                                .padding(horizontal = 24.dp)
+                                .fillMaxWidth()
+                                .height(1.dp)
+                                .background(palette.surfaceBorder)
+                        )
+                        val wErr = currentWord?.let {
+                            if (it.wordErrorCount > 0) it.wordErrorCount else it.errorCount
+                        } ?: 0
+                        val mErr = currentWord?.meaningErrorCount ?: 0
+                        val pErr = currentWord?.posErrorCount ?: 0
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 24.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            VelvetErrorStatText(label = "词错", count = wErr, palette = palette)
+                            Text("·", fontFamily = FontFamily.Monospace, fontSize = 11.5.sp, color = palette.inkMuted)
+                            VelvetErrorStatText(label = "意错", count = mErr, palette = palette)
+                            Text("·", fontFamily = FontFamily.Monospace, fontSize = 11.5.sp, color = palette.inkMuted)
+                            VelvetErrorStatText(label = "性错", count = pErr, palette = palette)
+                        }
+                    }
+                }
+
+                // 左上角 36dp 镜像纯平几何金色折角
+                Canvas(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .size(36.dp)
+                ) {
+                    val outerNotch = Path().apply {
+                        moveTo(0f, 0f)
+                        lineTo(size.width, 0f)
+                        lineTo(0f, size.height)
+                        close()
+                    }
+                    drawPath(path = outerNotch, color = palette.canvas)
+
+                    val foldTriangle = Path().apply {
+                        moveTo(size.width, 0f)
+                        lineTo(size.width, size.height)
+                        lineTo(0f, size.height)
+                        close()
+                    }
+                    drawPath(path = foldTriangle, color = palette.gold)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun VelvetErrorStatText(
+    label: String,
+    count: Int,
+    palette: VelvetPalette
+) {
+    Text(
+        text = "$label $count",
+        fontFamily = FontFamily.Monospace,
+        fontSize = 11.5.sp,
+        fontWeight = if (count > 0) FontWeight.SemiBold else FontWeight.Normal,
+        color = if (count > 0) palette.terracotta else palette.inkMuted
+    )
+}
+
 /**
- * 实时反馈“自动连播”状态与自适应倒计时秒数
+ * 60FPS 指数阻尼丝绒地平线波形 Canvas
+ * 朗读时流畅起伏，停顿/暂停时约 1.2s 丝滑拉平为一条水平地平线
  */
 @Composable
-private fun AutoPlayStatusIndicator(
-    autoPlayNext: Boolean,
-    isAdaptive: Boolean,
-    wordLength: Int,
-    countdownMillis: Long,
-    countdownSeconds: Int
+private fun VelvetHorizonWaveCanvas(
+    isSpeaking: Boolean,
+    palette: VelvetPalette,
+    modifier: Modifier = Modifier
 ) {
-    Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = CardHighlight,
-        border = BorderStroke(1.dp, CardBorder)
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center
-        ) {
-            val statusText = if (autoPlayNext) {
-                if (countdownMillis > 0) {
-                    if (isAdaptive) {
-                        val sec = String.format(java.util.Locale.US, "%.1f", countdownMillis / 1000.0f)
-                        "⏳ 自适应等待 ${sec}s (词长: $wordLength)"
-                    } else {
-                        "🔄 自动连播已开启 (间隔 ${countdownSeconds}s 后继续)"
-                    }
-                } else {
-                    if (isAdaptive) "⚡ 智能自适应连播已开启" else "🔄 自动连播已开启"
+    val currentSpeaking by rememberUpdatedState(isSpeaking)
+    var amplitude by remember { mutableFloatStateOf(0f) }
+    var phase by remember { mutableFloatStateOf(0f) }
+
+    LaunchedEffect(Unit) {
+        var lastNanos = 0L
+        while (true) {
+            withFrameNanos { frameNanos ->
+                if (lastNanos == 0L) {
+                    lastNanos = frameNanos
+                    return@withFrameNanos
                 }
-            } else {
-                "⏸ 单词手动模式 (读完当前词后停止)"
+                val dt = ((frameNanos - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.05f)
+                lastNanos = frameNanos
+                val t = frameNanos / 1_000_000_000.0
+
+                val targetAmp = if (currentSpeaking) {
+                    (0.65 + 0.35 * sin(t * 2.4) * cos(t * 1.1)).toFloat()
+                } else {
+                    0f
+                }
+
+                amplitude += (targetAmp - amplitude) * (1f - exp(-2.8f * dt))
+                if (amplitude < 0.0005f && targetAmp == 0f) {
+                    amplitude = 0f
+                }
+                phase += dt * (0.45f + 2.35f * amplitude)
             }
-            Text(
-                text = statusText,
-                color = if (autoPlayNext) AccentOrange else TextSecondary,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Medium
+        }
+    }
+
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        if (w <= 0f || h <= 0f) return@Canvas
+        val midY = h / 2f
+        val curAmp = amplitude
+        val curPhase = phase
+
+        val ribbons = listOf(
+            // 1. Tertiary whisper wave
+            Triple(palette.waveTertiary, 1.1.dp.toPx(), floatArrayOf(2.35f, 22.dp.toPx(), 0.78f, 2.1f)),
+            // 2. Secondary wave
+            Triple(palette.waveSecondary, 1.35.dp.toPx(), floatArrayOf(1.85f, 30.dp.toPx(), -0.92f, 0.9f)),
+            // 3. Main wave
+            Triple(palette.waveMain, 2.2.dp.toPx(), floatArrayOf(1.50f, 38.dp.toPx(), 1.0f, 0.0f))
+        )
+
+        val steps = 100
+        for ((color, strokeWidth, params) in ribbons) {
+            val freq = params[0]
+            val ampPx = params[1]
+            val speedMul = params[2]
+            val offset = params[3]
+
+            val path = Path()
+            for (i in 0..steps) {
+                val xNorm = i.toDouble() / steps.toDouble()
+                val x = (xNorm * w).toFloat()
+                val env = sin(PI * xNorm).pow(2.2)
+                val wave =
+                    sin(xNorm * PI * 2.0 * freq + curPhase * speedMul + offset) * 0.72 +
+                        sin(xNorm * PI * 2.0 * (freq * 1.55) - curPhase * 0.6 + offset) * 0.28
+                val y = (midY + wave * ampPx * curAmp * env).toFloat()
+                if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+            }
+            drawPath(
+                path = path,
+                color = color,
+                style = Stroke(width = strokeWidth, cap = StrokeCap.Round, join = StrokeJoin.Round)
             )
         }
     }
 }
 
-/**
- * 圆形操作按钮通用微组件
- */
 @Composable
-private fun ControlRoundButton(
-    size: androidx.compose.ui.unit.Dp,
+private fun VelvetAdaptivePill(
+    adaptiveOn: Boolean,
+    palette: VelvetPalette,
+    onToggle: () -> Unit
+) {
+    val pillShape = RoundedCornerShape(999.dp)
+    val strokeColor = if (adaptiveOn) palette.gold else palette.inkMuted
+    val textColor = if (adaptiveOn) palette.autoText else palette.inkMuted
+
+    Row(
+        modifier = Modifier
+            .height(34.dp)
+            .clip(pillShape)
+            .background(palette.surface, pillShape)
+            .border(1.dp, palette.surfaceBorder, pillShape)
+            .clickable { onToggle() }
+            .padding(horizontal = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Canvas(modifier = Modifier.size(13.5.dp)) {
+            val bolt = Path().apply {
+                moveTo(size.width * 0.54f, size.height * 0.08f)
+                lineTo(size.width * 0.13f, size.height * 0.58f)
+                lineTo(size.width * 0.50f, size.height * 0.58f)
+                lineTo(size.width * 0.46f, size.height * 0.92f)
+                lineTo(size.width * 0.87f, size.height * 0.42f)
+                lineTo(size.width * 0.50f, size.height * 0.42f)
+                close()
+            }
+            drawPath(
+                path = bolt,
+                color = strokeColor,
+                style = Stroke(width = 1.75.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+            )
+        }
+        Text(
+            text = if (adaptiveOn) "智能自适应连播已开启" else "智能自适应连播已关闭",
+            color = textColor,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium
+        )
+    }
+}
+
+@Composable
+private fun VelvetBottomControlDeck(
+    isPlaying: Boolean,
+    isPeekAnswer: Boolean,
+    currentRepeat: Int,
+    totalRepeats: Int,
+    palette: VelvetPalette,
+    onOpenQueue: () -> Unit,
+    onPrevious: () -> Unit,
+    onTogglePlayPause: () -> Unit,
+    onNext: () -> Unit,
+    onToggleEye: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 4.dp, bottom = 24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 330.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            // 1. 词单队列按钮
+            VelvetFlatIconButton(
+                size = 46.dp,
+                backgroundColor = palette.surface,
+                borderColor = palette.surfaceBorder,
+                onClick = onOpenQueue
+            ) {
+                Canvas(modifier = Modifier.size(17.dp)) {
+                    val strokeW = 1.6.dp.toPx()
+                    drawLine(
+                        color = palette.btnIcon,
+                        start = Offset(size.width * 0.16f, size.height * 0.29f),
+                        end = Offset(size.width * 0.84f, size.height * 0.29f),
+                        strokeWidth = strokeW,
+                        cap = StrokeCap.Round
+                    )
+                    drawLine(
+                        color = palette.btnIcon,
+                        start = Offset(size.width * 0.16f, size.height * 0.50f),
+                        end = Offset(size.width * 0.84f, size.height * 0.50f),
+                        strokeWidth = strokeW,
+                        cap = StrokeCap.Round
+                    )
+                    drawLine(
+                        color = palette.btnIcon,
+                        start = Offset(size.width * 0.16f, size.height * 0.71f),
+                        end = Offset(size.width * 0.58f, size.height * 0.71f),
+                        strokeWidth = strokeW,
+                        cap = StrokeCap.Round
+                    )
+                }
+            }
+
+            // 2. 上一词按钮
+            VelvetFlatIconButton(
+                size = 46.dp,
+                backgroundColor = palette.surface,
+                borderColor = palette.surfaceBorder,
+                onClick = onPrevious
+            ) {
+                Canvas(modifier = Modifier.size(17.dp)) {
+                    val path = Path().apply {
+                        moveTo(size.width * 0.62f, size.height * 0.25f)
+                        lineTo(size.width * 0.36f, size.height * 0.50f)
+                        lineTo(size.width * 0.62f, size.height * 0.75f)
+                    }
+                    drawPath(
+                        path = path,
+                        color = palette.btnIcon,
+                        style = Stroke(width = 1.7.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                    )
+                }
+            }
+
+            // 3. 主播放/暂停大圆钮 (62dp 纯平实色，零阴影)
+            Box(
+                modifier = Modifier
+                    .size(62.dp)
+                    .clip(CircleShape)
+                    .background(palette.playBg, CircleShape)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) { onTogglePlayPause() },
+                contentAlignment = Alignment.Center
+            ) {
+                Canvas(modifier = Modifier.size(22.dp)) {
+                    if (isPlaying) {
+                        val barW = size.width * (4f / 24f)
+                        val barH = size.height * (16f / 24f)
+                        val topY = size.height * (4f / 24f)
+                        val r = CornerRadius(1.2.dp.toPx(), 1.2.dp.toPx())
+                        drawRoundRect(
+                            color = palette.playIcon,
+                            topLeft = Offset(size.width * (6f / 24f), topY),
+                            size = Size(barW, barH),
+                            cornerRadius = r
+                        )
+                        drawRoundRect(
+                            color = palette.playIcon,
+                            topLeft = Offset(size.width * (14f / 24f), topY),
+                            size = Size(barW, barH),
+                            cornerRadius = r
+                        )
+                    } else {
+                        val playPath = Path().apply {
+                            moveTo(size.width * 0.35f, size.height * 0.21f)
+                            lineTo(size.width * 0.35f, size.height * 0.79f)
+                            lineTo(size.width * 0.81f, size.height * 0.50f)
+                            close()
+                        }
+                        drawPath(path = playPath, color = palette.playIcon)
+                    }
+                }
+            }
+
+            // 4. 下一词按钮
+            VelvetFlatIconButton(
+                size = 46.dp,
+                backgroundColor = palette.surface,
+                borderColor = palette.surfaceBorder,
+                onClick = onNext
+            ) {
+                Canvas(modifier = Modifier.size(17.dp)) {
+                    val path = Path().apply {
+                        moveTo(size.width * 0.38f, size.height * 0.25f)
+                        lineTo(size.width * 0.64f, size.height * 0.50f)
+                        lineTo(size.width * 0.38f, size.height * 0.75f)
+                    }
+                    drawPath(
+                        path = path,
+                        color = palette.btnIcon,
+                        style = Stroke(width = 1.7.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                    )
+                }
+            }
+
+            // 5. 小眼睛核对按钮（严格唯一翻卡触发器）
+            val eyeBg = if (isPeekAnswer) palette.eyeActiveBg else palette.surface
+            val eyeBorder = if (isPeekAnswer) palette.eyeActiveBg else palette.surfaceBorder
+            val eyeIconTint = if (isPeekAnswer) palette.eyeActiveIcon else palette.btnIcon
+
+            VelvetFlatIconButton(
+                size = 46.dp,
+                backgroundColor = eyeBg,
+                borderColor = eyeBorder,
+                onClick = onToggleEye
+            ) {
+                Canvas(modifier = Modifier.size(18.dp)) {
+                    val strokeW = 1.6.dp.toPx()
+                    val eyePath = Path().apply {
+                        moveTo(size.width * 0.05f, size.height * 0.50f)
+                        cubicTo(
+                            size.width * 0.20f, size.height * 0.22f,
+                            size.width * 0.35f, size.height * 0.19f,
+                            size.width * 0.50f, size.height * 0.19f
+                        )
+                        cubicTo(
+                            size.width * 0.65f, size.height * 0.19f,
+                            size.width * 0.80f, size.height * 0.22f,
+                            size.width * 0.95f, size.height * 0.50f
+                        )
+                        cubicTo(
+                            size.width * 0.80f, size.height * 0.78f,
+                            size.width * 0.65f, size.height * 0.81f,
+                            size.width * 0.50f, size.height * 0.81f
+                        )
+                        cubicTo(
+                            size.width * 0.35f, size.height * 0.81f,
+                            size.width * 0.20f, size.height * 0.78f,
+                            size.width * 0.05f, size.height * 0.50f
+                        )
+                    }
+                    drawPath(
+                        path = eyePath,
+                        color = eyeIconTint,
+                        style = Stroke(width = strokeW, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                    )
+                    drawCircle(
+                        color = eyeIconTint,
+                        radius = size.width * 0.125f,
+                        center = Offset(size.width * 0.50f, size.height * 0.50f),
+                        style = Stroke(width = strokeW)
+                    )
+                    if (isPeekAnswer) {
+                        drawLine(
+                            color = eyeIconTint,
+                            start = Offset(size.width * 0.10f, size.height * 0.10f),
+                            end = Offset(size.width * 0.90f, size.height * 0.90f),
+                            strokeWidth = strokeW,
+                            cap = StrokeCap.Round
+                        )
+                    }
+                }
+            }
+        }
+
+        // 播放次数与圆点指示器
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = "播放次数",
+                color = palette.inkSecondary,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.Medium
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                for (r in 1..totalRepeats) {
+                    val isActive = r <= currentRepeat
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(if (isActive) palette.gold else palette.dotInactive)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun VelvetFlatIconButton(
+    size: Dp,
     backgroundColor: Color,
-    borderColor: Color? = null,
+    borderColor: Color,
     onClick: () -> Unit,
     content: @Composable () -> Unit
 ) {
     Box(
         modifier = Modifier
             .size(size)
-            .shadow(6.dp, CircleShape)
             .clip(CircleShape)
-            .background(backgroundColor)
-            .then(
-                if (borderColor != null) Modifier.border(1.dp, borderColor, CircleShape)
-                else Modifier
-            )
+            .background(backgroundColor, CircleShape)
+            .border(1.dp, borderColor, CircleShape)
             .clickable { onClick() },
         contentAlignment = Alignment.Center
     ) {
@@ -1138,13 +1323,15 @@ private fun ControlRoundButton(
 }
 
 /**
- * 听写单词抽屉清单 (快速查看并跳转到任意单词)
+ * 盲听词单队列抽屉（默认 •••••• 盲听遮罩，仅当前词翻面后显示明文）
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun WordListDrawerSheet(
     words: List<WordItem>,
     currentIndex: Int,
+    isPeekAnswer: Boolean,
+    palette: VelvetPalette,
     onSelectWord: (Int) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -1153,125 +1340,105 @@ private fun WordListDrawerSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = CardBackground,
-        dragHandle = null
+        containerColor = palette.surface,
+        dragHandle = null,
+        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .fillMaxHeight(0.7f)
-                .padding(20.dp)
+                .fillMaxHeight(0.72f)
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 14.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "听写单词清单 (${words.size})",
-                    color = TextPrimary,
-                    fontSize = 17.sp,
+                    text = "听写词单 (${words.size} 词)",
+                    color = palette.inkPrimary,
+                    fontSize = 14.5.sp,
                     fontWeight = FontWeight.Bold
                 )
 
-                Text(
-                    text = "点击即可跳转",
-                    color = TextMuted,
-                    fontSize = 12.sp
-                )
+                val closeShape = RoundedCornerShape(999.dp)
+                Box(
+                    modifier = Modifier
+                        .clip(closeShape)
+                        .background(palette.canvas, closeShape)
+                        .border(1.dp, palette.surfaceBorder, closeShape)
+                        .clickable { onDismiss() }
+                        .padding(horizontal = 12.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        text = "关闭",
+                        color = palette.inkSecondary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
             }
 
-            Spacer(modifier = Modifier.height(14.dp))
-            HorizontalDivider(color = CardBorder, thickness = 0.8.dp)
-            Spacer(modifier = Modifier.height(8.dp))
+            HorizontalDivider(color = palette.surfaceBorder, thickness = 1.dp)
 
             LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 itemsIndexed(words) { index, word ->
-                    val isCurrent = (index == currentIndex)
+                    val isCurrent = index == currentIndex
+                    val showPlain = isCurrent && isPeekAnswer
+                    val rowShape = RoundedCornerShape(12.dp)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(if (isCurrent) CardHighlight else Color.Transparent)
+                            .clip(rowShape)
+                            .background(if (isCurrent) palette.oat else palette.canvas, rowShape)
+                            .border(
+                                1.dp,
+                                if (isCurrent) palette.gold else palette.surfaceBorder,
+                                rowShape
+                            )
                             .clickable { onSelectWord(index) }
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        // 序号
-                        Text(
-                            text = "${index + 1}",
-                            color = if (isCurrent) AccentOrange else TextSecondary,
-                            fontSize = 13.sp,
-                            fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
-                            modifier = Modifier.width(32.dp)
-                        )
-
-                        // 单词与释义
-                        Column(modifier = Modifier.weight(1f)) {
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
                             Text(
-                                text = word.word,
-                                color = if (isCurrent) AccentOrange else TextPrimary,
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            val drawerFormatted = PosAndMeaningFormatter.format(
-                                word = word.word,
-                                rawPos = word.pos.ifBlank { word.partOfSpeech },
-                                rawMeaning = word.meaning
-                            )
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                if (drawerFormatted.pos.isNotBlank()) {
-                                    Text(
-                                        text = "[${drawerFormatted.pos}] ",
-                                        color = AccentOrange,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }
-                                Text(
-                                    text = drawerFormatted.meaning.ifBlank { word.meaning },
-                                    color = TextSecondary,
-                                    fontSize = 12.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-
-                        // 历史错题统计徽章
-                        val wErr = if (word.wordErrorCount > 0) word.wordErrorCount else word.errorCount
-                        val totalErr = wErr + word.meaningErrorCount + word.posErrorCount
-                        if (totalErr > 0) {
-                            Spacer(modifier = Modifier.width(6.dp))
-                            val errColor = if (totalErr >= 3) Color(0xFFFF4D4F) else Color(0xFFF5A623)
-                            val errBg = if (totalErr >= 3) Color(0x26FF4D4F) else Color(0x26F5A623)
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(4.dp))
-                                    .background(errBg)
-                                    .padding(horizontal = 6.dp, vertical = 2.dp)
-                            ) {
-                                Text(
-                                    text = "错 $totalErr 次",
-                                    color = errColor,
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                        }
-
-                        // 当前正在听写的指示
-                        if (isCurrent) {
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = "正在听写 🔊",
-                                color = AccentOrange,
+                                text = String.format(java.util.Locale.US, "%02d", index + 1),
+                                fontFamily = FontFamily.Monospace,
                                 fontSize = 12.sp,
-                                fontWeight = FontWeight.Medium
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (isCurrent) palette.gold else palette.inkSecondary
+                            )
+                            Text(
+                                text = if (showPlain) word.word else "••••••",
+                                fontFamily = if (showPlain) FontFamily.Default else FontFamily.Monospace,
+                                fontSize = 13.sp,
+                                fontWeight = if (showPlain) FontWeight.SemiBold else FontWeight.Normal,
+                                letterSpacing = if (showPlain) 0.sp else 2.5.sp,
+                                color = if (showPlain) palette.inkPrimary else palette.inkSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        if (isCurrent) {
+                            Text(
+                                text = "当前",
+                                color = palette.gold,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold
                             )
                         }
                     }

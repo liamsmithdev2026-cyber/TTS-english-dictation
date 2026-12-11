@@ -248,6 +248,15 @@ class DictationQueueRunner(
         startOrResume(words, safeIndex, configProvider, onWordCompleted, onAllFinished)
     }
 
+    fun replayCurrentWord(
+        words: List<WordItem>,
+        configProvider: () -> DictationConfig,
+        onWordCompleted: (WordItem) -> Unit,
+        onAllFinished: () -> Unit
+    ) {
+        startOrResume(words, _currentIndex.value, configProvider, onWordCompleted, onAllFinished)
+    }
+
     fun stopAndRelease() {
         pause()
     }

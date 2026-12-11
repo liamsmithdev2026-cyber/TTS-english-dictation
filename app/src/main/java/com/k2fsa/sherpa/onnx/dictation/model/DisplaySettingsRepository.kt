@@ -56,6 +56,12 @@ object DisplaySettingsRepository {
     val dictationConfig: StateFlow<DictationConfig> = _dictationConfig.asStateFlow()
 
     @Synchronized
+    fun reloadFromDisk(context: Context) {
+        sharedPreferences = null
+        initialize(context)
+    }
+
+    @Synchronized
     fun initialize(context: Context) {
         if (sharedPreferences == null) {
             val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)

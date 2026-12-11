@@ -36,6 +36,15 @@ object MasteredWordsRegistry {
 
     private fun normalize(word: String): String = word.trim().lowercase()
 
+    fun reloadFromDisk(context: Context) {
+        synchronized(lock) {
+            val sp = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            prefs = sp
+            val saved = sp.getStringSet(KEY_MASTERED_WORDS_SET, emptySet()) ?: emptySet()
+            _masteredWordsFlow.value = saved.map { normalize(it) }.filter { it.isNotBlank() }.toSet()
+        }
+    }
+
     fun initialize(context: Context) {
         if (prefs != null) return
         synchronized(lock) {

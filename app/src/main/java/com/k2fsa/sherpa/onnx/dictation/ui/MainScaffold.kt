@@ -384,6 +384,7 @@ fun MainScaffold(repository: WordbookRepository) {
             modifier = Modifier.fillMaxSize()
         ) {
             SettingsHubScreen(
+                repository = repository,
                 onBack = { showSettingsHubScreen = false },
                 onNavigateToVoiceSettings = { showVoiceSettingsScreen = true },
                 onNavigateToNetworkAudit = { showNetworkAuditScreen = true },

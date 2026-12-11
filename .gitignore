@@ -22,7 +22,9 @@ keystore.properties
 *.ap_
 
 # Large Model Weights (exceeds GitHub 100 MB limit)
+app/src/main/assets/kokoro-en-v0_19/
 app/src/main/assets/kokoro-en-v0_19/model.onnx
+app/src/main/assets/lexicon_en_us.txt.gz
 *.onnx
 
 # OS

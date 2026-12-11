@@ -128,6 +128,12 @@ a piece of cake|小菜一碟|对|"""
     val phraseGradingPrompt: StateFlow<String> = _phraseGradingPrompt.asStateFlow()
 
     @Synchronized
+    fun reloadFromDisk(context: Context) {
+        prefs = null
+        initialize(context)
+    }
+
+    @Synchronized
     fun initialize(context: Context) {
         if (prefs == null) {
             val sp = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)

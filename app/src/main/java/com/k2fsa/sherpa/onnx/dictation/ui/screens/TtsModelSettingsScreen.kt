@@ -176,9 +176,10 @@ fun TtsModelSettingsScreen(
     }
     var isScanning by remember { mutableStateOf(false) }
 
-    // 弹窗状态：删除确认与 Kokoro 下载指南
+    // 弹窗状态：删除确认、Kokoro 下载指南、补充导入目标目录
     var modelToDelete by remember { mutableStateOf<ScannedModel?>(null) }
     var showKokoroGuideDialog by remember { mutableStateOf(false) }
+    var supplementTargetFolder by remember { mutableStateOf<String?>(null) }
 
     // 试听状态机
     var previewText by remember { mutableStateOf("The quick brown fox jumps over the lazy dog.") }
@@ -237,13 +238,13 @@ fun TtsModelSettingsScreen(
         }
     }
 
-    // 2. 单文件/压缩包选择器 (GetContent) - 支持直接选 .onnx、.zip
+    // 2. 多文件/单文件/压缩包选择器 (OpenMultipleDocuments) - 支持 .zip/.tar.bz2/.tar.gz/.onnx 及多文件批量选择
     val filePickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.GetContent()
-    ) { fileUri ->
-        if (fileUri != null) {
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) {
             scope.launch {
-                val res = ModelDirectoryInspector.importSingleFile(context, fileUri)
+                val res = ModelDirectoryInspector.importUris(context, uris)
                 res.onSuccess { folderName ->
                     isScanning = true
                     val scannedList = ModelDirectoryInspector.scanAllModels(context)
@@ -253,15 +254,47 @@ fun TtsModelSettingsScreen(
                     if (imported != null) {
                         val activateRes = ExternalTtsEngineManager.switchModel(context, imported.folderName)
                         if (activateRes.isSuccess) {
-                            Toast.makeText(context, "✅ 模型 [$folderName] 导入并已自动激活！", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(context, "✅ 模型 [$folderName] 已导入应用内部并自动激活！", Toast.LENGTH_SHORT).show()
                         } else {
                             Toast.makeText(context, "模型 [$folderName] 已导入，但激活失败: ${activateRes.exceptionOrNull()?.message}", Toast.LENGTH_LONG).show()
                         }
                     } else {
-                        Toast.makeText(context, "模型文件已导入到 [$folderName]，请查看下方诊断信息", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, "模型已导入到应用内部 [$folderName]，请查看下方诊断信息", Toast.LENGTH_SHORT).show()
                     }
                 }.onFailure { err ->
                     Toast.makeText(context, "导入失败: ${err.message}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
+    // 3. 缺失文件补充选择器
+    val supplementPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        val targetFolder = supplementTargetFolder
+        supplementTargetFolder = null
+        if (uris.isNotEmpty() && !targetFolder.isNullOrBlank()) {
+            scope.launch {
+                val res = ModelDirectoryInspector.importSupplementalFiles(context, targetFolder, uris)
+                res.onSuccess { folderName ->
+                    isScanning = true
+                    val scannedList = ModelDirectoryInspector.scanAllModels(context)
+                    availableModels = scannedList
+                    isScanning = false
+                    val repaired = scannedList.firstOrNull { it.folderName == folderName && it.isUsable }
+                    if (repaired != null) {
+                        val activateRes = ExternalTtsEngineManager.switchModel(context, repaired.folderName)
+                        if (activateRes.isSuccess) {
+                            Toast.makeText(context, "✅ 模型 [$folderName] 组件已补齐并自动激活！", Toast.LENGTH_SHORT).show()
+                        } else {
+                            Toast.makeText(context, "组件已补齐，但激活失败: ${activateRes.exceptionOrNull()?.message}", Toast.LENGTH_LONG).show()
+                        }
+                    } else {
+                        Toast.makeText(context, "已补充文件到 [$folderName]，请检查是否仍缺少组件", Toast.LENGTH_SHORT).show()
+                    }
+                }.onFailure { err ->
+                    Toast.makeText(context, "补充导入失败: ${err.message}", Toast.LENGTH_LONG).show()
                 }
             }
         }
@@ -361,13 +394,12 @@ fun TtsModelSettingsScreen(
                 }
             }
 
-            // 模块三：外部模型导入中心 ([📂 选模型文件夹] 与 [📄 选单文件/压缩包])
+            // 模块三：内部模型导入中心 ([📄 选压缩包 / .onnx] 与 [📂 选模型文件夹])
             item {
                 ModelImportActionCard(
                     onImportFolder = { folderPickerLauncher.launch(null) },
-                    onImportFile = { filePickerLauncher.launch("*/*") },
-                    onShowKokoroGuide = { showKokoroGuideDialog = true },
-                    modelsDirPath = ModelDirectoryInspector.getExternalModelsDir(context).absolutePath
+                    onImportFile = { filePickerLauncher.launch(arrayOf("*/*")) },
+                    onShowKokoroGuide = { showKokoroGuideDialog = true }
                 )
             }
 
@@ -427,7 +459,7 @@ fun TtsModelSettingsScreen(
                 key = { "${it.folderName}#${it.absolutePath}#${it.isExternal}" }
             ) { model ->
                 val isCurrentlyActive = engineState == EngineState.READY &&
-                    activeModelKey == ":external:${model.folderName}"
+                    activeModelKey == ExternalTtsEngineManager.modelKeyFor(model.folderName)
 
                 ScannedModelItemCard(
                     model = model,
@@ -444,6 +476,10 @@ fun TtsModelSettingsScreen(
                     },
                     onDelete = {
                         modelToDelete = model
+                    },
+                    onSupplementFiles = {
+                        supplementTargetFolder = model.folderName
+                        supplementPickerLauncher.launch(arrayOf("*/*"))
                     },
                     onShowGuide = {
                         showKokoroGuideDialog = true
@@ -558,7 +594,7 @@ fun TtsModelSettingsScreen(
                 title = { Text("确认删除该模型？", color = TextPrimary, fontWeight = FontWeight.Bold) },
                 text = {
                     Text(
-                        text = "即将删除外部模型文件夹 [${target.folderName}] (${ModelDirectoryInspector.formatFileSize(target.sizeBytes)})。\n删除后将释放手机存储空间。",
+                        text = "即将从应用内部存储删除模型 [${target.folderName}] (${ModelDirectoryInspector.formatFileSize(target.sizeBytes)})。\n删除后将释放应用占用的存储空间。",
                         color = TextSecondary,
                         fontSize = 13.sp
                     )
@@ -567,10 +603,10 @@ fun TtsModelSettingsScreen(
                     Button(
                         onClick = {
                             scope.launch {
-                                if (activeModelKey == ":external:${target.folderName}") {
+                                if (activeModelKey == ExternalTtsEngineManager.modelKeyFor(target.folderName)) {
                                     ExternalTtsEngineManager.unloadModel(context)
                                 }
-                                val deleted = ModelDirectoryInspector.deleteExternalModel(context, target.folderName)
+                                val deleted = ModelDirectoryInspector.deleteInternalModel(context, target.folderName)
                                 if (deleted) {
                                     Toast.makeText(context, "已删除模型 [${target.folderName}]", Toast.LENGTH_SHORT).show()
                                     refreshModels()
@@ -624,8 +660,9 @@ fun TtsModelSettingsScreen(
                             fontSize = 12.sp
                         )
                         Text(
-                            text = "3. 获取与导入步骤：\n" +
-                                    "下载下方官方/镜像压缩包后解压为文件夹，在 App 中点击【选模型文件夹】导入即可！",
+                            text = "3. 极简导入方式（自动迁入应用内部，防系统误删）：\n" +
+                                    "• 方式一：下载下方压缩包 (.zip / .tar.bz2 / .tar.gz) 后，无需手动解压，直接在 App 中点击【选压缩包 / .onnx】导入即可！\n" +
+                                    "• 方式二：若只保留了单个 Kokoro 的 model.onnx 文件，直接选该 .onnx 导入，App 会自动附带 tokens.txt、voices.bin 与英语词典到应用内部高速存储！",
                             color = AccentOrange,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Medium
@@ -885,8 +922,13 @@ private fun ImportProgressCard(importProgress: com.k2fsa.sherpa.onnx.dictation.e
 
             Spacer(modifier = Modifier.height(8.dp))
 
+            val progressDetail = if (importProgress.totalBytes > 0L) {
+                "正在处理: ${importProgress.currentFileName} (${ModelDirectoryInspector.formatFileSize(importProgress.processedBytes)} / ${ModelDirectoryInspector.formatFileSize(importProgress.totalBytes)})"
+            } else {
+                "正在处理: ${importProgress.currentFileName}"
+            }
             Text(
-                text = "正在处理: ${importProgress.currentFileName}",
+                text = progressDetail,
                 color = TextSecondary,
                 fontSize = 12.sp,
                 maxLines = 1,
@@ -909,16 +951,14 @@ private fun ImportProgressCard(importProgress: com.k2fsa.sherpa.onnx.dictation.e
 }
 
 /**
- * 模块三：外部模型双轨导入控制卡片
+ * 模块三：应用内部模型双轨导入控制卡片
  */
 @Composable
 private fun ModelImportActionCard(
     onImportFolder: () -> Unit,
     onImportFile: () -> Unit,
-    onShowKokoroGuide: () -> Unit,
-    modelsDirPath: String
+    onShowKokoroGuide: () -> Unit
 ) {
-    val context = LocalContext.current
     val isDark = LocalAppColors.current.isDark
     EditorialCard {
         Column(modifier = Modifier.padding(16.dp)) {
@@ -931,7 +971,7 @@ private fun ModelImportActionCard(
                     EditorialDownloadIcon(18)
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = "导入外部 TTS 模型",
+                        text = "导入离线 TTS 模型 (存入应用内部)",
                         color = TextPrimary,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Bold
@@ -947,9 +987,10 @@ private fun ModelImportActionCard(
             }
             Spacer(modifier = Modifier.height(5.dp))
             Text(
-                text = "支持 Kokoro-en (高保真英美多发音人) 或 Piper/VITS 模型",
+                text = "支持 .zip / .tar.bz2 / .tar.gz 压缩包、单个 model.onnx 或模型文件夹；自动移入应用内部高速存储，防系统清理误删",
                 color = TextSecondary,
-                fontSize = 12.sp
+                fontSize = 12.sp,
+                lineHeight = 17.sp
             )
 
             Spacer(modifier = Modifier.height(14.dp))
@@ -959,12 +1000,12 @@ private fun ModelImportActionCard(
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 EditorialObsidianButton(
-                    text = "选模型文件夹",
-                    onClick = onImportFolder,
+                    text = "选压缩包 / .onnx",
+                    onClick = onImportFile,
                     modifier = Modifier.weight(1f),
                     leadingIcon = {
                         Icon(
-                            imageVector = Icons.Default.FolderOpen,
+                            imageVector = Icons.Default.InsertDriveFile,
                             contentDescription = null,
                             modifier = Modifier.size(15.dp),
                             tint = if (isDark) EditorialSurfaceDark else EditorialInkOnDark
@@ -972,12 +1013,12 @@ private fun ModelImportActionCard(
                     }
                 )
                 EditorialOatButton(
-                    text = "选单文件/压缩包",
-                    onClick = onImportFile,
+                    text = "选模型文件夹",
+                    onClick = onImportFolder,
                     modifier = Modifier.weight(1f),
                     leadingIcon = {
                         Icon(
-                            imageVector = Icons.Default.InsertDriveFile,
+                            imageVector = Icons.Default.FolderOpen,
                             contentDescription = null,
                             modifier = Modifier.size(15.dp),
                             tint = if (isDark) WarmGoldLight else WarmGoldDark
@@ -994,45 +1035,23 @@ private fun ModelImportActionCard(
                     .clip(RoundedCornerShape(12.dp))
                     .background(CardHighlight)
                     .padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "手机路径: .../files/models/",
+                    text = "存储引擎: 应用内部私有高速存储 (防系统大文件清理 · 原生全速推理)",
                     style = TextStyle(fontFamily = FontFamily.Monospace),
                     color = TextSecondary,
                     fontSize = 11.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
                 )
-                Spacer(modifier = Modifier.width(8.dp))
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(CardBackground)
-                        .border(1.dp, CardBorder, RoundedCornerShape(8.dp))
-                        .clickable {
-                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                            cm.setPrimaryClip(ClipData.newPlainText("modelsDir", modelsDirPath))
-                            Toast.makeText(context, "外部模型路径已复制到剪贴板", Toast.LENGTH_SHORT).show()
-                        }
-                        .padding(horizontal = 8.dp, vertical = 3.dp)
-                ) {
-                    Text(
-                        text = "复制",
-                        color = TextPrimary,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
             }
         }
     }
 }
 
 /**
- * 模块四：扫描到的模型项条目卡片 (支持 PyTorch 异常诊断、官方下载直链与删除)
+ * 模块四：扫描到的模型项条目卡片 (支持 PyTorch 异常诊断、补充导入与删除)
  */
 @Composable
 private fun ScannedModelItemCard(
@@ -1040,6 +1059,7 @@ private fun ScannedModelItemCard(
     isActive: Boolean,
     onActivate: () -> Unit,
     onDelete: () -> Unit,
+    onSupplementFiles: () -> Unit,
     onShowGuide: () -> Unit
 ) {
     val context = LocalContext.current
@@ -1117,8 +1137,8 @@ private fun ScannedModelItemCard(
                         )
                     }
 
-                    // 外部模型支持直接删除清理空间
-                    if (model.isExternal) {
+                    // 内部已导入模型支持直接删除清理空间
+                    if (model.isInternalPrivate || model.isExternal) {
                         Spacer(modifier = Modifier.width(6.dp))
                         IconButton(
                             onClick = onDelete,
@@ -1138,7 +1158,7 @@ private fun ScannedModelItemCard(
             Spacer(modifier = Modifier.height(6.dp))
 
             Text(
-                text = "${if (model.isExternal) "本地外部导入" else "APK 内置资产"} · 大小: ${ModelDirectoryInspector.formatFileSize(model.sizeBytes)}",
+                text = "应用内部高速存储 · 大小: ${ModelDirectoryInspector.formatFileSize(model.sizeBytes)}",
                 color = TextSecondary,
                 fontSize = 11.sp
             )
@@ -1205,6 +1225,18 @@ private fun ScannedModelItemCard(
                             ) {
                                 Text("查看转换指南", fontSize = 11.sp, fontWeight = FontWeight.Bold)
                             }
+                        }
+                    } else {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Button(
+                            onClick = onSupplementFiles,
+                            colors = ButtonDefaults.buttonColors(containerColor = AccentOrange),
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(34.dp)
+                        ) {
+                            Text("补充导入缺失文件 (tokens.txt / voices.bin / lexicon)", color = DarkBackground, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
