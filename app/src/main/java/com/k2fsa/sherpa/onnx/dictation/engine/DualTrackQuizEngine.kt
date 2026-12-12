@@ -4,6 +4,7 @@ import android.content.Context
 import com.k2fsa.sherpa.onnx.dictation.model.WordItem
 import java.util.Calendar
 import java.util.Locale
+import kotlin.math.abs
 import kotlin.random.Random
 
 data class QuizChoice(
@@ -17,12 +18,31 @@ data class DualTrackQuestion(
     val target: WordItem,
     val promptText: String,
     val isInflected: Boolean = false,
-    val choices: List<QuizChoice>
+    val choices: List<QuizChoice>,
+    val isRareMeaningTest: Boolean = false,
+    val testedMeaningText: String = "",
+    val isNoneTrap: Boolean = false
+)
+
+enum class SpellDiffType {
+    MATCH,
+    MISSING,
+    EXTRA
+}
+
+data class SpellDiffSegment(
+    val text: String,
+    val type: SpellDiffType
 )
 
 /**
- * 整组防蒙三关 + 双轨标熟离线计算引擎 (DualTrackQuizEngine)
- * - 100% 离线确定性分轨、Levenshtein + 共同前缀形近词计算、词形微变形与本地设置持久化
+ * 整组防蒙三关 + 双轨标熟 + 智能干扰与拼写Diff离线引擎 (DualTrackQuizEngine)
+ * - 同词性锁死（堵死看词性秒杀）
+ * - 形近词释义借刀杀人 & 3层梯度形近干扰（历史混淆对回炉 / 同词族派生词 / 同前缀+近长度+编辑距离）
+ * - 雅思熟词僻义（分号拆分，Day 2/3 终检优先考后半段僻义）
+ * - 短语独立干扰池（绝不混入单词，优先同核心词搭配）
+ * - 25% 动态控频「以上都不对」且绝不连续两题触发
+ * - 美英拼写智能宽容 + LCS逐字母红绿Diff + 3阶不泄底提示
  */
 object DualTrackQuizEngine {
 
@@ -37,6 +57,73 @@ object DualTrackQuizEngine {
     private const val NONE_OPTION_TEXT = "以上都不对（不在这 4 个选项中）"
 
     private val DERIV_SUFFIX = Regex("(tion|sion|ment|tive|able|ible|ance|ence|ally|edly|ingly|al|acy)$")
+    private val LEADING_POS_REGEX = Regex("""^(phr\.|adj\.|adv\.|vt\.|vi\.|prep\.|conj\.|pron\.|num\.|art\.|int\.|aux\.|v\.|n\.|a\.|ad\.)\s*""", RegexOption.IGNORE_CASE)
+    private val WORD_FAMILY_SUFFIXES = listOf(
+        "isation", "ization", "fulness", "lessness", "ability", "ibility",
+        "atively", "edly", "ingly", "ation", "ition", "ment", "ness", "able",
+        "ible", "ance", "ence", "ally", "sive", "tive", "ship", "hood",
+        "ward", "wise", "like", "less", "ous", "ive", "ise", "ize",
+        "ity", "ing", "acy", "ary", "ory", "ful", "ent", "ant",
+        "ist", "ism", "ion", "es", "ed", "er", "or", "al", "ly", "ic", "y", "s", "e"
+    )
+    private val PHRASE_STOP_WORDS = setOf(
+        "a", "an", "the", "to", "of", "in", "on", "at", "by", "for", "with",
+        "from", "as", "be", "is", "are", "was", "were", "it", "its",
+        "one", "one's", "ones", "sb", "sb.", "sth", "sth.", "up", "out", "off", "over", "into", "about"
+    )
+
+    private val CURATED_PHRASE_FALLBACKS = listOf(
+        "be concerned with" to "phr. 与……有关，专注于",
+        "in terms of" to "phr. 就……而言，在……方面",
+        "make order out of chaos" to "phr. 化混乱为秩序，拨乱反正",
+        "on a commercial basis" to "phr. 按商业规律，在商业基础上",
+        "take into account" to "phr. 考虑到，顾及",
+        "give rise to" to "phr. 引起，导致",
+        "in accordance with" to "phr. 依照，与……一致"
+    )
+
+    private val CURATED_US_UK_EXACT = mapOf(
+        "acknowledgement" to "acknowledgment",
+        "judgement" to "judgment",
+        "travelling" to "traveling",
+        "travelled" to "traveled",
+        "traveller" to "traveler",
+        "cancelled" to "canceled",
+        "cancelling" to "canceling",
+        "counselled" to "counseled",
+        "counselling" to "counseling",
+        "labelled" to "labeled",
+        "labelling" to "labeling",
+        "modelled" to "modeled",
+        "modelling" to "modeling",
+        "programme" to "program",
+        "programmes" to "programs",
+        "grey" to "gray",
+        "fulfil" to "fulfill",
+        "fulfilment" to "fulfillment",
+        "enrol" to "enroll",
+        "enrolment" to "enrollment",
+        "skilful" to "skillful",
+        "practise" to "practice",
+        "defence" to "defense",
+        "offence" to "offense",
+        "pretence" to "pretense",
+        "licence" to "license",
+        "cheque" to "check",
+        "tyre" to "tire",
+        "catalogue" to "catalog",
+        "dialogue" to "dialog",
+        "analogue" to "analog",
+        "marvellous" to "marvelous",
+        "ageing" to "aging",
+        "storey" to "story",
+        "jewellery" to "jewelry",
+        "pyjamas" to "pajamas",
+        "aluminium" to "aluminum",
+        "sceptical" to "skeptical",
+        "manoeuvre" to "maneuver",
+        "plough" to "plow"
+    )
 
     private val CURATED_INFLECTIONS: Map<String, List<String>> = mapOf(
         "accumulate" to listOf("accumulating", "accumulated"),
@@ -93,12 +180,6 @@ object DualTrackQuizEngine {
             .edit().putBoolean(KEY_DOWNGRADE_ON_FAIL, enabled).apply()
     }
 
-    /**
-     * 离线自动分轨兜底规则：
-     * - 短语（含空格）默认走听写拼写轨 WRITE
-     * - 单词长度 >= 10 或 (长度 >= 9 且匹配常见派生后缀) -> READ
-     * - 其余短词 -> WRITE
-     */
     fun classifyTrackOffline(word: String): String {
         val clean = word.trim()
         if (clean.isEmpty() || clean.contains(" ")) return TRACK_WRITE
@@ -163,46 +244,248 @@ object DualTrackQuizEngine {
         return normSim * 70.0 + minOf(prefix, 5) * 6.0
     }
 
-    fun getLookalikes(target: WordItem, pool: List<WordItem>, count: Int = 3): List<WordItem> {
-        val targetLower = target.word.trim().lowercase(Locale.US)
-        return pool.asSequence()
-            .filter { it.id != target.id && it.word.trim().isNotBlank() && it.word.trim().lowercase(Locale.US) != targetLower }
-            .distinctBy { it.word.trim().lowercase(Locale.US) }
-            .map { candidate ->
-                candidate to similarityScore(targetLower, candidate.word.trim().lowercase(Locale.US))
-            }
-            .sortedByDescending { it.second }
-            .take(count)
-            .map { it.first }
-            .toList()
+    /**
+     * 词性归一提取：用于第 1 关和阅读终检的同词性锁死出题
+     */
+    fun extractPosBucket(posOrMeaning: String, word: String = ""): String {
+        if (word.trim().contains(" ")) return "phr"
+        val lower = posOrMeaning.trim().lowercase(Locale.US)
+        return when {
+            lower.contains("phr") -> "phr"
+            Regex("""\badv\.|\bad\.""").containsMatchIn(lower) -> "adv"
+            Regex("""\badj\.|\ba\.""").containsMatchIn(lower) -> "adj"
+            Regex("""\bvt\.|\bvi\.|\bv\.""").containsMatchIn(lower) -> "v"
+            Regex("""\bn\.""").containsMatchIn(lower) -> "n"
+            Regex("""\bprep\.""").containsMatchIn(lower) -> "prep"
+            Regex("""\bconj\.""").containsMatchIn(lower) -> "conj"
+            Regex("""\bpron\.""").containsMatchIn(lower) -> "pron"
+            else -> ""
+        }
     }
 
-    private fun getMeaningDistractors(target: WordItem, pool: List<WordItem>, count: Int): List<WordItem> {
-        val targetMeaning = formatDisplayMeaning(target)
-        val targetLower = target.word.trim().lowercase(Locale.US)
-        val lookalikes = pool.asSequence()
-            .filter {
-                it.id != target.id &&
-                    it.word.trim().lowercase(Locale.US) != targetLower &&
-                    formatDisplayMeaning(it).isNotBlank() &&
-                    formatDisplayMeaning(it) != targetMeaning
-            }
-            .distinctBy { formatDisplayMeaning(it) }
-            .sortedByDescending { similarityScore(targetLower, it.word.trim().lowercase(Locale.US)) }
-            .take(count)
-            .toList()
-        return lookalikes
+    /**
+     * 拆分分号多义词（如 "adj. 恰当的，合适的；v. 拨款，挪用"）
+     */
+    fun splitPolysemyMeanings(rawMeaning: String): List<String> {
+        return rawMeaning.split(Regex("[；;]"))
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
     }
 
-    fun formatDisplayMeaning(item: WordItem): String {
+    private fun extractWordStem(rawLower: String): String {
+        var s = rawLower.trim()
+        for (suf in WORD_FAMILY_SUFFIXES) {
+            if (s.length - suf.length >= 4 && s.endsWith(suf)) {
+                s = s.dropLast(suf.length)
+                break
+            }
+        }
+        return s
+    }
+
+    /**
+     * 判断两词是否同词族派生词（advice/advise/advisable、administer/administration）
+     */
+    fun isSameWordFamily(wordA: String, wordB: String): Boolean {
+        val a = wordA.trim().lowercase(Locale.US)
+        val b = wordB.trim().lowercase(Locale.US)
+        if (a.isEmpty() || b.isEmpty() || a == b || a.contains(" ") || b.contains(" ")) return false
+
+        val stemA = extractWordStem(a)
+        val stemB = extractWordStem(b)
+        if (stemA.length >= 4 && (stemA == stemB || stemA.startsWith(stemB) || stemB.startsWith(stemA))) {
+            return true
+        }
+        var prefix = 0
+        while (prefix < a.length && prefix < b.length && a[prefix] == b[prefix]) {
+            prefix++
+        }
+        val minLen = minOf(a.length, b.length)
+        return prefix >= 5 && prefix.toDouble() / minLen.coerceAtLeast(1) >= 0.65
+    }
+
+    private fun extractPhraseContentWords(phrase: String): Set<String> {
+        return phrase.lowercase(Locale.US)
+            .split(Regex("""[\s\-/']+"""))
+            .map { it.trim() }
+            .filter { it.length >= 2 && it !in PHRASE_STOP_WORDS }
+            .map { extractWordStem(it).ifBlank { it } }
+            .toSet()
+    }
+
+    private fun scorePhrasePair(targetLower: String, candLower: String, confusedWords: Set<String>): Double {
+        val targetCores = extractPhraseContentWords(targetLower)
+        val candCores = extractPhraseContentWords(candLower)
+        val sharedCoreCount = targetCores.intersect(candCores).size
+        val targetWordCount = targetLower.split(Regex("\\s+")).size
+        val candWordCount = candLower.split(Regex("\\s+")).size
+        val countPenalty = abs(targetWordCount - candWordCount) * 4.0
+        val confBonus = if (candLower in confusedWords) 50.0 else 0.0
+        return confBonus + (sharedCoreCount * 42.0) - countPenalty + similarityScore(targetLower, candLower)
+    }
+
+    private fun resolveWordMeaningParts(item: WordItem): Pair<String, String> {
         val norm = DatabasePosNormalizer.normalizeWordItem(item, dbLookupFallback = false)
         val pos = norm.pos.ifBlank { item.pos.ifBlank { item.partOfSpeech } }.trim()
         val m = norm.meaning.ifBlank { item.meaning }.trim()
+        return pos to m
+    }
+
+    fun formatDisplayMeaning(item: WordItem): String {
+        val (pos, m) = resolveWordMeaningParts(item)
         return when {
             pos.isNotBlank() && m.isNotBlank() -> "$pos $m"
             m.isNotBlank() -> m
             else -> item.word
         }
+    }
+
+    /**
+     * 第 2 关乱序形近词（支持短语独立同核词陷阱 + 3层梯度单字干扰）
+     */
+    fun getLookalikes(
+        target: WordItem,
+        pool: List<WordItem>,
+        count: Int = 3,
+        confusionHistory: Map<String, Set<String>> = emptyMap()
+    ): List<WordItem> {
+        val targetLower = target.word.trim().lowercase(Locale.US)
+        val isPhrase = targetLower.contains(" ")
+        val confusedSet = confusionHistory[targetLower].orEmpty()
+
+        val uniqueCandidates = pool.asSequence()
+            .filter { it.id != target.id && it.word.trim().isNotBlank() && it.word.trim().lowercase(Locale.US) != targetLower }
+            .distinctBy { it.word.trim().lowercase(Locale.US) }
+            .toList()
+
+        if (isPhrase) {
+            return uniqueCandidates
+                .filter { it.word.trim().contains(" ") }
+                .sortedByDescending { cand ->
+                    scorePhrasePair(targetLower, cand.word.trim().lowercase(Locale.US), confusedSet)
+                }
+                .take(count)
+        }
+
+        val singleWordCandidates = uniqueCandidates.filter { !it.word.trim().contains(" ") }
+        val picked = mutableListOf<WordItem>()
+        val pickedWords = mutableSetOf<String>()
+
+        fun addFrom(list: List<WordItem>, maxAdd: Int = count) {
+            for (c in list) {
+                if (picked.size >= count || picked.size >= maxAdd) break
+                val wl = c.word.trim().lowercase(Locale.US)
+                if (pickedWords.add(wl)) picked.add(c)
+            }
+        }
+
+        // 第一层：历史混淆对优先回炉（最多取 2 席）
+        if (confusedSet.isNotEmpty()) {
+            val tier1 = singleWordCandidates
+                .filter { it.word.trim().lowercase(Locale.US) in confusedSet }
+                .sortedByDescending { similarityScore(targetLower, it.word.trim().lowercase(Locale.US)) }
+            addFrom(tier1, maxAdd = minOf(2, count))
+        }
+
+        // 第二层：同词族派生词（advice -> advise/advisor/advisable）
+        val tier2 = singleWordCandidates
+            .filter { it.word.trim().lowercase(Locale.US) !in pickedWords && isSameWordFamily(targetLower, it.word) }
+            .sortedByDescending { similarityScore(targetLower, it.word.trim().lowercase(Locale.US)) }
+        addFrom(tier2)
+
+        // 第三层：同前缀 + 长度差 <= 2 + 编辑距离最小
+        if (picked.size < count) {
+            val tier3CloseLen = singleWordCandidates
+                .filter {
+                    val wl = it.word.trim().lowercase(Locale.US)
+                    wl !in pickedWords && abs(wl.length - targetLower.length) <= 2
+                }
+                .sortedByDescending { similarityScore(targetLower, it.word.trim().lowercase(Locale.US)) }
+            addFrom(tier3CloseLen)
+        }
+
+        // 兜底：同单字池相似度最高
+        if (picked.size < count) {
+            val remainder = singleWordCandidates
+                .filter { it.word.trim().lowercase(Locale.US) !in pickedWords }
+                .sortedByDescending { similarityScore(targetLower, it.word.trim().lowercase(Locale.US)) }
+            addFrom(remainder)
+        }
+
+        return picked
+    }
+
+    private fun getSmartMeaningDistractors(
+        target: WordItem,
+        targetMeaningDisplay: String,
+        targetPosBucket: String,
+        pool: List<WordItem>,
+        count: Int,
+        confusionHistory: Map<String, Set<String>>
+    ): List<String> {
+        val targetLower = target.word.trim().lowercase(Locale.US)
+        val isPhrase = targetLower.contains(" ")
+        val confusedSet = confusionHistory[targetLower].orEmpty()
+
+        val candidates = pool.asSequence()
+            .filter {
+                val cw = it.word.trim().lowercase(Locale.US)
+                it.id != target.id && cw.isNotEmpty() && cw != targetLower && (cw.contains(" ") == isPhrase)
+            }
+            .map { cand ->
+                val cw = cand.word.trim().lowercase(Locale.US)
+                val fullDisp = formatDisplayMeaning(cand)
+                val candBucket = extractPosBucket(fullDisp, cand.word)
+                Triple(cand, fullDisp, candBucket)
+            }
+            .filter { (_, disp, _) -> disp.isNotBlank() && disp != targetMeaningDisplay }
+            .distinctBy { (_, disp, _) -> disp }
+            .toList()
+
+        if (isPhrase) {
+            val picked = candidates
+                .sortedByDescending { (cand, _, _) ->
+                    scorePhrasePair(targetLower, cand.word.trim().lowercase(Locale.US), confusedSet)
+                }
+                .map { it.second }
+                .take(count)
+                .toMutableList()
+            if (picked.size < count) {
+                for ((_, fallbackMean) in CURATED_PHRASE_FALLBACKS) {
+                    if (picked.size >= count) break
+                    if (fallbackMean != targetMeaningDisplay && fallbackMean !in picked) {
+                        picked.add(fallbackMean)
+                    }
+                }
+            }
+            return picked
+        }
+
+        fun scoreWordCand(candWord: String): Double {
+            val cw = candWord.trim().lowercase(Locale.US)
+            val confBonus = if (cw in confusedSet) 45.0 else 0.0
+            val familyBonus = if (isSameWordFamily(targetLower, cw)) 25.0 else 0.0
+            return confBonus + familyBonus + similarityScore(targetLower, cw)
+        }
+
+        // 同词性锁死 + 形近词释义借刀杀人（adapt -> adopt / advice -> advise）
+        val samePosList = if (targetPosBucket.isNotEmpty()) {
+            candidates.filter { it.third == targetPosBucket }
+                .sortedByDescending { (cand, _, _) -> scoreWordCand(cand.word) }
+        } else {
+            emptyList()
+        }
+        val otherPosList = if (targetPosBucket.isNotEmpty()) {
+            candidates.filter { it.third != targetPosBucket }
+                .sortedByDescending { (cand, _, _) -> scoreWordCand(cand.word) }
+        } else {
+            candidates.sortedByDescending { (cand, _, _) -> scoreWordCand(cand.word) }
+        }
+
+        return (samePosList + otherPosList)
+            .map { it.second }
+            .distinct()
+            .take(count)
     }
 
     fun inflectWordOffline(word: String, pos: String): Pair<String, Boolean> {
@@ -234,20 +517,42 @@ object DualTrackQuizEngine {
         return clean to false
     }
 
-    fun buildStage1Question(target: WordItem, pool: List<WordItem>): DualTrackQuestion {
-        return buildEnToCnFiveChoice(stage = 1, target = target, pool = pool, trapProbability = 0.28, useInflection = false)
+    fun buildStage1Question(
+        target: WordItem,
+        pool: List<WordItem>,
+        lastWasNoneTrap: Boolean = false,
+        confusionHistory: Map<String, Set<String>> = emptyMap()
+    ): DualTrackQuestion {
+        return buildEnToCnFiveChoice(
+            stage = 1,
+            target = target,
+            pool = pool,
+            trapProbability = if (lastWasNoneTrap) 0.0 else 0.25,
+            useInflection = false,
+            splitRareMeaning = false,
+            confusionHistory = confusionHistory
+        )
     }
 
-    fun buildStage2Question(target: WordItem, pool: List<WordItem>): DualTrackQuestion {
-        val distractors = getLookalikes(target, pool, 3)
+    fun buildStage2Question(
+        target: WordItem,
+        pool: List<WordItem>,
+        confusionHistory: Map<String, Set<String>> = emptyMap()
+    ): DualTrackQuestion {
+        val isPhrase = target.word.trim().contains(" ")
+        val distractors = getLookalikes(target, pool, 3, confusionHistory)
         val rawChoices = mutableListOf(
             QuizChoice(text = target.word.trim(), isCorrect = true)
         )
         distractors.forEach { rawChoices.add(QuizChoice(text = it.word.trim(), isCorrect = false)) }
-        val fallbackWords = listOf("allocate", "arbitrary", "authentic", "coherent")
+        val fallbacks = if (isPhrase) {
+            CURATED_PHRASE_FALLBACKS.map { it.first }
+        } else {
+            listOf("allocate", "arbitrary", "authentic", "coherent")
+        }
         var fbIdx = 0
-        while (rawChoices.size < 4 && fbIdx < fallbackWords.size) {
-            val cand = fallbackWords[fbIdx++]
+        while (rawChoices.size < 4 && fbIdx < fallbacks.size) {
+            val cand = fallbacks[fbIdx++]
             if (rawChoices.none { it.text.equals(cand, ignoreCase = true) }) {
                 rawChoices.add(QuizChoice(text = cand, isCorrect = false))
             }
@@ -261,8 +566,22 @@ object DualTrackQuizEngine {
         )
     }
 
-    fun buildFinalCheckQuestion(target: WordItem, pool: List<WordItem>, useInflection: Boolean): DualTrackQuestion {
-        return buildEnToCnFiveChoice(stage = 3, target = target, pool = pool, trapProbability = 0.25, useInflection = useInflection)
+    fun buildFinalCheckQuestion(
+        target: WordItem,
+        pool: List<WordItem>,
+        useInflection: Boolean,
+        lastWasNoneTrap: Boolean = false,
+        confusionHistory: Map<String, Set<String>> = emptyMap()
+    ): DualTrackQuestion {
+        return buildEnToCnFiveChoice(
+            stage = 3,
+            target = target,
+            pool = pool,
+            trapProbability = if (lastWasNoneTrap) 0.0 else 0.25,
+            useInflection = useInflection,
+            splitRareMeaning = true,
+            confusionHistory = confusionHistory
+        )
     }
 
     private fun buildEnToCnFiveChoice(
@@ -270,18 +589,51 @@ object DualTrackQuizEngine {
         target: WordItem,
         pool: List<WordItem>,
         trapProbability: Double,
-        useInflection: Boolean
+        useInflection: Boolean,
+        splitRareMeaning: Boolean,
+        confusionHistory: Map<String, Set<String>>
     ): DualTrackQuestion {
-        val targetMeaning = formatDisplayMeaning(target)
-        val distractors = getMeaningDistractors(target, pool, 4)
+        val (basePos, baseMeaning) = resolveWordMeaningParts(target)
+        val segments = splitPolysemyMeanings(baseMeaning)
+        var isRare = false
+        val targetMeaningDisplay = if (splitRareMeaning && segments.size >= 2) {
+            isRare = true
+            val rareCandidates = segments.drop(1)
+            val chosenSeg = if (target.finalStreak <= 0) {
+                rareCandidates.last()
+            } else {
+                rareCandidates[(target.finalStreak - 1) % rareCandidates.size]
+            }
+            if (LEADING_POS_REGEX.containsMatchIn(chosenSeg) || basePos.isBlank()) {
+                chosenSeg
+            } else {
+                "$basePos $chosenSeg"
+            }
+        } else {
+            formatDisplayMeaning(target)
+        }
+
+        val targetPosBucket = extractPosBucket(
+            if (LEADING_POS_REGEX.containsMatchIn(targetMeaningDisplay)) targetMeaningDisplay else basePos,
+            target.word
+        )
+
+        val distractors = getSmartMeaningDistractors(
+            target = target,
+            targetMeaningDisplay = targetMeaningDisplay,
+            targetPosBucket = targetPosBucket,
+            pool = pool,
+            count = 4,
+            confusionHistory = confusionHistory
+        )
         val canTrap = distractors.size >= 4
-        val isNoneTrap = canTrap && Random.nextDouble() < trapProbability
+        val isNoneTrap = canTrap && trapProbability > 0.0 && Random.nextDouble() < trapProbability
 
         val bodyChoices = if (isNoneTrap) {
-            distractors.take(4).map { QuizChoice(text = formatDisplayMeaning(it), isCorrect = false) }.shuffled()
+            distractors.take(4).map { QuizChoice(text = it, isCorrect = false) }.shuffled()
         } else {
-            val picked = distractors.take(3).map { QuizChoice(text = formatDisplayMeaning(it), isCorrect = false) }
-            (listOf(QuizChoice(text = targetMeaning, isCorrect = true)) + picked).shuffled()
+            val picked = distractors.take(3).map { QuizChoice(text = it, isCorrect = false) }
+            (listOf(QuizChoice(text = targetMeaningDisplay, isCorrect = true)) + picked).shuffled()
         }
 
         val allChoices = bodyChoices + QuizChoice(
@@ -301,8 +653,143 @@ object DualTrackQuizEngine {
             target = target,
             promptText = prompt,
             isInflected = inflected,
-            choices = allChoices
+            choices = allChoices,
+            isRareMeaningTest = isRare,
+            testedMeaningText = targetMeaningDisplay,
+            isNoneTrap = isNoneTrap
         )
+    }
+
+    // ========================================================================
+    // 美英拼写智能宽容 + LCS 逐字母 Diff + 三阶提示不泄底
+    // ========================================================================
+
+    fun normalizeSpellingUsUk(raw: String): String {
+        val tokens = raw.trim().lowercase(Locale.US).split(Regex("\\s+")).filter { it.isNotEmpty() }
+        return tokens.joinToString(" ") { token ->
+            var w = CURATED_US_UK_EXACT[token] ?: token
+            if (w.endsWith("isation") && w.length > 8) {
+                w = w.dropLast(7) + "ization"
+            } else if (w.endsWith("isations") && w.length > 9) {
+                w = w.dropLast(8) + "izations"
+            }
+            if (w.endsWith("ise") && w.length >= 6 &&
+                w !in setOf("arise", "surprise", "compromise", "enterprise", "advise", "revise", "devise", "supervise", "televise", "exercise", "disguise", "promise", "premise", "merchandise")
+            ) {
+                w = w.dropLast(3) + "ize"
+            } else if (w.endsWith("ised") && w.length >= 7 &&
+                !w.startsWith("surpris") && !w.startsWith("advis") && !w.startsWith("revis") &&
+                !w.startsWith("promis") && !w.startsWith("exercis") && !w.startsWith("compromis")
+            ) {
+                w = w.dropLast(4) + "ized"
+            } else if (w.endsWith("ising") && w.length >= 8 &&
+                !w.startsWith("surpris") && !w.startsWith("advis") && !w.startsWith("revis") &&
+                !w.startsWith("promis") && !w.startsWith("exercis") && !w.startsWith("compromis")
+            ) {
+                w = w.dropLast(5) + "izing"
+            }
+            if (w.endsWith("our") && w.length >= 5 && w !in setOf("four", "pour", "your", "sour", "hour", "tour", "flour", "scour", "devour", "velour")) {
+                w = w.dropLast(3) + "or"
+            } else if (w.endsWith("ours") && w.length >= 6 && !w.startsWith("hour") && !w.startsWith("tour") && !w.startsWith("your")) {
+                w = w.dropLast(4) + "ors"
+            }
+            if (w.endsWith("logue") && w.length >= 7) {
+                w = w.dropLast(2)
+            }
+            if (w in setOf("centre", "theatre", "metre", "litre", "fibre", "calibre", "sombre", "spectre", "lustre", "meagre")) {
+                w = w.dropLast(2) + "er"
+            }
+            w
+        }
+    }
+
+    fun isSpellingEquivalent(input: String, expected: String): Boolean {
+        val cleanIn = input.trim().replace(Regex("\\s+"), " ")
+        val cleanExp = expected.trim().replace(Regex("\\s+"), " ")
+        if (cleanIn.isEmpty() || cleanExp.isEmpty()) return false
+        if (cleanIn.equals(cleanExp, ignoreCase = true)) return true
+        return normalizeSpellingUsUk(cleanIn) == normalizeSpellingUsUk(cleanExp)
+    }
+
+    /**
+     * 基于 LCS 逐字母对比生成红绿 Diff（如 presure vs pressure -> pres[s]ure）
+     */
+    fun computeCharLevelDiff(input: String, expected: String): List<SpellDiffSegment> {
+        val a = input.trim().lowercase(Locale.US)
+        val bRaw = expected.trim()
+        val b = bRaw.lowercase(Locale.US)
+        val m = a.length
+        val n = b.length
+
+        val dp = Array(m + 1) { IntArray(n + 1) }
+        for (i in 1..m) {
+            for (j in 1..n) {
+                dp[i][j] = if (a[i - 1] == b[j - 1]) {
+                    dp[i - 1][j - 1] + 1
+                } else {
+                    maxOf(dp[i - 1][j], dp[i][j - 1])
+                }
+            }
+        }
+
+        val revOps = mutableListOf<Pair<Char, SpellDiffType>>()
+        var i = m
+        var j = n
+        while (i > 0 || j > 0) {
+            when {
+                i > 0 && j > 0 && a[i - 1] == b[j - 1] -> {
+                    revOps.add(bRaw[j - 1] to SpellDiffType.MATCH)
+                    i--
+                    j--
+                }
+                j > 0 && (i == 0 || dp[i][j - 1] >= dp[i - 1][j]) -> {
+                    revOps.add(bRaw[j - 1] to SpellDiffType.MISSING)
+                    j--
+                }
+                else -> {
+                    revOps.add(a[i - 1] to SpellDiffType.EXTRA)
+                    i--
+                }
+            }
+        }
+
+        val merged = mutableListOf<SpellDiffSegment>()
+        for ((ch, type) in revOps.asReversed()) {
+            val last = merged.lastOrNull()
+            if (last != null && last.type == type) {
+                merged[merged.lastIndex] = last.copy(text = last.text + ch)
+            } else {
+                merged.add(SpellDiffSegment(ch.toString(), type))
+            }
+        }
+        return merged
+    }
+
+    /**
+     * 三阶不泄底提示文本生成：
+     * - 1 阶：首尾字母 + 字长骨架（p _ _ _ _ _ _ e · 8字母）
+     * - 2 阶：骨架提示 + 已播放离线 TTS 发音
+     * - 3 阶：完整答案
+     */
+    fun buildStepHintText(expected: String, hintLevel: Int): String {
+        val clean = expected.trim()
+        if (clean.isEmpty()) return ""
+        if (hintLevel >= 3) return clean
+        val words = clean.split(Regex("\\s+")).filter { it.isNotEmpty() }
+        val skeleton = words.joinToString("   ") { w ->
+            when {
+                w.length <= 1 -> w
+                w.length == 2 -> "${w.first()} _"
+                else -> "${w.first()} " + List(w.length - 2) { "_" }.joinToString(" ") + " ${w.last()}"
+            }
+        }
+        val letterLen = clean.count { it != ' ' }
+        val suffix = if (words.size > 1) "${words.size}词·${letterLen}字母" else "${letterLen}字母"
+        return if (hintLevel == 1) {
+            "$skeleton  ($suffix)"
+        } else {
+            "$skeleton  ($suffix · 已播放离线发音)"
+        }
     }
 
     fun getDueReadingFinalWords(words: List<WordItem>, nowMs: Long = System.currentTimeMillis()): List<WordItem> {

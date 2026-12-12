@@ -35,6 +35,9 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -62,16 +65,23 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.k2fsa.sherpa.onnx.R
@@ -79,6 +89,7 @@ import com.k2fsa.sherpa.onnx.dictation.engine.DatabasePosNormalizer
 import com.k2fsa.sherpa.onnx.dictation.engine.DualTrackQuestion
 import com.k2fsa.sherpa.onnx.dictation.engine.DualTrackQuizEngine
 import com.k2fsa.sherpa.onnx.dictation.engine.SherpaTtsEngineManager
+import com.k2fsa.sherpa.onnx.dictation.engine.SpellDiffType
 import com.k2fsa.sherpa.onnx.dictation.model.ChapterInfo
 import com.k2fsa.sherpa.onnx.dictation.model.DictationConfig
 import com.k2fsa.sherpa.onnx.dictation.model.WordItem
@@ -94,11 +105,9 @@ import com.k2fsa.sherpa.onnx.dictation.ui.theme.LocalAppColors
 import com.k2fsa.sherpa.onnx.dictation.ui.theme.WarmGold
 import com.k2fsa.sherpa.onnx.dictation.ui.theme.WarmGoldDark
 import com.k2fsa.sherpa.onnx.dictation.ui.theme.WarmGoldLight
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.util.Calendar
 import java.util.Locale
 import java.util.UUID
@@ -187,13 +196,17 @@ private enum class ReadingTabPage {
     HOME,
     QUIZ,
     FINAL_CHECK,
+    SPELLING_DRILL,
+    TRACK_MANAGE,
     ERRORS,
-    TRACK_MANAGE
+    PROGRESS_DETAIL
 }
 
 /**
- * 「词书」Tab 主入口（与「听写」Tab 统一黑金米白风，全页零紫色）
- * 严格按 R/W 分轨隔离：主页、在学单元、闯关与阅读终检仅聚焦阅读轨 (R) 单词，无标签单词全归听写。
+ * 「词书」Tab 主入口（黑金米白风，全页零紫色）
+ * - 修复了从 WordListScreen 启动“开始阅读闯关”时因全词表尚未加载导致直接显示“已完成”的 Bug
+ * - 接入智能出题引擎：同词性锁死、形近词释义借刀杀人、熟词僻义分号拆分、25%不连出E项、短语独立池、3层梯度形近干扰、历史混淆对回炉
+ * - 新增“拼写精练”（美英拼写宽容 + 逐字母红绿Diff + 3阶提示不泄底）及可点击“今日已闯 / 已锁定 / 已标熟”进度明细页
  */
 @Composable
 fun DualTrackStudyScreen(
@@ -216,7 +229,9 @@ fun DualTrackStudyScreen(
     var isLoading by remember { mutableStateOf(true) }
 
     var activePage by remember(currentWordbook?.id) { mutableStateOf(ReadingTabPage.HOME) }
-    var customQuizSession by remember { mutableStateOf<Pair<String, List<String>>?>(null) }
+    var progressDetailInitialTab by remember { mutableIntStateOf(0) } // 0: 今日已闯, 1: 已锁定, 2: 已标熟
+    var customQuizSession by remember { mutableStateOf<Triple<Long, String, List<WordItem>>?>(null) }
+    var orbQuizSessionKey by remember { mutableLongStateOf(1L) }
     var showBookPickerDialog by remember { mutableStateOf(false) }
 
     var playingWordId by remember { mutableStateOf<String?>(null) }
@@ -237,7 +252,7 @@ fun DualTrackStudyScreen(
     LaunchedEffect(externalQuizLaunch) {
         if (externalQuizLaunch != null) {
             val (title, words) = externalQuizLaunch
-            customQuizSession = title to words.map { it.id }
+            customQuizSession = Triple(System.nanoTime(), title, words)
             activePage = ReadingTabPage.QUIZ
             onConsumeExternalQuizLaunch()
         }
@@ -260,7 +275,6 @@ fun DualTrackStudyScreen(
         allWords.filter { DualTrackQuizEngine.effectiveTrack(it) == DualTrackQuizEngine.TRACK_READ }
     }
 
-    // 合并词书中含阅读词的章节（按原顺序）
     val readingChapters = remember(currentWordbook?.chapters, allReadingWords) {
         val safeChapters = currentWordbook?.chapters.orEmpty()
         val result = mutableListOf<ChapterInfo>()
@@ -293,7 +307,6 @@ fun DualTrackStudyScreen(
         result
     }
 
-    // 自动定位第一个尚有未过前2关阅读词的单元
     val activeReadingChapter = remember(readingChapters, allReadingWords) {
         readingChapters.firstOrNull { ch ->
             allReadingWords.any { w ->
@@ -323,8 +336,11 @@ fun DualTrackStudyScreen(
     val unmasteredReadingCount = remember(allReadingWords) {
         allReadingWords.count { it.studyStatus != 3 }
     }
-    val masteredReadingCount = remember(allReadingWords) {
-        allReadingWords.count { it.studyStatus == 3 }
+    val masteredReadingWords = remember(allReadingWords) {
+        allReadingWords.filter { it.studyStatus == 3 }
+    }
+    val pendingWriteWords = remember(allWords) {
+        DualTrackQuizEngine.getPendingWriteWords(allWords)
     }
 
     val todayStartMs = remember {
@@ -335,19 +351,13 @@ fun DualTrackStudyScreen(
             set(Calendar.MILLISECOND, 0)
         }.timeInMillis
     }
-    val todayStudiedReadingCount = remember(allReadingWords, todayStartMs) {
-        allReadingWords.count { it.lastStudiedTime >= todayStartMs }
+    val todayStudiedReadingWords = remember(allReadingWords, todayStartMs) {
+        allReadingWords.filter { it.lastStudiedTime >= todayStartMs }
     }
 
-    val todayDateKey = remember { ReadingMistakeRepository.getTodayDateKey() }
-    val todayReadingMistakeCount = remember(allMistakes, wbId, todayDateKey) {
-        allMistakes
-            .filter { it.wordbookId == wbId && it.dateKey == todayDateKey }
-            .map { it.word.trim().lowercase() }
-            .distinct()
-            .size
+    val confusionMap = remember(allMistakes, wbId) {
+        ReadingMistakeRepository.buildConfusionMap(wbId)
     }
-
     val timerSec = remember(activePage) { DualTrackQuizEngine.getTimerSeconds(context) }
 
     fun speakWord(item: WordItem) {
@@ -392,45 +402,87 @@ fun DualTrackStudyScreen(
 
     when (activePage) {
         ReadingTabPage.QUIZ -> {
-            val customPair = customQuizSession
-            val customIds = customPair?.second?.toSet()
-            val quizWords = if (customIds != null) {
-                allWords.filter { customIds.contains(it.id) }.ifEmpty { unitPendingWords }
-            } else {
-                activeUnitReadingWords
-            }
-            val quizTitle = customPair?.first ?: (activeReadingChapter?.name ?: "阅读单元闯关")
-            val forceReplay = customIds != null
-
-            WholeGroupTwoStagePanel(
-                unitName = quizTitle,
-                scopedWords = quizWords,
-                distractorCorpus = allWords,
-                wordbookId = wb.id,
-                repository = repository,
-                palette = palette,
-                playingWordId = playingWordId,
-                forceReplayAll = forceReplay,
-                onSpeak = { speakWord(it) },
-                onBack = {
-                    customQuizSession = null
-                    activePage = ReadingTabPage.HOME
-                },
-                onWordsUpdated = { updated -> allWords = updated },
-                onEnterReadingFinal = {
-                    customQuizSession = null
-                    activePage = ReadingTabPage.FINAL_CHECK
+            // 关键修复：等待词表与干扰池加载完成，绝不让空列表挂载并误判为“已完成”！
+            if (isLoading && allWords.isEmpty()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(palette.canvas)
+                        .statusBarsPadding()
+                        .padding(horizontal = 16.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        CircleBackButton(palette = palette) {
+                            customQuizSession = null
+                            activePage = ReadingTabPage.HOME
+                        }
+                    }
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(color = palette.gold, strokeWidth = 2.dp)
+                    }
                 }
-            )
+            } else {
+                val customTriple = customQuizSession
+                val byId = remember(allWords) { allWords.associateBy { it.id } }
+                val quizSessionKey = customTriple?.first ?: orbQuizSessionKey
+                val quizWords = if (customTriple != null) {
+                    customTriple.third.map { w -> byId[w.id] ?: w }
+                } else {
+                    activeUnitReadingWords
+                }
+                val quizTitle = customTriple?.second ?: (activeReadingChapter?.name ?: "阅读单元闯关")
+                val forceReplay = customTriple != null
+
+                WholeGroupTwoStagePanel(
+                    sessionKey = quizSessionKey,
+                    unitName = quizTitle,
+                    scopedWords = quizWords,
+                    distractorCorpus = if (allWords.isNotEmpty()) allWords else quizWords,
+                    confusionMap = confusionMap,
+                    wordbookId = wb.id,
+                    repository = repository,
+                    palette = palette,
+                    playingWordId = playingWordId,
+                    forceReplayAll = forceReplay,
+                    onSpeak = { speakWord(it) },
+                    onBack = {
+                        customQuizSession = null
+                        activePage = ReadingTabPage.HOME
+                    },
+                    onWordsUpdated = { updated -> allWords = updated },
+                    onEnterReadingFinal = {
+                        customQuizSession = null
+                        activePage = ReadingTabPage.FINAL_CHECK
+                    }
+                )
+            }
         }
 
         ReadingTabPage.FINAL_CHECK -> {
             ReadingFinalCheckFullscreenPage(
                 allPoolWords = allReadingWords,
                 distractorCorpus = allWords,
+                confusionMap = confusionMap,
                 wordbookId = wb.id,
                 repository = repository,
                 palette = palette,
+                onWordsUpdated = { updated -> allWords = updated },
+                onBack = { activePage = ReadingTabPage.HOME }
+            )
+        }
+
+        ReadingTabPage.SPELLING_DRILL -> {
+            SpellingDrillFullscreenPage(
+                readingWords = allReadingWords,
+                writeWords = pendingWriteWords,
+                allUnmasteredWords = allWords.filter { it.studyStatus != 3 },
+                wordbookId = wb.id,
+                repository = repository,
+                palette = palette,
+                onSpeak = { speakWord(it) },
                 onWordsUpdated = { updated -> allWords = updated },
                 onBack = { activePage = ReadingTabPage.HOME }
             )
@@ -440,9 +492,9 @@ fun DualTrackStudyScreen(
             ReadingErrorNotebookScreen(
                 wordbookId = wb.id,
                 allWordbookWords = allWords,
-                onBack = { activePage = ReadingTabPage.HOME },
+                onBack = { activePage = ReadingTabPage.TRACK_MANAGE },
                 onPracticeWords = { title, practiceList ->
-                    customQuizSession = title to practiceList.map { it.id }
+                    customQuizSession = Triple(System.nanoTime(), title, practiceList)
                     activePage = ReadingTabPage.QUIZ
                 }
             )
@@ -454,8 +506,22 @@ fun DualTrackStudyScreen(
                 wordbookId = wb.id,
                 repository = repository,
                 palette = palette,
+                onOpenReadingErrors = { activePage = ReadingTabPage.ERRORS },
                 onBack = { activePage = ReadingTabPage.HOME },
                 onWordsUpdated = { updated -> allWords = updated }
+            )
+        }
+
+        ReadingTabPage.PROGRESS_DETAIL -> {
+            ReadingProgressDetailPage(
+                initialTab = progressDetailInitialTab,
+                todayStudiedWords = todayStudiedReadingWords,
+                frozenWords = frozenReadingWords,
+                masteredWords = masteredReadingWords,
+                palette = palette,
+                playingWordId = playingWordId,
+                onSpeak = { speakWord(it) },
+                onBack = { activePage = ReadingTabPage.HOME }
             )
         }
 
@@ -470,14 +536,14 @@ fun DualTrackStudyScreen(
             val onSecondaryStripClick: () -> Unit
 
             if (dueReadingWords.isNotEmpty()) {
-                val totalFinalToday = dueReadingWords.size + masteredReadingCount
+                val totalFinalToday = dueReadingWords.size + masteredReadingWords.size
                 heroPercent = if (totalFinalToday > 0) {
-                    ((masteredReadingCount.toFloat() / totalFinalToday) * 100f).toInt().coerceIn(8, 99)
+                    ((masteredReadingWords.size.toFloat() / totalFinalToday) * 100f).toInt().coerceIn(8, 99)
                 } else 50
                 heroPrimaryStatus = "今日阅读辨认"
                 heroSecondaryStatus = "已解锁 ${dueReadingWords.size} 词 · 连续 2 天秒过标熟"
                 heroProgressFraction = if (totalFinalToday > 0) {
-                    (masteredReadingCount.toFloat() / totalFinalToday).coerceIn(0.12f, 0.96f)
+                    (masteredReadingWords.size.toFloat() / totalFinalToday).coerceIn(0.12f, 0.96f)
                 } else 0.35f
                 onHeroOrbClick = { activePage = ReadingTabPage.FINAL_CHECK }
                 if (unitPendingWords.isNotEmpty()) {
@@ -485,6 +551,7 @@ fun DualTrackStudyScreen(
                     secondaryStripAction = "去闯关 →"
                     onSecondaryStripClick = {
                         customQuizSession = null
+                        orbQuizSessionKey = System.nanoTime()
                         activePage = ReadingTabPage.QUIZ
                     }
                 } else {
@@ -501,12 +568,16 @@ fun DualTrackStudyScreen(
                 heroProgressFraction = (unitDone.toFloat() / unitTotal).coerceIn(0.08f, 0.96f)
                 onHeroOrbClick = {
                     customQuizSession = null
+                    orbQuizSessionKey = System.nanoTime()
                     activePage = ReadingTabPage.QUIZ
                 }
                 if (frozenReadingWords.isNotEmpty()) {
-                    secondaryStripText = "已锁定 ${frozenReadingWords.size} 词 · 等待次日 00:00 阅读辨认"
-                    secondaryStripAction = "看终检 →"
-                    onSecondaryStripClick = { activePage = ReadingTabPage.FINAL_CHECK }
+                    secondaryStripText = "已锁定 ${frozenReadingWords.size} 词 · 次日 00:00 点圆球开始阅读辨认"
+                    secondaryStripAction = "看明细 →"
+                    onSecondaryStripClick = {
+                        progressDetailInitialTab = 1
+                        activePage = ReadingTabPage.PROGRESS_DETAIL
+                    }
                 } else {
                     secondaryStripText = null
                     secondaryStripAction = null
@@ -526,7 +597,10 @@ fun DualTrackStudyScreen(
                 heroPrimaryStatus = "阅读已全熟"
                 heroSecondaryStatus = "全部 ${allReadingWords.size} 个阅读词已达成 3 天全对标熟"
                 heroProgressFraction = 1f
-                onHeroOrbClick = { activePage = ReadingTabPage.TRACK_MANAGE }
+                onHeroOrbClick = {
+                    progressDetailInitialTab = 2
+                    activePage = ReadingTabPage.PROGRESS_DETAIL
+                }
                 secondaryStripText = null
                 secondaryStripAction = null
                 onSecondaryStripClick = {}
@@ -541,6 +615,8 @@ fun DualTrackStudyScreen(
                 onSecondaryStripClick = { activePage = ReadingTabPage.TRACK_MANAGE }
             }
 
+            val spellDrillCount = (allReadingWords.count { it.studyStatus != 3 } + pendingWriteWords.size).coerceAtLeast(0)
+
             LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
@@ -548,7 +624,6 @@ fun DualTrackStudyScreen(
                     .padding(horizontal = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                // 1. 顶部标题栏（同【听写】4 柱黑金波纹 + 词书切书胶囊）
                 item {
                     ReadingHubHeaderBar(
                         bookTitle = wb.title,
@@ -557,7 +632,6 @@ fun DualTrackStudyScreen(
                     )
                 }
 
-                // 2. 黑金大控制卡（点击圆球：锁定后次日直进阅读辨认，否则进入当前单元整组闯关）
                 item {
                     ReadingHeroConsoleCard(
                         percentText = "$heroPercent%",
@@ -571,7 +645,7 @@ fun DualTrackStudyScreen(
                     )
                 }
 
-                // 3. 2x2 Bento 核心功能网格（与【听写】渐变色系一致，零紫色）
+                // 2x2 Bento: [在学词书 | 阅读终检] / [拼写精练 | 词表与轨道]
                 item {
                     ReadingBentoFeatureGrid(
                         palette = palette,
@@ -580,22 +654,30 @@ fun DualTrackStudyScreen(
                         dueReadingCount = dueReadingWords.size,
                         frozenReadingCount = frozenReadingWords.size,
                         timerSec = timerSec,
-                        todayMistakeCount = todayReadingMistakeCount,
+                        spellDrillCount = spellDrillCount,
                         totalBookWordsCount = allWords.size,
                         onOpenReadingUnits = { onOpenReadingWordList(wb) },
                         onOpenFinalCheck = { activePage = ReadingTabPage.FINAL_CHECK },
-                        onOpenErrors = { activePage = ReadingTabPage.ERRORS },
+                        onOpenSpellingDrill = { activePage = ReadingTabPage.SPELLING_DRILL },
                         onOpenManage = { activePage = ReadingTabPage.TRACK_MANAGE }
                     )
                 }
 
-                // 4. 底部紧凑双栏统计条（今日闯关 | 阅读已标熟）
+                // 底部可点击双栏进度条：今日已闯(N) | 已锁定(M)
                 item {
                     ReadingBottomSummaryStrip(
-                        todayStudiedCount = todayStudiedReadingCount,
-                        masteredCount = masteredReadingCount,
+                        todayStudiedCount = todayStudiedReadingWords.size,
+                        lockedCount = frozenReadingWords.size,
+                        masteredCount = masteredReadingWords.size,
                         palette = palette,
-                        onOpenManage = { activePage = ReadingTabPage.TRACK_MANAGE }
+                        onOpenTodayDetail = {
+                            progressDetailInitialTab = 0
+                            activePage = ReadingTabPage.PROGRESS_DETAIL
+                        },
+                        onOpenLockedDetail = {
+                            progressDetailInitialTab = 1
+                            activePage = ReadingTabPage.PROGRESS_DETAIL
+                        }
                     )
                 }
 
@@ -698,9 +780,7 @@ private fun ReadingHubHeaderBar(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically
-        ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(2.5.dp),
@@ -843,7 +923,6 @@ private fun ReadingHeroConsoleCard(
                 }
             }
 
-            // 46.dp 金色圆形启动球
             Box(
                 modifier = Modifier
                     .size(46.dp)
@@ -919,11 +998,11 @@ private fun ReadingBentoFeatureGrid(
     dueReadingCount: Int,
     frozenReadingCount: Int,
     timerSec: Int,
-    todayMistakeCount: Int,
+    spellDrillCount: Int,
     totalBookWordsCount: Int,
     onOpenReadingUnits: () -> Unit,
     onOpenFinalCheck: () -> Unit,
-    onOpenErrors: () -> Unit,
+    onOpenSpellingDrill: () -> Unit,
     onOpenManage: () -> Unit
 ) {
     val isDark = palette.isDark
@@ -939,7 +1018,7 @@ private fun ReadingBentoFeatureGrid(
     } else {
         Brush.linearGradient(listOf(Color(0xFFF6FCF8), Color(0xFFECF7F0)))
     }
-    val mistakeBrush = if (isDark) {
+    val spellBrush = if (isDark) {
         Brush.linearGradient(listOf(Color(0xFF261A18), Color(0xFF1C1514)))
     } else {
         Brush.linearGradient(listOf(Color(0xFFFFFBF9), Color(0xFFFDF1ED)))
@@ -952,16 +1031,15 @@ private fun ReadingBentoFeatureGrid(
 
     val unitBorder = Color(0x3DC89236)
     val finalBorder = Color(0x383D7A5E)
-    val mistakeBorder = Color(0x38C95B42)
+    val spellBorder = Color(0x38C95B42)
     val manageBorder = if (isDark) palette.border else Color(0xFFE8E3D9)
 
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        // Row 1: 在学词书（仅阅读单元） + 阅读终检
+        // 第一行：第一步 在学词书(阅读单元) | 第二步 阅读终检
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // Card 1: 在学词书 (仅阅读单元，点击进入 WordListScreen TRACK_READ 模式选单元)
             Column(
                 modifier = Modifier
                     .weight(1f)
@@ -1024,10 +1102,7 @@ private fun ReadingBentoFeatureGrid(
                         Row(verticalAlignment = Alignment.Bottom) {
                             Text(
                                 text = "$unmasteredReadingCount",
-                                style = TextStyle(
-                                    fontFamily = FontFamily.Serif,
-                                    fontFeatureSettings = "tnum"
-                                ),
+                                style = TextStyle(fontFamily = FontFamily.Serif, fontFeatureSettings = "tnum"),
                                 color = palette.inkPrimary,
                                 fontSize = 32.sp,
                                 lineHeight = 32.sp,
@@ -1056,7 +1131,6 @@ private fun ReadingBentoFeatureGrid(
                 }
             }
 
-            // Card 2: 阅读终检
             Column(
                 modifier = Modifier
                     .weight(1f)
@@ -1108,10 +1182,7 @@ private fun ReadingBentoFeatureGrid(
                         Row(verticalAlignment = Alignment.Bottom) {
                             Text(
                                 text = "$dueReadingCount",
-                                style = TextStyle(
-                                    fontFamily = FontFamily.Serif,
-                                    fontFeatureSettings = "tnum"
-                                ),
+                                style = TextStyle(fontFamily = FontFamily.Serif, fontFeatureSettings = "tnum"),
                                 color = palette.inkPrimary,
                                 fontSize = 32.sp,
                                 lineHeight = 32.sp,
@@ -1141,21 +1212,20 @@ private fun ReadingBentoFeatureGrid(
             }
         }
 
-        // Row 2: 阅读错题（风格同错题集合） + 词表与轨道
+        // 第二行：拼写精练(美英宽容 + Diff + 3阶提示) | 词表与轨道
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // Card 3: 阅读错题
             Column(
                 modifier = Modifier
                     .weight(1f)
                     .heightIn(min = 142.dp)
                     .shadow(if (isDark) 0.dp else 3.dp, cardShape, ambientColor = Color(0x0A161618))
                     .clip(cardShape)
-                    .background(mistakeBrush)
-                    .border(1.dp, mistakeBorder, cardShape)
-                    .clickable { onOpenErrors() }
+                    .background(spellBrush)
+                    .border(1.dp, spellBorder, cardShape)
+                    .clickable { onOpenSpellingDrill() }
                     .padding(horizontal = 16.dp, vertical = 18.dp),
                 verticalArrangement = Arrangement.SpaceBetween
             ) {
@@ -1165,18 +1235,25 @@ private fun ReadingBentoFeatureGrid(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "阅读错题",
+                        text = "拼写精练",
                         color = palette.inkPrimary,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1
                     )
-                    Icon(
-                        painter = painterResource(id = R.drawable.ic_arrow_right),
-                        contentDescription = null,
-                        tint = palette.inkMuted,
-                        modifier = Modifier.size(12.dp)
-                    )
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(palette.errSoft)
+                            .padding(horizontal = 8.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            text = "Diff",
+                            color = palette.errFg,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
                 }
 
                 Row(
@@ -1189,11 +1266,8 @@ private fun ReadingBentoFeatureGrid(
                     Column {
                         Row(verticalAlignment = Alignment.Bottom) {
                             Text(
-                                text = "$todayMistakeCount",
-                                style = TextStyle(
-                                    fontFamily = FontFamily.Serif,
-                                    fontFeatureSettings = "tnum"
-                                ),
+                                text = "$spellDrillCount",
+                                style = TextStyle(fontFamily = FontFamily.Serif, fontFeatureSettings = "tnum"),
                                 color = palette.inkPrimary,
                                 fontSize = 32.sp,
                                 lineHeight = 32.sp,
@@ -1211,7 +1285,7 @@ private fun ReadingBentoFeatureGrid(
                         }
                         Spacer(modifier = Modifier.height(3.dp))
                         Text(
-                            text = "错选与超时记录",
+                            text = "三阶提示 · 美英宽容",
                             color = palette.inkMuted,
                             fontSize = 10.5.sp,
                             fontWeight = FontWeight.Medium,
@@ -1222,7 +1296,6 @@ private fun ReadingBentoFeatureGrid(
                 }
             }
 
-            // Card 4: 词表与轨道
             Column(
                 modifier = Modifier
                     .weight(1f)
@@ -1273,10 +1346,7 @@ private fun ReadingBentoFeatureGrid(
                         Row(verticalAlignment = Alignment.Bottom) {
                             Text(
                                 text = "$totalBookWordsCount",
-                                style = TextStyle(
-                                    fontFamily = FontFamily.Serif,
-                                    fontFeatureSettings = "tnum"
-                                ),
+                                style = TextStyle(fontFamily = FontFamily.Serif, fontFeatureSettings = "tnum"),
                                 color = palette.inkPrimary,
                                 fontSize = 32.sp,
                                 lineHeight = 32.sp,
@@ -1311,9 +1381,11 @@ private fun ReadingBentoFeatureGrid(
 @Composable
 private fun ReadingBottomSummaryStrip(
     todayStudiedCount: Int,
+    lockedCount: Int,
     masteredCount: Int,
     palette: DualTrackPalette,
-    onOpenManage: () -> Unit
+    onOpenTodayDetail: () -> Unit,
+    onOpenLockedDetail: () -> Unit
 ) {
     val barShape = RoundedCornerShape(20.dp)
     Row(
@@ -1326,14 +1398,17 @@ private fun ReadingBottomSummaryStrip(
             .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        // 左侧：今日已闯（可点击看明细）
         Row(
-            modifier = Modifier.weight(1f),
+            modifier = Modifier
+                .weight(1f)
+                .clickable { onOpenTodayDetail() },
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column {
                 Text(
-                    text = "今日闯关",
+                    text = "今日已闯",
                     color = palette.inkMuted,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Medium
@@ -1374,17 +1449,18 @@ private fun ReadingBottomSummaryStrip(
                 .background(palette.border)
         )
 
+        // 右侧：已锁定（可点击看明细 + 附带已标熟计数）
         Row(
             modifier = Modifier
                 .weight(1f)
-                .clickable { onOpenManage() }
+                .clickable { onOpenLockedDetail() }
                 .padding(start = 16.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column {
                 Text(
-                    text = "阅读已标熟",
+                    text = "已锁定 · 熟$masteredCount",
                     color = palette.inkMuted,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Medium
@@ -1392,7 +1468,7 @@ private fun ReadingBottomSummaryStrip(
                 Spacer(modifier = Modifier.height(2.dp))
                 Row(verticalAlignment = Alignment.Bottom) {
                     Text(
-                        text = "$masteredCount",
+                        text = "$lockedCount",
                         style = TextStyle(fontFamily = FontFamily.Monospace, fontFeatureSettings = "tnum"),
                         color = palette.inkPrimary,
                         fontSize = 18.sp,
@@ -1418,14 +1494,648 @@ private fun ReadingBottomSummaryStrip(
 }
 
 // ============================================================================
-// FULLSCREEN SUB-PAGE 2: 整组防蒙两关闯关（隐藏底部胶囊）
+// FULLSCREEN SUB-PAGE: 今日已闯 / 已锁定 / 已标熟 明细页（隐藏底栏）
+// ============================================================================
+
+@Composable
+private fun ReadingProgressDetailPage(
+    initialTab: Int,
+    todayStudiedWords: List<WordItem>,
+    frozenWords: List<WordItem>,
+    masteredWords: List<WordItem>,
+    palette: DualTrackPalette,
+    playingWordId: String?,
+    onSpeak: (WordItem) -> Unit,
+    onBack: () -> Unit
+) {
+    var selectedTab by remember(initialTab) { mutableIntStateOf(initialTab) }
+    val activeList = when (selectedTab) {
+        0 -> todayStudiedWords
+        1 -> frozenWords
+        else -> masteredWords
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(palette.canvas)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            CircleBackButton(palette = palette, onClick = onBack)
+            Text(
+                text = "阅读进度明细",
+                color = palette.inkPrimary,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Bold
+            )
+            Spacer(modifier = Modifier.size(36.dp))
+        }
+
+        // 3 项分段切换：今日已闯 | 已锁定 | 已标熟
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 4.dp)
+                .height(38.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(palette.surfaceSubtle)
+                .border(1.dp, palette.border, RoundedCornerShape(10.dp))
+                .padding(2.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            val tabs = listOf(
+                Triple(0, "今日已闯", todayStudiedWords.size),
+                Triple(1, "已锁定", frozenWords.size),
+                Triple(2, "已标熟", masteredWords.size)
+            )
+            tabs.forEach { (idx, title, count) ->
+                val sel = selectedTab == idx
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (sel) palette.surface else Color.Transparent)
+                        .then(if (sel) Modifier.border(1.dp, palette.border, RoundedCornerShape(8.dp)) else Modifier)
+                        .clickable { selectedTab = idx },
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center
+                ) {
+                    Text(
+                        text = "$title ($count)",
+                        color = if (sel) palette.inkPrimary else palette.inkSecondary,
+                        fontSize = 12.sp,
+                        fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium
+                    )
+                }
+            }
+        }
+
+        if (activeList.isEmpty()) {
+            Box(
+                modifier = Modifier.weight(1f).fillMaxWidth().padding(24.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = when (selectedTab) {
+                        0 -> "今天暂未在阅读轨闯过词，点击主页金色圆球开始吧"
+                        1 -> "当前没有处于 24h 时间锁冷冻期的单词"
+                        else -> "暂无已达 3 天全对标熟的阅读词"
+                    },
+                    color = palette.inkMuted,
+                    fontSize = 13.sp,
+                    textAlign = TextAlign.Center
+                )
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 32.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(activeList, key = { it.id }, contentType = { "progress_word_row" }) { w ->
+                    val statusTag = when {
+                        w.studyStatus == 3 -> "已标熟"
+                        w.unlockAt > System.currentTimeMillis() -> "已锁定 · 终检 ${w.finalStreak}/2"
+                        w.stage1Done && w.stage2Done -> "可终检 ${w.finalStreak}/2"
+                        w.stage1Done -> "第1关已过"
+                        else -> "今日已闯"
+                    }
+                    val norm = remember(w.word, w.pos, w.meaning) {
+                        DatabasePosNormalizer.normalizeWordItem(w, dbLookupFallback = false)
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(palette.surface)
+                            .border(1.dp, palette.border, RoundedCornerShape(16.dp))
+                            .clickable { onSpeak(w) }
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = w.word,
+                                    color = if (playingWordId == w.id) palette.gold else palette.inkPrimary,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                DualTrackSpeakerIcon(
+                                    color = if (playingWordId == w.id) palette.gold else palette.inkMuted
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(3.dp))
+                            Text(
+                                text = if (norm.pos.isNotBlank()) "${norm.pos} ${norm.meaning}" else norm.meaning,
+                                color = palette.inkSecondary,
+                                fontSize = 12.sp,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(
+                                    if (w.studyStatus == 3) palette.sageSoft else palette.goldSoft
+                                )
+                                .padding(horizontal = 9.dp, vertical = 4.dp)
+                        ) {
+                            Text(
+                                text = statusTag,
+                                color = if (w.studyStatus == 3) palette.sage else palette.gold,
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ============================================================================
+// FULLSCREEN SUB-PAGE: 拼写精练（看中文填英文：美英宽容 + 逐字母红绿Diff + 3阶提示）
+// ============================================================================
+
+@Composable
+private fun SpellingDrillFullscreenPage(
+    readingWords: List<WordItem>,
+    writeWords: List<WordItem>,
+    allUnmasteredWords: List<WordItem>,
+    wordbookId: String,
+    repository: WordbookRepository,
+    palette: DualTrackPalette,
+    onSpeak: (WordItem) -> Unit,
+    onWordsUpdated: (List<WordItem>) -> Unit,
+    onBack: () -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    var scopeMode by remember {
+        mutableIntStateOf(
+            when {
+                writeWords.isNotEmpty() -> 1
+                readingWords.any { it.studyStatus != 3 } -> 0
+                else -> 2
+            }
+        )
+    }
+
+    val activePool = remember(scopeMode, readingWords, writeWords, allUnmasteredWords) {
+        when (scopeMode) {
+            0 -> readingWords.filter { it.studyStatus != 3 }.ifEmpty { readingWords }
+            1 -> writeWords.ifEmpty { allUnmasteredWords }
+            else -> allUnmasteredWords
+        }
+    }
+
+    var queueIds by remember(scopeMode, wordbookId) {
+        mutableStateOf(activePool.shuffled().map { it.id })
+    }
+
+    var userInput by remember { mutableStateOf("") }
+    var submitted by remember { mutableStateOf(false) }
+    var isAnswerOk by remember { mutableStateOf(false) }
+    var isVariantMatch by remember { mutableStateOf(false) }
+    var hintLevel by remember { mutableIntStateOf(0) } // 0, 1=首尾+字长, 2=+离线TTS, 3=+亮答案并回炉
+
+    val byId = remember(activePool) { activePool.associateBy { it.id } }
+    val currentWord = queueIds.firstOrNull()?.let { byId[it] }
+
+    fun submitCurrent() {
+        val target = currentWord ?: return
+        if (submitted) return
+        val cleanInput = userInput.trim()
+        val ok = DualTrackQuizEngine.isSpellingEquivalent(cleanInput, target.word)
+        val exact = cleanInput.equals(target.word.trim(), ignoreCase = true)
+        submitted = true
+        isAnswerOk = ok
+        isVariantMatch = ok && !exact
+
+        if (ok) {
+            queueIds = queueIds.drop(1)
+            scope.launch {
+                val updated = repository.updateWordDualTrack(wordbookId, target.id) { old ->
+                    old.copy(lastStudiedTime = System.currentTimeMillis())
+                }
+                if (updated.isNotEmpty()) onWordsUpdated(updated)
+            }
+        } else {
+            queueIds = queueIds.drop(1) + target.id
+            scope.launch {
+                val updated = repository.updateWordDualTrack(wordbookId, target.id) { old ->
+                    old.copy(
+                        hadMistake = true,
+                        lastWrongSpelling = cleanInput,
+                        lastStudiedTime = System.currentTimeMillis()
+                    )
+                }
+                if (updated.isNotEmpty()) onWordsUpdated(updated)
+            }
+        }
+    }
+
+    fun triggerNext() {
+        userInput = ""
+        submitted = false
+        isAnswerOk = false
+        isVariantMatch = false
+        hintLevel = 0
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(palette.canvas)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .padding(horizontal = 16.dp)
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            CircleBackButton(palette = palette, onClick = onBack)
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(
+                    text = "看中文填英文 · 拼写精练",
+                    color = palette.inkPrimary,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "美英拼写宽容 · 红绿逐字Diff · 3阶提示",
+                    color = palette.inkMuted,
+                    fontSize = 11.sp
+                )
+            }
+            Spacer(modifier = Modifier.size(36.dp))
+        }
+
+        // 练词范围标签
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            TrackManageFilterPill(
+                label = "阅读词 (${readingWords.count { it.studyStatus != 3 }})",
+                selected = scopeMode == 0,
+                activeBg = palette.obsidian,
+                activeInk = palette.obsidianInk,
+                idleInk = palette.inkSecondary,
+                palette = palette,
+                onClick = { scopeMode = 0; triggerNext() }
+            )
+            TrackManageFilterPill(
+                label = "听写待练 (${writeWords.size})",
+                selected = scopeMode == 1,
+                activeBg = palette.obsidian,
+                activeInk = palette.obsidianInk,
+                idleInk = palette.inkSecondary,
+                palette = palette,
+                onClick = { scopeMode = 1; triggerNext() }
+            )
+            TrackManageFilterPill(
+                label = "全部未熟 (${allUnmasteredWords.size})",
+                selected = scopeMode == 2,
+                activeBg = palette.obsidian,
+                activeInk = palette.obsidianInk,
+                idleInk = palette.inkSecondary,
+                palette = palette,
+                onClick = { scopeMode = 2; triggerNext() }
+            )
+        }
+
+        if (currentWord == null) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(palette.surface)
+                    .border(1.dp, palette.border, RoundedCornerShape(24.dp))
+                    .padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = if (activePool.isEmpty()) "当前范围暂无词条" else "本轮拼写精练已全部通过！",
+                    color = palette.inkPrimary,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                if (activePool.isNotEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(44.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(palette.obsidian)
+                            .clickable {
+                                queueIds = activePool.shuffled().map { it.id }
+                                triggerNext()
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "再来一轮乱序巩固",
+                            color = palette.obsidianInk,
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+        } else {
+            val meanDisplay = remember(currentWord.id) {
+                DualTrackQuizEngine.formatDisplayMeaning(currentWord)
+            }
+
+            // 题面卡片
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .shadow(if (palette.isDark) 0.dp else 4.dp, RoundedCornerShape(24.dp), ambientColor = Color(0x0E161618))
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(palette.surface)
+                    .border(1.dp, palette.border, RoundedCornerShape(24.dp))
+                    .padding(20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "剩余 ${queueIds.size} 词",
+                    color = palette.inkMuted,
+                    fontSize = 11.sp,
+                    fontFamily = FontFamily.Monospace
+                )
+                Text(
+                    text = meanDisplay,
+                    color = palette.inkPrimary,
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.Bold,
+                    textAlign = TextAlign.Center,
+                    lineHeight = 28.sp
+                )
+
+                if (hintLevel in 1..3) {
+                    val hintText = DualTrackQuizEngine.buildStepHintText(currentWord.word, hintLevel)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(palette.goldSoft)
+                            .border(1.dp, palette.goldBorder, RoundedCornerShape(12.dp))
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = hintText,
+                            color = palette.gold,
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                }
+            }
+
+            // 输入框
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(palette.surface)
+                    .border(1.5.dp, if (submitted) (if (isAnswerOk) palette.sage else palette.errFg) else palette.goldBorder, RoundedCornerShape(16.dp))
+                    .padding(horizontal = 16.dp, vertical = 14.dp)
+            ) {
+                if (userInput.isEmpty()) {
+                    Text(
+                        text = "输入英文单词或短语（忽略大小写/美英变体）...",
+                        color = palette.inkMuted,
+                        fontSize = 14.sp
+                    )
+                }
+                BasicTextField(
+                    value = userInput,
+                    onValueChange = { if (!submitted) userInput = it },
+                    enabled = !submitted,
+                    singleLine = true,
+                    textStyle = TextStyle(
+                        color = palette.inkPrimary,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace
+                    ),
+                    cursorBrush = SolidColor(palette.gold),
+                    keyboardOptions = KeyboardOptions(
+                        capitalization = KeyboardCapitalization.None,
+                        imeAction = ImeAction.Done
+                    ),
+                    keyboardActions = KeyboardActions(onDone = { submitCurrent() }),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
+            // 操作按钮行：3阶提示不泄底 + 提交检查
+            if (!submitted) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(46.dp)
+                            .clip(RoundedCornerShape(15.dp))
+                            .background(palette.goldSoft)
+                            .border(1.dp, palette.goldBorder, RoundedCornerShape(15.dp))
+                            .clickable {
+                                val nextLevel = (hintLevel + 1).coerceAtMost(3)
+                                hintLevel = nextLevel
+                                if (nextLevel == 2) {
+                                    onSpeak(currentWord)
+                                } else if (nextLevel == 3) {
+                                    // 第3次亮完整答案并记为错词回炉队尾
+                                    submitted = true
+                                    isAnswerOk = false
+                                    isVariantMatch = false
+                                    queueIds = queueIds.drop(1) + currentWord.id
+                                    scope.launch {
+                                        val updated = repository.updateWordDualTrack(wordbookId, currentWord.id) { old ->
+                                            old.copy(hadMistake = true, lastStudiedTime = System.currentTimeMillis())
+                                        }
+                                        if (updated.isNotEmpty()) onWordsUpdated(updated)
+                                    }
+                                }
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        val hintBtnText = when (hintLevel) {
+                            0 -> "提示 1/3 · 首尾字长"
+                            1 -> "提示 2/3 · 听发音"
+                            else -> "提示 3/3 · 看答案"
+                        }
+                        Text(
+                            text = hintBtnText,
+                            color = palette.gold,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(46.dp)
+                            .clip(RoundedCornerShape(15.dp))
+                            .background(palette.obsidian)
+                            .clickable(enabled = userInput.isNotBlank()) { submitCurrent() },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "提交核对",
+                            color = palette.obsidianInk,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            } else {
+                // 提交反馈卡片（正确 / 逐字母红绿 Diff）
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(if (isAnswerOk) palette.sageSoft else palette.errSoft)
+                        .border(1.dp, if (isAnswerOk) palette.sageBorder else palette.errBorder, RoundedCornerShape(16.dp))
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (isAnswerOk) {
+                        Text(
+                            text = if (isVariantMatch) {
+                                "拼写正确（美英变体均认可） · 标准参考：${currentWord.word}"
+                            } else {
+                                "拼写完全正确！${currentWord.word}"
+                            },
+                            color = palette.sage,
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    } else if (hintLevel >= 3 && userInput.isBlank()) {
+                        Text(
+                            text = "已亮出答案（已移入队尾回炉重练）：${currentWord.word}",
+                            color = palette.errFg,
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    } else {
+                        val segments = remember(userInput, currentWord.word) {
+                            DualTrackQuizEngine.computeCharLevelDiff(userInput, currentWord.word)
+                        }
+                        val diffAnnotated = buildAnnotatedString {
+                            segments.forEach { seg ->
+                                when (seg.type) {
+                                    SpellDiffType.MATCH -> withStyle(
+                                        SpanStyle(color = palette.sage, fontWeight = FontWeight.Bold)
+                                    ) {
+                                        append(seg.text)
+                                    }
+                                    SpellDiffType.MISSING -> withStyle(
+                                        SpanStyle(
+                                            color = palette.errFg,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            textDecoration = TextDecoration.Underline
+                                        )
+                                    ) {
+                                        append("[${seg.text}]")
+                                    }
+                                    SpellDiffType.EXTRA -> withStyle(
+                                        SpanStyle(
+                                            color = palette.errFg.copy(alpha = 0.72f),
+                                            textDecoration = TextDecoration.LineThrough
+                                        )
+                                    ) {
+                                        append(seg.text)
+                                    }
+                                }
+                            }
+                        }
+                        Text(
+                            text = "红绿逐字纠错（方括号为漏写字母，删除线为多写）：",
+                            color = palette.errFg,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Text(
+                            text = diffAnnotated,
+                            fontSize = 19.sp,
+                            fontFamily = FontFamily.Monospace
+                        )
+                        Text(
+                            text = "正确拼写：${currentWord.word}（已加入队尾稍后重测）",
+                            color = palette.inkSecondary,
+                            fontSize = 12.sp
+                        )
+                    }
+                }
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(46.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(palette.obsidian)
+                        .clickable { triggerNext() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = if (queueIds.isEmpty()) "完成本轮拼写" else "下一个词 (${queueIds.size})",
+                        color = palette.obsidianInk,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(20.dp))
+    }
+}
+
+// ============================================================================
+// FULLSCREEN SUB-PAGE 2: 整组防蒙两关闯关（修复完成态误判 + 接入智能算法）
 // ============================================================================
 
 @Composable
 private fun WholeGroupTwoStagePanel(
+    sessionKey: Long,
     unitName: String,
     scopedWords: List<WordItem>,
     distractorCorpus: List<WordItem>,
+    confusionMap: Map<String, Set<String>>,
     wordbookId: String,
     repository: WordbookRepository,
     palette: DualTrackPalette,
@@ -1439,7 +2149,7 @@ private fun WholeGroupTwoStagePanel(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var stage1QueueIds by remember(wordbookId, unitName, forceReplayAll) {
+    var stage1QueueIds by remember(sessionKey, wordbookId, unitName, forceReplayAll) {
         mutableStateOf(
             if (forceReplayAll) {
                 scopedWords.map { it.id }
@@ -1448,7 +2158,7 @@ private fun WholeGroupTwoStagePanel(
             }
         )
     }
-    var stage2QueueIds by remember(wordbookId, unitName, forceReplayAll) {
+    var stage2QueueIds by remember(sessionKey, wordbookId, unitName, forceReplayAll) {
         mutableStateOf(
             if (forceReplayAll) {
                 emptyList()
@@ -1458,7 +2168,7 @@ private fun WholeGroupTwoStagePanel(
         )
     }
 
-    var activeStage by remember(wordbookId, unitName, forceReplayAll) {
+    var activeStage by remember(sessionKey, wordbookId, unitName, forceReplayAll) {
         val initS1 = if (forceReplayAll) scopedWords.size else scopedWords.count { it.studyStatus != 3 && !it.stage1Done }
         val initS2 = if (forceReplayAll) 0 else scopedWords.count { it.studyStatus != 3 && it.stage1Done && !it.stage2Done }
         mutableIntStateOf(
@@ -1470,11 +2180,12 @@ private fun WholeGroupTwoStagePanel(
         )
     }
 
-    var showInterstitial by remember { mutableStateOf(false) }
-    var currentQ by remember { mutableStateOf<DualTrackQuestion?>(null) }
-    var selectedChoiceIdx by remember { mutableIntStateOf(-1) }
-    var feedbackOk by remember { mutableStateOf(false) }
-    var feedbackText by remember { mutableStateOf("") }
+    var showInterstitial by remember(sessionKey) { mutableStateOf(false) }
+    var currentQ by remember(sessionKey) { mutableStateOf<DualTrackQuestion?>(null) }
+    var selectedChoiceIdx by remember(sessionKey) { mutableIntStateOf(-1) }
+    var feedbackOk by remember(sessionKey) { mutableStateOf(false) }
+    var feedbackText by remember(sessionKey) { mutableStateOf("") }
+    var lastWasNoneTrap by remember(sessionKey) { mutableStateOf(false) }
 
     fun findWordById(id: String): WordItem? =
         scopedWords.firstOrNull { it.id == id } ?: distractorCorpus.firstOrNull { it.id == id }
@@ -1484,15 +2195,28 @@ private fun WholeGroupTwoStagePanel(
         feedbackText = ""
         val nextId = if (stage == 1) s1Ids.firstOrNull() else if (stage == 2) s2Ids.firstOrNull() else null
         val target = if (nextId != null) findWordById(nextId) else null
-        currentQ = when {
+        val q = when {
             target == null -> null
-            stage == 1 -> DualTrackQuizEngine.buildStage1Question(target, distractorCorpus)
-            stage == 2 -> DualTrackQuizEngine.buildStage2Question(target, distractorCorpus)
+            stage == 1 -> DualTrackQuizEngine.buildStage1Question(
+                target = target,
+                pool = distractorCorpus,
+                lastWasNoneTrap = lastWasNoneTrap,
+                confusionHistory = confusionMap
+            )
+            stage == 2 -> DualTrackQuizEngine.buildStage2Question(
+                target = target,
+                pool = distractorCorpus,
+                confusionHistory = confusionMap
+            )
             else -> null
         }
+        if (q != null && stage == 1) {
+            lastWasNoneTrap = q.isNoneTrap
+        }
+        currentQ = q
     }
 
-    LaunchedEffect(activeStage, showInterstitial) {
+    LaunchedEffect(sessionKey, activeStage, showInterstitial) {
         if (currentQ == null && !showInterstitial && (activeStage == 1 || activeStage == 2)) {
             loadNextQuestion(activeStage, stage1QueueIds, stage2QueueIds)
         }
@@ -1508,7 +2232,6 @@ private fun WholeGroupTwoStagePanel(
             .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // 顶部全屏导航栏
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1543,7 +2266,6 @@ private fun WholeGroupTwoStagePanel(
             Spacer(modifier = Modifier.size(36.dp))
         }
 
-        // 顶部进度条
         val totalScope = scopedWords.size.coerceAtLeast(1)
         val doneStageCount = when (activeStage) {
             1 -> (totalScope - stage1QueueIds.size).coerceAtLeast(0)
@@ -1603,7 +2325,7 @@ private fun WholeGroupTwoStagePanel(
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "共 ${stage2QueueIds.size} 个单词已彻底打乱顺序。第 2 关由本地编辑距离+前缀算法自动抓取形近词作为 4 选 1 干扰项。",
+                        text = "共 ${stage2QueueIds.size} 个单词已彻底打乱顺序。第 2 关由三层梯度形近算法（历史混淆回炉 / 同词族派生 / 近距离形近词）生成 4 选 1 干扰项。",
                         color = palette.inkSecondary,
                         fontSize = 13.sp,
                         lineHeight = 19.sp,
@@ -1701,7 +2423,6 @@ private fun WholeGroupTwoStagePanel(
                 val q = currentQ!!
                 val letters = listOf("A", "B", "C", "D", "E")
 
-                // 题目主卡
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1760,9 +2481,9 @@ private fun WholeGroupTwoStagePanel(
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(
                         text = if (activeStage == 1) {
-                            "选出正确中文（约 28% 题目的正确答案是 E 防蒙项）"
+                            "同词性锁死 + 形近词借刀干扰 · 动态 25% E 防蒙"
                         } else {
-                            "离线编辑距离算法自动抓取形近干扰词"
+                            "三层梯度形近干扰 · 混淆对自动回炉"
                         },
                         color = palette.inkMuted,
                         fontSize = 11.5.sp,
@@ -1770,7 +2491,6 @@ private fun WholeGroupTwoStagePanel(
                     )
                 }
 
-                // 选项列表（零紫色，纯黑金米白交互）
                 Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
                     q.choices.forEachIndexed { idx, choice ->
                         val answered = selectedChoiceIdx >= 0
@@ -1802,12 +2522,13 @@ private fun WholeGroupTwoStagePanel(
                                 .clickable(enabled = !answered) {
                                     selectedChoiceIdx = idx
                                     val isOk = choice.isCorrect
+                                    val guessedEWrong = choice.isNoneOption && !choice.isCorrect
                                     feedbackOk = isOk
                                     val correctMean = DualTrackQuizEngine.formatDisplayMeaning(q.target)
-                                    feedbackText = if (isOk) {
-                                        "正确！${q.target.word} = $correctMean"
-                                    } else {
-                                        "答错已记入「阅读错题」并放回本关队尾：正确答案是 ${q.target.word}（$correctMean）"
+                                    feedbackText = when {
+                                        isOk -> "正确！${q.target.word} = $correctMean"
+                                        guessedEWrong -> "误选「以上都不对」怀疑盲猜，已记入混淆并放回队尾重测：${q.target.word}（$correctMean）"
+                                        else -> "已自动放回队尾重测并记录混淆项：正确答案是 ${q.target.word}（$correctMean）"
                                     }
 
                                     if (!isOk) {
@@ -1847,6 +2568,7 @@ private fun WholeGroupTwoStagePanel(
                                                     )
                                                 } else {
                                                     old.copy(
+                                                        stage1Done = false,
                                                         hadMistake = true,
                                                         studyStatus = maxOf(old.studyStatus, 1),
                                                         lastStudiedTime = now
@@ -1865,6 +2587,7 @@ private fun WholeGroupTwoStagePanel(
                                                     )
                                                 } else {
                                                     old.copy(
+                                                        stage2Done = false,
                                                         hadMistake = true,
                                                         studyStatus = maxOf(old.studyStatus, 1),
                                                         lastStudiedTime = now
@@ -1989,13 +2712,14 @@ private fun WholeGroupTwoStagePanel(
 }
 
 // ============================================================================
-// FULLSCREEN SUB-PAGE 3: 阅读限时终检（全屏 + 原生黑金设置卡，零紫色）
+// FULLSCREEN SUB-PAGE 3: 阅读限时终检（接入熟词僻义拆分 + 同词性锁死 + 不连出E）
 // ============================================================================
 
 @Composable
 private fun ReadingFinalCheckFullscreenPage(
     allPoolWords: List<WordItem>,
     distractorCorpus: List<WordItem>,
+    confusionMap: Map<String, Set<String>>,
     wordbookId: String,
     repository: WordbookRepository,
     palette: DualTrackPalette,
@@ -2014,7 +2738,6 @@ private fun ReadingFinalCheckFullscreenPage(
             .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // 顶部栏：← + 阅读限时终检 + 设置按钮
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -2065,13 +2788,14 @@ private fun ReadingFinalCheckFullscreenPage(
             onWordsUpdated = onWordsUpdated,
             bottomDockPadding = false,
             externalSettingsVisible = showSettingsCard,
-            showInternalSettingsToggle = false
+            showInternalSettingsToggle = false,
+            confusionMap = confusionMap
         )
     }
 }
 
 /**
- * 阅读轨 (R) 连续 2 天可调限时防蒙终检面板 (可在 ③ 终检与设置页 及 熟词终检页 复用，零紫色)
+ * 阅读轨 (R) 连续 2 天可调限时防蒙终检面板 (可在阅读终检页及熟词终检页复用，零紫色)
  */
 @Composable
 internal fun ReadingFinalCheckPanel(
@@ -2083,7 +2807,8 @@ internal fun ReadingFinalCheckPanel(
     onWordsUpdated: (List<WordItem>) -> Unit,
     bottomDockPadding: Boolean,
     externalSettingsVisible: Boolean = true,
-    showInternalSettingsToggle: Boolean = true
+    showInternalSettingsToggle: Boolean = true,
+    confusionMap: Map<String, Set<String>> = emptyMap()
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -2104,6 +2829,7 @@ internal fun ReadingFinalCheckPanel(
     var questionStartMs by remember { mutableLongStateOf(0L) }
     var lastOutcomeMsg by remember { mutableStateOf("") }
     var lastOutcomeOk by remember { mutableStateOf(false) }
+    var lastWasNoneTrap by remember { mutableStateOf(false) }
 
     val dueWords = remember(allPoolWords) {
         DualTrackQuizEngine.getDueReadingFinalWords(allPoolWords)
@@ -2145,12 +2871,12 @@ internal fun ReadingFinalCheckPanel(
                 wrongOptionText = chosenText,
                 isTimeout = isTimeout
             )
-            val correctMean = DualTrackQuizEngine.formatDisplayMeaning(q.target)
+            val shownMean = q.testedMeaningText.ifBlank { DualTrackQuizEngine.formatDisplayMeaning(q.target) }
             val prefix = if (isTimeout) "超时（>${timerSeconds}.0秒）" else "答错了"
             lastOutcomeMsg = if (downgradeOnFail) {
-                "$prefix，已记入阅读错题并转入听写轨：${q.target.word}（$correctMean）"
+                "$prefix，已转入听写轨：${q.target.word}（$shownMean）"
             } else {
-                "$prefix，连胜清零并记入阅读错题：${q.target.word}（$correctMean），次日 00:00 后重检"
+                "$prefix，连胜清零（0/2）：${q.target.word}（$shownMean），次日 00:00 后重检"
             }
         }
 
@@ -2211,7 +2937,15 @@ internal fun ReadingFinalCheckPanel(
             timedOut = false
             return
         }
-        currentQ = DualTrackQuizEngine.buildFinalCheckQuestion(item, distractorCorpus, useInflection)
+        val q = DualTrackQuizEngine.buildFinalCheckQuestion(
+            target = item,
+            pool = distractorCorpus,
+            useInflection = useInflection,
+            lastWasNoneTrap = lastWasNoneTrap,
+            confusionHistory = confusionMap
+        )
+        lastWasNoneTrap = q.isNoneTrap
+        currentQ = q
         selectedIdx = -1
         timedOut = false
         questionStartMs = System.currentTimeMillis()
@@ -2264,7 +2998,6 @@ internal fun ReadingFinalCheckPanel(
             }
         }
 
-        // 原生黑金米白风设置卡（完全替换原生 Material Switch，零紫色）
         AnimatedVisibility(visible = showSettings) {
             Column(
                 modifier = Modifier
@@ -2373,7 +3106,6 @@ internal fun ReadingFinalCheckPanel(
             }
         }
 
-        // 主作答卡片 / 待检汇总卡片
         if (!sessionActive || currentQ == null) {
             Column(
                 modifier = Modifier
@@ -2511,6 +3243,21 @@ internal fun ReadingFinalCheckPanel(
                                 )
                             }
                         }
+                        if (q.isRareMeaningTest) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(palette.goldSoft)
+                                    .padding(horizontal = 8.dp, vertical = 3.dp)
+                            ) {
+                                Text(
+                                    text = "熟词僻义",
+                                    color = palette.gold,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
                     }
 
                     Text(
@@ -2550,7 +3297,11 @@ internal fun ReadingFinalCheckPanel(
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "请快速选出正确中文释义（含防蒙 E 项）",
+                        text = if (q.isRareMeaningTest) {
+                            "多义词拆分考察后半段僻义 · 同词性锁死干扰"
+                        } else {
+                            "同词性锁死 + 形近词借刀干扰（含防蒙 E 项）"
+                        },
                         color = palette.inkMuted,
                         fontSize = 11.5.sp
                     )
@@ -2659,7 +3410,7 @@ internal fun ReadingFinalCheckPanel(
 }
 
 // ============================================================================
-// FULLSCREEN SUB-PAGE 4: 词表与轨道管理（底部留白充足，零紫色）
+// FULLSCREEN SUB-PAGE 4: 词表与轨道管理（底部留白充足，顶部附带历史混淆错题入口）
 // ============================================================================
 
 @Composable
@@ -2668,12 +3419,13 @@ private fun TrackManageFullscreenPage(
     wordbookId: String,
     repository: WordbookRepository,
     palette: DualTrackPalette,
+    onOpenReadingErrors: () -> Unit,
     onBack: () -> Unit,
     onWordsUpdated: (List<WordItem>) -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var filterMode by remember { mutableIntStateOf(0) } // 0: 全部, 1: 阅读 R, 2: 听写 W
+    var filterMode by remember { mutableIntStateOf(0) }
     var isRunningAutoTrack by remember { mutableStateOf(false) }
 
     val filtered = remember(words, filterMode) {
@@ -2698,7 +3450,6 @@ private fun TrackManageFullscreenPage(
             .statusBarsPadding()
             .navigationBarsPadding()
     ) {
-        // 顶部栏
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -2715,39 +3466,57 @@ private fun TrackManageFullscreenPage(
                 fontWeight = FontWeight.Bold
             )
 
-            Box(
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .background(palette.goldSoft)
-                    .border(1.dp, palette.goldBorder, CircleShape)
-                    .clickable(enabled = !isRunningAutoTrack) {
-                        scope.launch {
-                            isRunningAutoTrack = true
-                            val updated = repository.autoClassifyWordbookTracks(wordbookId, emptySet())
-                            if (updated.isNotEmpty()) {
-                                onWordsUpdated(updated)
-                            }
-                            isRunningAutoTrack = false
-                            Toast.makeText(context, "已按词长与派生后缀完成自动分轨", Toast.LENGTH_SHORT).show()
-                        }
-                    }
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                if (isRunningAutoTrack) {
-                    CircularProgressIndicator(color = palette.gold, strokeWidth = 1.5.dp, modifier = Modifier.size(14.dp))
-                } else {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(palette.surface)
+                        .border(1.dp, palette.border, CircleShape)
+                        .clickable { onOpenReadingErrors() }
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    contentAlignment = Alignment.Center
+                ) {
                     Text(
-                        text = "自动分轨",
-                        color = palette.gold,
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.Bold
+                        text = "错题记录",
+                        color = palette.inkSecondary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold
                     )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(palette.goldSoft)
+                        .border(1.dp, palette.goldBorder, CircleShape)
+                        .clickable(enabled = !isRunningAutoTrack) {
+                            scope.launch {
+                                isRunningAutoTrack = true
+                                val updated = repository.autoClassifyWordbookTracks(wordbookId, emptySet())
+                                if (updated.isNotEmpty()) {
+                                    onWordsUpdated(updated)
+                                }
+                                isRunningAutoTrack = false
+                                Toast.makeText(context, "已按词长与派生后缀完成自动分轨", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (isRunningAutoTrack) {
+                        CircularProgressIndicator(color = palette.gold, strokeWidth = 1.5.dp, modifier = Modifier.size(14.dp))
+                    } else {
+                        Text(
+                            text = "自动分轨",
+                            color = palette.gold,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                 }
             }
         }
 
-        // 筛选标签条
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -2783,7 +3552,6 @@ private fun TrackManageFullscreenPage(
             )
         }
 
-        // 词条列表（底部充足留白）
         LazyColumn(
             modifier = Modifier.weight(1f).fillMaxWidth(),
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 36.dp),

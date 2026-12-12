@@ -127,6 +127,27 @@ object ReadingMistakeRepository {
         }
     }
 
+    /**
+     * 基于历史错题构建「混淆对回炉」映射：目标词(小写) -> 曾误选过的形近英文词集合(小写)
+     */
+    fun buildConfusionMap(wordbookId: String): Map<String, Set<String>> {
+        if (wordbookId.isBlank()) return emptyMap()
+        val result = mutableMapOf<String, MutableSet<String>>()
+        _mistakesFlow.value
+            .filter { it.wordbookId == wordbookId && !it.isTimeout }
+            .forEach { rec ->
+                val targetKey = rec.word.trim().lowercase(Locale.US)
+                if (targetKey.isEmpty()) return@forEach
+                if (rec.stage == 2) {
+                    val wrongEn = rec.wrongOptionText.trim().lowercase(Locale.US)
+                    if (wrongEn.isNotEmpty() && wrongEn != targetKey) {
+                        result.getOrPut(targetKey) { mutableSetOf() }.add(wrongEn)
+                    }
+                }
+            }
+        return result
+    }
+
     suspend fun clearForWordbook(context: Context, wordbookId: String) = withContext(Dispatchers.IO) {
         val appCtx = context.applicationContext
         mutex.withLock {
