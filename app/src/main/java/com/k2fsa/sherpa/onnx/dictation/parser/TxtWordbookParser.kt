@@ -1,6 +1,7 @@
 package com.k2fsa.sherpa.onnx.dictation.parser
 
 import com.k2fsa.sherpa.onnx.dictation.engine.DatabasePosNormalizer
+import com.k2fsa.sherpa.onnx.dictation.engine.DualTrackQuizEngine
 import com.k2fsa.sherpa.onnx.dictation.engine.OfflineDictionaryEngine
 import com.k2fsa.sherpa.onnx.dictation.model.ChapterInfo
 import com.k2fsa.sherpa.onnx.dictation.model.WordItem
@@ -24,7 +25,15 @@ data class ParsedWordLine(
     val word: String,
     val pos: String,
     val phonetic: String,
-    val meaning: String
+    val meaning: String,
+    val explicitTrack: String? = null
+)
+
+private data class RawParsedColumns(
+    val word: String,
+    val pos: String,
+    val meaning: String,
+    val explicitTrack: String? = null
 )
 
 data class TxtParsePreview(
@@ -148,6 +157,11 @@ object TxtWordbookParser {
                 val parsed = parseWordLine(line)
                 if (parsed.word.isNotBlank()) {
                     val formatted = PosAndMeaningFormatter.format(parsed.word, parsed.pos, parsed.meaning)
+                    val resolvedTrack = when {
+                        parsed.word.contains(" ") -> DualTrackQuizEngine.TRACK_WRITE
+                        parsed.explicitTrack != null -> parsed.explicitTrack
+                        else -> DualTrackQuizEngine.classifyTrackOffline(parsed.word)
+                    }
                     val baseItem = WordItem(
                         id = UUID.randomUUID().toString(),
                         word = parsed.word,
@@ -159,7 +173,8 @@ object TxtWordbookParser {
                         isFavorite = false,
                         lastStudiedTime = 0L,
                         pos = formatted.pos,
-                        partOfSpeech = formatted.pos
+                        partOfSpeech = formatted.pos,
+                        trackType = resolvedTrack
                     )
                     // 若词性仍为空，自动从本机双词典库补全词性（保留用户自定义中文释义）
                     val normalizedItem = if (baseItem.pos.isBlank()) {
@@ -180,11 +195,19 @@ object TxtWordbookParser {
                             incomingPos = normalizedItem.pos,
                             incomingMeaning = normalizedItem.meaning
                         )
+                        val mergedTrack = if (existing.trackType == DualTrackQuizEngine.TRACK_WRITE ||
+                            normalizedItem.trackType == DualTrackQuizEngine.TRACK_WRITE
+                        ) {
+                            DualTrackQuizEngine.TRACK_WRITE
+                        } else {
+                            DualTrackQuizEngine.TRACK_READ
+                        }
                         allWords[dupInChapterIdx] = existing.copy(
                             pos = merged.pos,
                             partOfSpeech = merged.pos,
                             meaning = merged.cleanMeaning,
-                            phonetic = existing.phonetic.ifBlank { normalizedItem.phonetic }
+                            phonetic = existing.phonetic.ifBlank { normalizedItem.phonetic },
+                            trackType = mergedTrack
                         )
                     } else {
                         allWords.add(normalizedItem)
@@ -230,7 +253,7 @@ object TxtWordbookParser {
             if (l.startsWith("#")) {
                 chCount++
             } else {
-                val (wordPart, posPart, meaningPart) = extractRawColumns(l)
+                val (wordPart, posPart, meaningPart, _) = extractRawColumns(l)
                 if (meaningPart.isBlank()) {
                     noMeaning = true
                 }
@@ -279,7 +302,7 @@ object TxtWordbookParser {
         return parts.isNotEmpty() && parts.all { it in known }
     }
 
-    private fun extractRawColumns(rawInputLine: String): Triple<String, String, String> {
+    private fun extractRawColumns(rawInputLine: String): RawParsedColumns {
         var line = rawInputLine.trim()
         if (!line.contains("|") && line.contains("｜")) {
             line = line.replace("｜", "|")
@@ -288,7 +311,7 @@ object TxtWordbookParser {
         if (line.startsWith("|")) {
             val inner = line.trim('|').trim()
             if (inner.isEmpty() || inner.all { it == '-' || it == ':' || it == '|' || it.isWhitespace() }) {
-                return Triple("", "", "")
+                return RawParsedColumns("", "", "", null)
             }
             line = inner
         }
@@ -296,32 +319,50 @@ object TxtWordbookParser {
         var rawWord = ""
         var rawExplicitPos = ""
         var rawMeaning = ""
+        var explicitTrack: String? = null
 
         if (line.contains("|")) {
-            val parts = line.split("|").map { it.trim() }
+            val parts = line.split("|").map { it.trim() }.toMutableList()
+            val lastUpper = parts.lastOrNull()?.uppercase()
+            if (parts.size >= 2 && (lastUpper == "[R]" || lastUpper == "R")) {
+                explicitTrack = DualTrackQuizEngine.TRACK_READ
+                parts.removeAt(parts.lastIndex)
+            } else if (parts.size >= 2 && (lastUpper == "[W]" || lastUpper == "W")) {
+                explicitTrack = DualTrackQuizEngine.TRACK_WRITE
+                parts.removeAt(parts.lastIndex)
+            }
+
             rawWord = parts.getOrNull(0) ?: ""
             if (parts.size >= 3) {
                 val mid = parts[1]
                 if (isPurePosColumn(mid)) {
                     // 三栏格式：单词|词性(含多词性如 n./v.)|中文意思
                     rawExplicitPos = mid
-                    rawMeaning = parts.drop(2).filter { it.isNotBlank() }.joinToString("；")
+                    rawMeaning = parts.drop(2).filter { it.isNotBlank() }.joinToString(" ")
                 } else {
-                    // 多段释义格式：单词|n. 意思1|v. 意思2
-                    rawMeaning = parts.drop(1).filter { it.isNotBlank() }.joinToString("；")
+                    // 多段兼容：单词|n. 意思1|v. 意思2
+                    rawMeaning = parts.drop(1).filter { it.isNotBlank() }.joinToString(" ")
                 }
             } else if (parts.size == 2) {
                 rawMeaning = parts[1]
             }
         } else if (line.contains("\t")) {
-            val parts = line.split("\t").map { it.trim() }
+            val parts = line.split("\t").map { it.trim() }.toMutableList()
+            val lastUpper = parts.lastOrNull()?.uppercase()
+            if (parts.size >= 2 && (lastUpper == "[R]" || lastUpper == "R")) {
+                explicitTrack = DualTrackQuizEngine.TRACK_READ
+                parts.removeAt(parts.lastIndex)
+            } else if (parts.size >= 2 && (lastUpper == "[W]" || lastUpper == "W")) {
+                explicitTrack = DualTrackQuizEngine.TRACK_WRITE
+                parts.removeAt(parts.lastIndex)
+            }
             rawWord = parts.getOrNull(0) ?: ""
             if (parts.size >= 3) {
                 if (isPurePosColumn(parts[1])) {
                     rawExplicitPos = parts[1]
-                    rawMeaning = parts.drop(2).filter { it.isNotBlank() }.joinToString("；")
+                    rawMeaning = parts.drop(2).filter { it.isNotBlank() }.joinToString(" ")
                 } else {
-                    rawMeaning = parts[2]
+                    rawMeaning = parts.drop(1).filter { it.isNotBlank() }.joinToString(" ")
                 }
             } else if (parts.size == 2) {
                 rawMeaning = parts[1]
@@ -338,7 +379,7 @@ object TxtWordbookParser {
                 rawMeaning = ""
             }
         }
-        return Triple(rawWord, rawExplicitPos, rawMeaning)
+        return RawParsedColumns(rawWord, rawExplicitPos, rawMeaning, explicitTrack)
     }
 
     /**
@@ -369,7 +410,7 @@ object TxtWordbookParser {
      * 3. 如果用户未写意思，优先从【本机单词/短语数据库】检索，回退到内置离线词典自动赋义。
      */
     private suspend fun parseWordLine(line: String): ParsedWordLine {
-        val (rawWord, rawExplicitPos, rawMeaning) = extractRawColumns(line)
+        val (rawWord, rawExplicitPos, rawMeaning, explicitTrack) = extractRawColumns(line)
         var rawPhonetic = ""
 
         if (line.contains("\t")) {
@@ -380,7 +421,7 @@ object TxtWordbookParser {
         }
 
         if (rawWord.isEmpty()) {
-            return ParsedWordLine("", "", "", "")
+            return ParsedWordLine("", "", "", "", null)
         }
 
         var finalPhonetic = rawPhonetic
@@ -424,7 +465,8 @@ object TxtWordbookParser {
             word = rawWord,
             pos = rawExplicitPos,
             phonetic = finalPhonetic,
-            meaning = finalMeaning
+            meaning = finalMeaning,
+            explicitTrack = explicitTrack
         )
     }
 
@@ -435,15 +477,15 @@ object TxtWordbookParser {
      */
     fun getStandardFormatExampleText(): String {
         return """
-#1
-climate|n. 气候；风气
-concern|n. 担忧，忧虑；v. 使担忧，涉及
-appropriate|adj./v.|恰当的，合适的；拨款
-a piece of cake|phr. 小菜一碟
-take off|v. 起飞；脱下
-#2
-nourish|vt. 滋养；怀有
-exhale|
+# 第一单元 核心词汇：背景与编纂
+concern|n. 担忧，忧虑；v. 使担忧，涉及|[W]
+compile|v. 编纂，汇编（词典、资料）；编译|[R]
+appropriate|adj. 恰当的，合适的；v. 拨款，挪用|[R]
+state|n./v.|状况，状态；正式声明|[W]
+
+# 第二单元 核心短语与固定搭配
+concern about|对……的担忧，关切
+make order out of chaos|化混乱为秩序，拨乱反正
         """.trimIndent()
     }
 }

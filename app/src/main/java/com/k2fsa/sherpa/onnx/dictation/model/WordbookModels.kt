@@ -34,7 +34,13 @@ data class WordItem(
     var highlightBoldPart: String = "",  // AI 推荐加粗的错误部分（如 "re"）
     var lastWrongPos: String = "",       // 用户最近一次写错的词性（如 "n."）
     var lastWrongMeaning: String = "",   // 用户最近一次写错的中文意思（如 "错误样例"）
-    var lastErrorExplanation: String = ""// AI 给出的错因分析解释
+    var lastErrorExplanation: String = "", // AI 给出的错因分析解释
+    var trackType: String = "WRITE",     // "READ" (阅读免手写轨) 或 "WRITE" (必须听写轨)
+    var stage1Done: Boolean = false,     // 整组第 1 关（英选汉 5 选 1）是否通过
+    var stage2Done: Boolean = false,     // 整组第 2 关（乱序形近词汉选英）是否通过
+    var hadMistake: Boolean = false,     // 前两关是否答错过；一旦为 true，可自动升级为 "WRITE"
+    var finalStreak: Int = 0,            // 阅读终检连续通过天数（0 / 1 / 2，达 2 即标熟）
+    var unlockAt: Long = 0L              // 下次允许阅读终检的时间戳（毫秒，次日 00:00）
 )
 
 data class ChapterInfo(

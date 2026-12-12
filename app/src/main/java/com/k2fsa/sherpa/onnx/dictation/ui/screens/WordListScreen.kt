@@ -1332,6 +1332,38 @@ fun WordListScreen(
                             }
                         }
                     )
+                    if (!actionItem.word.trim().contains(" ") && actionItem.studyStatus != 3) {
+                        val isReadTrack = actionItem.trackType.equals("READ", ignoreCase = true)
+                        FlatDialogActionBtn(
+                            text = if (isReadTrack) "切换为听写拼写轨 (W)" else "切换为阅读免手写轨 (R)",
+                            palette = palette,
+                            onClick = {
+                                val target = actionItem
+                                activeActionWordItem = null
+                                val nextTrack = if (isReadTrack) "WRITE" else "READ"
+                                scope.launch {
+                                    val updated = repository.updateWordDualTrack(wordbook.id, target.id) { old ->
+                                        val nextUnlock = if (nextTrack == "READ" && old.stage1Done && old.stage2Done && old.unlockAt == 0L) {
+                                            System.currentTimeMillis()
+                                        } else {
+                                            old.unlockAt
+                                        }
+                                        old.copy(trackType = nextTrack, unlockAt = nextUnlock)
+                                    }
+                                    if (updated.isNotEmpty()) {
+                                        allWords = updated
+                                    } else {
+                                        reloadWords()
+                                    }
+                                    Toast.makeText(
+                                        context,
+                                        "已将 ${target.word} 切换为${if (nextTrack == "READ") "阅读轨 (R)" else "听写轨 (W)"}",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                            }
+                        )
+                    }
                     FlatDialogActionBtn(
                         text = "复制单词",
                         palette = palette,
@@ -2304,6 +2336,23 @@ private fun MinimalDictionaryRow(
                         fontSize = 10.sp,
                         modifier = Modifier.align(Alignment.CenterVertically)
                     )
+                }
+                if (wordItem.trackType.equals("READ", ignoreCase = true)) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.CenterVertically)
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(palette.goldTint)
+                            .padding(horizontal = 4.dp, vertical = 1.dp)
+                    ) {
+                        Text(
+                            text = "R",
+                            fontFamily = FontFamily.Monospace,
+                            color = palette.gold,
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                 }
                 if (hasErrors) {
                     val parts = buildList {

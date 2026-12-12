@@ -6,6 +6,7 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
+import com.k2fsa.sherpa.onnx.dictation.engine.DualTrackQuizEngine
 import com.k2fsa.sherpa.onnx.dictation.engine.LexiconSqliteEngine
 import com.k2fsa.sherpa.onnx.dictation.model.ChapterInfo
 import com.k2fsa.sherpa.onnx.dictation.model.DashboardStats
@@ -644,7 +645,13 @@ class WordbookRepository(private val context: Context) {
                     highlightBoldPart = it.highlightBoldPart ?: "",
                     lastWrongPos = it.lastWrongPos ?: "",
                     lastWrongMeaning = it.lastWrongMeaning ?: "",
-                    lastErrorExplanation = it.lastErrorExplanation ?: ""
+                    lastErrorExplanation = it.lastErrorExplanation ?: "",
+                    trackType = (it.trackType as String?)?.uppercase()?.takeIf { t -> t == "READ" || t == "WRITE" } ?: "WRITE",
+                    stage1Done = it.stage1Done,
+                    stage2Done = it.stage2Done,
+                    hadMistake = it.hadMistake,
+                    finalStreak = it.finalStreak.coerceAtLeast(0),
+                    unlockAt = it.unlockAt.coerceAtLeast(0L)
                 )
             }
         } catch (e: Exception) {
@@ -1052,6 +1059,99 @@ class WordbookRepository(private val context: Context) {
         if (updatedWordsList.isNotEmpty()) {
             LexiconSqliteEngine.batchSyncWordItemsToDb(updatedWordsList, wbTitle, allowStatusOverwrite = false)
         }
+    }
+
+    /**
+     * 更新单个词条的双轨学习流状态（整组第1/2关、阅读限时终检、R/W 轨道手动切换），并双向落盘到 JSON 与 SQLite。
+     */
+    suspend fun updateWordDualTrack(
+        wordbookId: String,
+        wordId: String,
+        transform: (WordItem) -> WordItem
+    ): List<WordItem> = withContext(Dispatchers.IO) {
+        if (wordbookId.isBlank()) return@withContext emptyList()
+        var syncedItem: WordItem? = null
+        var becameMastered = false
+        var syncedBookTitle = ""
+        var updatedList: List<WordItem> = emptyList()
+
+        mutex.withLock {
+            val file = getWordsFile(wordbookId)
+            if (!file.exists()) return@withContext emptyList()
+            val words = readWordsFromDiskUnsynced(wordbookId).toMutableList()
+            val idx = words.indexOfFirst { it.id == wordId }
+            if (idx != -1) {
+                val old = words[idx]
+                val updated = transform(old)
+                becameMastered = old.studyStatus != 3 && updated.studyStatus == 3
+                words[idx] = updated
+                file.writeText(gson.toJson(words))
+                updateWordbookProgress(wordbookId, words)
+                syncedItem = updated
+                syncedBookTitle = _wordbooksFlow.value.firstOrNull { it.id == wordbookId }?.title ?: ""
+            }
+            updatedList = words
+        }
+
+        val item = syncedItem
+        if (item != null) {
+            LexiconSqliteEngine.syncWordItemToDb(item, syncedBookTitle, allowStatusOverwrite = true)
+            if (becameMastered) {
+                MasteredWordsRegistry.markMastered(context, item.word)
+                DailyStudyLogRepository.recordLearned(context, 1)
+                CoroutineScope(Dispatchers.IO).launch {
+                    syncMasteredWordAcrossOtherWordbooks(wordbookId, item.word)
+                }
+            }
+        }
+        updatedList
+    }
+
+    /**
+     * 对词书或指定单元内的未标熟单词批量执行离线 R/W 自动分轨（短语固定为 WRITE，错过的词保留为 WRITE）。
+     */
+    suspend fun autoClassifyWordbookTracks(
+        wordbookId: String,
+        chapterIds: Set<String> = emptySet()
+    ): List<WordItem> = withContext(Dispatchers.IO) {
+        if (wordbookId.isBlank()) return@withContext emptyList()
+        var wbTitle = ""
+        var updatedList: List<WordItem> = emptyList()
+        val touchedItems = mutableListOf<WordItem>()
+
+        mutex.withLock {
+            val file = getWordsFile(wordbookId)
+            if (!file.exists()) return@withContext emptyList()
+            val words = readWordsFromDiskUnsynced(wordbookId)
+            updatedList = words.map { item ->
+                val matchesChapter = chapterIds.isEmpty() || chapterIds.contains(item.chapterId)
+                if (!matchesChapter || item.studyStatus == 3) {
+                    item
+                } else {
+                    val resolvedTrack = when {
+                        item.word.trim().contains(" ") -> DualTrackQuizEngine.TRACK_WRITE
+                        item.hadMistake -> DualTrackQuizEngine.TRACK_WRITE
+                        else -> DualTrackQuizEngine.classifyTrackOffline(item.word)
+                    }
+                    if (resolvedTrack != item.trackType) {
+                        val next = item.copy(trackType = resolvedTrack)
+                        touchedItems.add(next)
+                        next
+                    } else {
+                        item
+                    }
+                }
+            }
+            if (touchedItems.isNotEmpty()) {
+                file.writeText(gson.toJson(updatedList))
+                updateWordbookProgress(wordbookId, updatedList)
+                wbTitle = _wordbooksFlow.value.firstOrNull { it.id == wordbookId }?.title ?: ""
+            }
+        }
+        if (touchedItems.isNotEmpty()) {
+            LexiconSqliteEngine.batchSyncWordItemsToDb(touchedItems, wbTitle, allowStatusOverwrite = true)
+        }
+        updatedList
     }
 
     private fun updateWordbookProgress(wordbookId: String, words: List<WordItem>) {

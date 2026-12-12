@@ -55,7 +55,13 @@ data class LexiconSqliteEntry(
     val highlightBoldPart: String = "",
     val lastWrongPos: String = "",
     val lastWrongMeaning: String = "",
-    val lastErrorExplanation: String = ""
+    val lastErrorExplanation: String = "",
+    val trackType: String = "WRITE",
+    val stage1Done: Boolean = false,
+    val stage2Done: Boolean = false,
+    val hadMistake: Boolean = false,
+    val finalStreak: Int = 0,
+    val unlockAt: Long = 0L
 )
 
 data class ErrorBatchItemRecord(
@@ -137,6 +143,12 @@ object LexiconSqliteEngine {
     const val COL_LAST_WRONG_POS = "last_wrong_pos"
     const val COL_LAST_WRONG_MEANING = "last_wrong_meaning"
     const val COL_LAST_ERROR_EXPLANATION = "last_error_explanation"
+    const val COL_TRACK_TYPE = "track_type"
+    const val COL_STAGE1_DONE = "stage1_done"
+    const val COL_STAGE2_DONE = "stage2_done"
+    const val COL_HAD_MISTAKE = "had_mistake"
+    const val COL_FINAL_STREAK = "final_streak"
+    const val COL_UNLOCK_AT = "unlock_at"
 
     private var dbHelper: MasterDbHelper? = null
 
@@ -251,7 +263,13 @@ object LexiconSqliteEngine {
                     $COL_LAST_ERROR_EXPLANATION TEXT DEFAULT '',
                     $COL_EBBINGHAUS_STAGE INTEGER DEFAULT 0,
                     $COL_MEMORY_STABILITY REAL DEFAULT 1.0,
-                    $COL_LAST_STUDIED_TIME INTEGER DEFAULT 0
+                    $COL_LAST_STUDIED_TIME INTEGER DEFAULT 0,
+                    $COL_TRACK_TYPE TEXT DEFAULT 'WRITE',
+                    $COL_STAGE1_DONE INTEGER DEFAULT 0,
+                    $COL_STAGE2_DONE INTEGER DEFAULT 0,
+                    $COL_HAD_MISTAKE INTEGER DEFAULT 0,
+                    $COL_FINAL_STREAK INTEGER DEFAULT 0,
+                    $COL_UNLOCK_AT INTEGER DEFAULT 0
                 )
                 """.trimIndent()
             )
@@ -298,7 +316,13 @@ object LexiconSqliteEngine {
                 COL_HIGHLIGHT_BOLD_PART to "TEXT DEFAULT ''",
                 COL_LAST_WRONG_POS to "TEXT DEFAULT ''",
                 COL_LAST_WRONG_MEANING to "TEXT DEFAULT ''",
-                COL_LAST_ERROR_EXPLANATION to "TEXT DEFAULT ''"
+                COL_LAST_ERROR_EXPLANATION to "TEXT DEFAULT ''",
+                COL_TRACK_TYPE to "TEXT DEFAULT 'WRITE'",
+                COL_STAGE1_DONE to "INTEGER DEFAULT 0",
+                COL_STAGE2_DONE to "INTEGER DEFAULT 0",
+                COL_HAD_MISTAKE to "INTEGER DEFAULT 0",
+                COL_FINAL_STREAK to "INTEGER DEFAULT 0",
+                COL_UNLOCK_AT to "INTEGER DEFAULT 0"
             )
             for (tableName in listOf(TABLE_WORDS, TABLE_PHRASES, TABLE_WORD_ITEMS, "error_batch_items")) {
                 try {
@@ -504,7 +528,13 @@ object LexiconSqliteEngine {
             highlightBoldPart = getStringOrDefault(cursor, COL_HIGHLIGHT_BOLD_PART),
             lastWrongPos = getStringOrDefault(cursor, COL_LAST_WRONG_POS),
             lastWrongMeaning = getStringOrDefault(cursor, COL_LAST_WRONG_MEANING),
-            lastErrorExplanation = getStringOrDefault(cursor, COL_LAST_ERROR_EXPLANATION)
+            lastErrorExplanation = getStringOrDefault(cursor, COL_LAST_ERROR_EXPLANATION),
+            trackType = getStringOrDefault(cursor, COL_TRACK_TYPE, "WRITE").ifBlank { "WRITE" },
+            stage1Done = getIntOrDefault(cursor, COL_STAGE1_DONE, 0) != 0,
+            stage2Done = getIntOrDefault(cursor, COL_STAGE2_DONE, 0) != 0,
+            hadMistake = getIntOrDefault(cursor, COL_HAD_MISTAKE, 0) != 0,
+            finalStreak = getIntOrDefault(cursor, COL_FINAL_STREAK, 0),
+            unlockAt = getLongOrDefault(cursor, COL_UNLOCK_AT, 0L)
         )
     }
 
@@ -661,6 +691,15 @@ object LexiconSqliteEngine {
             put(COL_LAST_WRONG_POS, item.lastWrongPos.ifBlank { existing?.lastWrongPos ?: "" })
             put(COL_LAST_WRONG_MEANING, item.lastWrongMeaning.ifBlank { existing?.lastWrongMeaning ?: "" })
             put(COL_LAST_ERROR_EXPLANATION, item.lastErrorExplanation.ifBlank { existing?.lastErrorExplanation ?: "" })
+            val mergedTrack = item.trackType.uppercase().takeIf { it == "READ" || it == "WRITE" }
+                ?: existing?.trackType
+                ?: "WRITE"
+            put(COL_TRACK_TYPE, mergedTrack)
+            put(COL_STAGE1_DONE, if (if (existing == null || allowStatusOverwrite) item.stage1Done else (existing.stage1Done || item.stage1Done)) 1 else 0)
+            put(COL_STAGE2_DONE, if (if (existing == null || allowStatusOverwrite) item.stage2Done else (existing.stage2Done || item.stage2Done)) 1 else 0)
+            put(COL_HAD_MISTAKE, if (if (existing == null || allowStatusOverwrite) item.hadMistake else (existing.hadMistake || item.hadMistake)) 1 else 0)
+            put(COL_FINAL_STREAK, if (existing == null || allowStatusOverwrite) item.finalStreak else maxOf(existing.finalStreak, item.finalStreak))
+            put(COL_UNLOCK_AT, if (existing == null || allowStatusOverwrite) item.unlockAt else maxOf(existing.unlockAt, item.unlockAt))
         }
 
         if (existing == null) {

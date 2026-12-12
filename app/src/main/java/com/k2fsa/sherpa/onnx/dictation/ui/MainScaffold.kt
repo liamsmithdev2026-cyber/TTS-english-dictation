@@ -71,6 +71,7 @@ import com.k2fsa.sherpa.onnx.dictation.ui.screens.DataOverviewScreen
 import com.k2fsa.sherpa.onnx.dictation.ui.screens.DatabaseSettingsScreen
 import com.k2fsa.sherpa.onnx.dictation.ui.screens.DictationPlayerScreen
 import com.k2fsa.sherpa.onnx.dictation.ui.screens.DisplaySettingsScreen
+import com.k2fsa.sherpa.onnx.dictation.ui.screens.DualTrackStudyScreen
 import com.k2fsa.sherpa.onnx.dictation.ui.screens.ErrorNotebookScreen
 import com.k2fsa.sherpa.onnx.dictation.ui.screens.GeneralSettingsScreen
 import com.k2fsa.sherpa.onnx.dictation.ui.screens.ImportWordbookScreen
@@ -371,6 +372,19 @@ fun MainScaffold(repository: WordbookRepository) {
                                 showMasteryFinalCheckScreen = true
                             }
                         )
+                        2 -> DualTrackStudyScreen(
+                            repository = repository,
+                            onOpenWordbookDetail = { wb -> activeWordListWordbook = wb },
+                            onStartDictationSession = { config, words, title ->
+                                activeDictationSession = DictationSessionPayload(
+                                    config = config,
+                                    words = words,
+                                    title = title,
+                                    startIndex = 0,
+                                    sessionMode = "SEQUENTIAL"
+                                )
+                            }
+                        )
                     }
                 }
 
@@ -541,9 +555,9 @@ private fun FloatingCapsuleBottomDock(
             .padding(4.dp)
     ) {
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-            val tabWidth = maxWidth / 2
+            val tabWidth = maxWidth / 3
             val indicatorOffset by animateDpAsState(
-                targetValue = if (selectedTab == 0) 0.dp else tabWidth,
+                targetValue = tabWidth * selectedTab,
                 animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
                 label = "dock_indicator_offset"
             )
@@ -560,7 +574,8 @@ private fun FloatingCapsuleBottomDock(
             Row(modifier = Modifier.fillMaxSize()) {
                 val tabs = listOf(
                     Triple(0, R.drawable.ic_nav_home, "仪表盘"),
-                    Triple(1, R.drawable.ic_nav_book, "词书")
+                    Triple(1, R.drawable.ic_dictation_pen, "听写"),
+                    Triple(2, R.drawable.ic_nav_book, "词书")
                 )
                 tabs.forEach { (index, iconRes, label) ->
                     val isSelected = selectedTab == index
