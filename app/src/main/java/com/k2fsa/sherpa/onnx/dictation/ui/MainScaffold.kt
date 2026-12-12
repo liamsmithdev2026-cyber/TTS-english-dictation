@@ -83,6 +83,7 @@ import com.k2fsa.sherpa.onnx.dictation.ui.screens.TodayReviewScreen
 import com.k2fsa.sherpa.onnx.dictation.ui.screens.TtsModelSettingsScreen
 import com.k2fsa.sherpa.onnx.dictation.ui.screens.WordListScreen
 import com.k2fsa.sherpa.onnx.dictation.ui.screens.WordbookHubScreen
+import com.k2fsa.sherpa.onnx.dictation.ui.screens.WordbookHubSnapshotCache
 import com.k2fsa.sherpa.onnx.dictation.ui.screens.WordbookTransferScreen
 import com.k2fsa.sherpa.onnx.dictation.ui.theme.AccentOrange
 import com.k2fsa.sherpa.onnx.dictation.ui.theme.BottomNavBackground
@@ -107,6 +108,7 @@ fun MainScaffold(repository: WordbookRepository) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val allWordbooks by repository.wordbooksFlow.collectAsState()
+    val currentWordbook by repository.currentWordbookFlow.collectAsState()
 
     var selectedTab by remember { mutableIntStateOf(0) }
     var activeWordListWordbook by remember { mutableStateOf<Wordbook?>(null) }
@@ -142,6 +144,13 @@ fun MainScaffold(repository: WordbookRepository) {
         launch(kotlinx.coroutines.Dispatchers.IO) {
             com.k2fsa.sherpa.onnx.dictation.engine.TtsPlaybackCoordinator.initialize(context)
             ExternalTtsEngineManager.initEngine(context)
+        }
+    }
+
+    // 预热词书中心首页数字快照，避免首次切入词书 Tab 时从 0 跳变
+    LaunchedEffect(currentWordbook?.id, allWordbooks.size) {
+        if (currentWordbook != null) {
+            runCatching { WordbookHubSnapshotCache.warmUp(context, repository) }
         }
     }
 

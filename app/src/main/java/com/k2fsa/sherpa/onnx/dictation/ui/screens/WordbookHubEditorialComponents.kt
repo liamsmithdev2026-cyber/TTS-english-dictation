@@ -297,7 +297,7 @@ internal fun CoreFeatureGrid(
     currentBookTitle: String?,
     currentBookRemainingWords: Int,
     todayBatchesCount: Int,
-    allErrorWordsCount: Int,
+    todayErrorWordsCount: Int,
     masteryCheckWordsCount: Int,
     onOpenWordbookDetail: () -> Unit,
     onOpenAiErrorImport: () -> Unit,
@@ -594,26 +594,36 @@ internal fun CoreFeatureGrid(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.Bottom
                 ) {
-                    Row(verticalAlignment = Alignment.Bottom) {
+                    Column {
+                        Row(verticalAlignment = Alignment.Bottom) {
+                            Text(
+                                text = "$todayErrorWordsCount",
+                                style = TextStyle(
+                                    fontFamily = FontFamily.Serif,
+                                    fontFeatureSettings = "tnum"
+                                ),
+                                color = TextPrimary,
+                                fontSize = 34.sp,
+                                lineHeight = 34.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = "词",
+                                color = TextSecondary,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.padding(bottom = 4.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(3.dp))
                         Text(
-                            text = "$allErrorWordsCount",
-                            style = TextStyle(
-                                fontFamily = FontFamily.Serif,
-                                fontFeatureSettings = "tnum"
-                            ),
-                            color = TextPrimary,
-                            fontSize = 34.sp,
-                            lineHeight = 34.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(
-                            text = "词",
-                            color = TextSecondary,
-                            fontSize = 11.5.sp,
+                            text = "今日错词",
+                            color = TextMuted,
+                            fontSize = 10.5.sp,
                             fontWeight = FontWeight.Medium,
-                            modifier = Modifier.padding(bottom = 4.dp)
+                            maxLines = 1
                         )
                     }
                     TerracottaStackedCardsIcon(sizeDp = 34)

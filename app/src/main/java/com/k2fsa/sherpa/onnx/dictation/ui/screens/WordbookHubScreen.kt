@@ -110,6 +110,98 @@ import java.util.Date
 import java.util.Locale
 import java.util.UUID
 
+internal data class WordbookHubSnapshot(
+    val wordbookId: String,
+    val todayRecommendedWords: List<WordItem> = emptyList(),
+    val recSummary: RecommendationSummary = RecommendationSummary(),
+    val todayLearnedWordsCount: Int = 0,
+    val allLearnedWordsCount: Int = 0,
+    val currentBookRemainingWords: Int = 0,
+    val masteryPoolWords: List<WordItem> = emptyList()
+)
+
+internal object WordbookHubSnapshotCache {
+    @Volatile
+    private var cachedByBookId: MutableMap<String, WordbookHubSnapshot> = mutableMapOf()
+
+    @Volatile
+    private var lastValidSnapshot: WordbookHubSnapshot? = null
+
+    fun filterMasteryPoolWords(words: List<WordItem>, targetStreak: Int): List<WordItem> {
+        val effTarget = targetStreak.coerceAtLeast(2)
+        return words.filter {
+            val streak = maxOf(it.seqCorrectStreak, it.consecutiveCorrectCount)
+            it.studyStatus != 3 && (
+                (it.isInheritedMasteryCheck && it.studyStatus == 2) ||
+                    ((it.isInFinalCheck || it.studyStatus == 2) && streak >= effTarget) ||
+                    streak >= effTarget
+                )
+        }.sortedWith(
+            compareByDescending<WordItem> { if (it.isInheritedMasteryCheck) 1 else 0 }
+                .thenByDescending { maxOf(it.seqCorrectStreak, it.consecutiveCorrectCount) }
+        )
+    }
+
+    fun get(wordbookId: String?): WordbookHubSnapshot? {
+        if (!wordbookId.isNullOrBlank()) {
+            cachedByBookId[wordbookId]?.let { return it }
+        }
+        return lastValidSnapshot
+    }
+
+    fun update(snapshot: WordbookHubSnapshot) {
+        if (snapshot.wordbookId.isNotBlank()) {
+            cachedByBookId[snapshot.wordbookId] = snapshot
+        }
+        lastValidSnapshot = snapshot
+    }
+
+    fun updateMasteryPool(wordbookId: String, poolWords: List<WordItem>) {
+        if (wordbookId.isBlank()) return
+        val existing = cachedByBookId[wordbookId] ?: lastValidSnapshot?.takeIf { it.wordbookId == wordbookId }
+        if (existing != null) {
+            update(existing.copy(masteryPoolWords = poolWords))
+        }
+    }
+
+    suspend fun warmUp(context: Context, repository: WordbookRepository): WordbookHubSnapshot =
+        withContext(Dispatchers.IO) {
+            val plan = DailyRecommendationEngine.generateRecommendationPlan(repository)
+            DictationHistoryRepository.syncTodayBaselineIfNeeded(context, plan.words.size)
+            val summary = RecommendationSummary(
+                totalWords = plan.totalCount,
+                reviewRecallCount = plan.disasterErrorCount + plan.retentionRecallCount,
+                newWordsCount = plan.newWordsCount,
+                disasterErrorCount = plan.disasterErrorCount,
+                retentionRecallCount = plan.retentionRecallCount,
+                summaryText = plan.summaryText
+            )
+            val todayWords = repository.getTodayLearnedWords(null)
+            val allWords = repository.getAllLearnedWords(null)
+            val wb = repository.currentWordbookFlow.value
+            val wbId = wb?.id ?: ""
+            var remainingWords = 0
+            var masteryPool: List<WordItem> = emptyList()
+            if (wb != null) {
+                val wbWords = repository.getWords(wb.id)
+                remainingWords = wbWords.count { it.studyStatus != 3 }
+                val targetStreak = DisplaySettingsRepository.getTargetConsecutiveCorrect(context).coerceAtLeast(2)
+                masteryPool = filterMasteryPoolWords(wbWords, targetStreak)
+            }
+            val snapshot = WordbookHubSnapshot(
+                wordbookId = wbId,
+                todayRecommendedWords = plan.words,
+                recSummary = summary,
+                todayLearnedWordsCount = todayWords.size,
+                allLearnedWordsCount = allWords.size,
+                currentBookRemainingWords = remainingWords,
+                masteryPoolWords = masteryPool
+            )
+            update(snapshot)
+            snapshot
+        }
+}
+
 @Composable
 fun WordbookHubScreen(
     repository: WordbookRepository,
@@ -133,13 +225,28 @@ fun WordbookHubScreen(
     val dailyProgress by DictationHistoryRepository.dailyProgressFlow.collectAsState()
     val errorBatches by DictationHistoryRepository.errorBatchesFlow.collectAsState()
 
-    var todayRecommendedWords by remember { mutableStateOf<List<WordItem>>(emptyList()) }
-    var recSummary by remember { mutableStateOf(RecommendationSummary()) }
-    var allErrorWords by remember { mutableStateOf<List<WordItem>>(emptyList()) }
-    var todayLearnedWordsCount by remember { mutableIntStateOf(0) }
-    var allLearnedWordsCount by remember { mutableIntStateOf(0) }
-    var currentBookRemainingWords by remember { mutableIntStateOf(0) }
-    var masteryCheckWordsCount by remember { mutableIntStateOf(0) }
+    val initialSnapshot = remember(currentWordbook?.id) {
+        WordbookHubSnapshotCache.get(currentWordbook?.id)
+    }
+
+    var todayRecommendedWords by remember {
+        mutableStateOf(initialSnapshot?.todayRecommendedWords ?: emptyList())
+    }
+    var recSummary by remember {
+        mutableStateOf(initialSnapshot?.recSummary ?: RecommendationSummary())
+    }
+    var todayLearnedWordsCount by remember {
+        mutableIntStateOf(initialSnapshot?.todayLearnedWordsCount ?: 0)
+    }
+    var allLearnedWordsCount by remember {
+        mutableIntStateOf(initialSnapshot?.allLearnedWordsCount ?: 0)
+    }
+    var currentBookRemainingWords by remember {
+        mutableIntStateOf(initialSnapshot?.currentBookRemainingWords ?: 0)
+    }
+    var masteryCheckWordsCount by remember {
+        mutableIntStateOf(initialSnapshot?.masteryPoolWords?.size ?: 0)
+    }
 
     var showTodayConfigSheet by remember { mutableStateOf(false) }
     var showTodayExportDialog by remember { mutableStateOf(false) }
@@ -172,38 +279,13 @@ fun WordbookHubScreen(
 
     fun refreshData() {
         scope.launch {
-            val plan = DailyRecommendationEngine.generateRecommendationPlan(repository)
-            todayRecommendedWords = plan.words
-            DictationHistoryRepository.syncTodayBaselineIfNeeded(context, plan.words.size)
-            recSummary = RecommendationSummary(
-                totalWords = plan.totalCount,
-                reviewRecallCount = plan.disasterErrorCount + plan.retentionRecallCount,
-                newWordsCount = plan.newWordsCount,
-                disasterErrorCount = plan.disasterErrorCount,
-                retentionRecallCount = plan.retentionRecallCount,
-                summaryText = plan.summaryText
-            )
-            // 今日已学 & 全部已学：全局聚合当前词书与 DB 永久学习库，删掉旧词书也不丢失学习记录
-            val todayWords = repository.getTodayLearnedWords(null)
-            todayLearnedWordsCount = todayWords.size
-            val allWords = repository.getAllLearnedWords(null)
-            allLearnedWordsCount = allWords.size
-
-            val wb = currentWordbook
-            if (wb != null) {
-                allErrorWords = repository.getErrorWords(wb.id)
-                val wbWords = repository.getWords(wb.id)
-                currentBookRemainingWords = wbWords.count { it.studyStatus != 3 }
-                val targetStreak = DisplaySettingsRepository.getTargetConsecutiveCorrect(context).coerceAtLeast(2)
-                masteryCheckWordsCount = wbWords.count {
-                    val streak = maxOf(it.seqCorrectStreak, it.consecutiveCorrectCount)
-                    it.studyStatus != 3 && (it.studyStatus == 2 || it.isInFinalCheck || streak >= targetStreak)
-                }
-            } else {
-                allErrorWords = emptyList()
-                currentBookRemainingWords = 0
-                masteryCheckWordsCount = 0
-            }
+            val snapshot = WordbookHubSnapshotCache.warmUp(context, repository)
+            todayRecommendedWords = snapshot.todayRecommendedWords
+            recSummary = snapshot.recSummary
+            todayLearnedWordsCount = snapshot.todayLearnedWordsCount
+            allLearnedWordsCount = snapshot.allLearnedWordsCount
+            currentBookRemainingWords = snapshot.currentBookRemainingWords
+            masteryCheckWordsCount = snapshot.masteryPoolWords.size
         }
     }
 
@@ -220,16 +302,20 @@ fun WordbookHubScreen(
         }
     }
 
-    LaunchedEffect(currentWordbook?.id, errorBatches.size, dailyProgress, allErrorWords.size, effectiveTargetStreak) {
+    LaunchedEffect(currentWordbook?.id, errorBatches.size, dailyProgress, effectiveTargetStreak) {
         refreshData()
     }
 
-    // 今日错题批次与总错词数
+    // 今日错题批次与今日去重错词数
     val todayBatches = remember(errorBatches) {
         DictationHistoryRepository.getTodayErrorBatches()
     }
     val todayErrorWordsCount = remember(todayBatches) {
-        todayBatches.flatMap { it.errorWords }.distinctBy { it.lowercase() }.size
+        todayBatches.flatMap { it.errorWords }
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .distinctBy { it.lowercase() }
+            .size
     }
 
     val todayStage = dailyProgress.todayTaskStage
@@ -376,7 +462,7 @@ fun WordbookHubScreen(
                 currentBookTitle = currentWordbook?.title,
                 currentBookRemainingWords = currentBookRemainingWords,
                 todayBatchesCount = todayBatches.size,
-                allErrorWordsCount = allErrorWords.size,
+                todayErrorWordsCount = todayErrorWordsCount,
                 masteryCheckWordsCount = masteryCheckWordsCount,
                 onOpenWordbookDetail = {
                     val wb = currentWordbook
