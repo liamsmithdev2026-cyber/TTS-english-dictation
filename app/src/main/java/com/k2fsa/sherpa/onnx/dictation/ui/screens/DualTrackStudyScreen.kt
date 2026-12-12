@@ -207,6 +207,17 @@ private data class Step1SessionSpec(
     val isMistakeReview: Boolean = false
 )
 
+private data class QuizHistoryItem(
+    val word: WordItem,
+    val question: DualTrackQuestion,
+    val selectedIdx: Int,
+    val isCorrect: Boolean,
+    val isTimeout: Boolean,
+    val feedbackText: String,
+    val stageBadge: String? = null,
+    val phaseBadge: String? = null
+)
+
 /**
  * 「词书」Tab 主入口（03 紧凑数据双格定稿 + R 轨 3 天防蒙闭环）
  * 严格隔离 W/R 轨：仅管 R 词（含 `|[R]` 长短语），全程纯点击选择、零手写。
@@ -1306,7 +1317,14 @@ private fun Step1EnToCnScreen(
     var selectedIdx by remember(sessionKey, cursor) { mutableIntStateOf(-1) }
     var isAnswered by remember(sessionKey, cursor) { mutableStateOf(false) }
     var isCurrentCorrect by remember(sessionKey, cursor) { mutableStateOf(false) }
+    var autoAdvancePaused by remember(sessionKey, cursor) { mutableStateOf(false) }
+    var inspectedChoiceIdx by remember(sessionKey, cursor) { mutableStateOf<Int?>(null) }
     var latestSnapshot by remember { mutableStateOf(allPoolWords) }
+    var pendingPersistJob by remember(sessionKey) { mutableStateOf<Job?>(null) }
+
+    var history by remember(sessionKey) { mutableStateOf<List<QuizHistoryItem>>(emptyList()) }
+    var reviewIndex by remember(sessionKey) { mutableStateOf<Int?>(null) }
+    var reviewInspectedChoiceIdx by remember(sessionKey, reviewIndex) { mutableStateOf<Int?>(null) }
 
     LaunchedEffect(allPoolWords) {
         latestSnapshot = allPoolWords
@@ -1330,6 +1348,33 @@ private fun Step1EnToCnScreen(
         }
     }
 
+    // 选对自动进入下一词（点击“暂停细看”或点击任意选项/上一词后自动停止跳转）
+    LaunchedEffect(cursor, isAnswered, isCurrentCorrect, autoAdvancePaused, reviewIndex) {
+        if (!isAnswered || !isCurrentCorrect || autoAdvancePaused || reviewIndex != null) {
+            return@LaunchedEffect
+        }
+        delay(650L)
+        if (cursor + 1 >= queue.size) {
+            pendingPersistJob?.join()
+            val fresh = repository.getWords(wordbookId)
+            val finalList = fresh.ifEmpty { latestSnapshot }
+            latestSnapshot = finalList
+            cursor += 1
+            onStageFinished(finalList)
+        } else {
+            cursor += 1
+        }
+    }
+
+    val canStepPrev = when (val rIdx = reviewIndex) {
+        null -> history.isNotEmpty()
+        else -> rIdx > 0
+    }
+    val headerProgressBadge = when (val rIdx = reviewIndex) {
+        null -> if (currentWord != null) "${minOf(cursor + 1, queue.size)}/${queue.size}" else null
+        else -> "回顾 ${rIdx + 1}/${history.size}"
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -1339,14 +1384,126 @@ private fun Step1EnToCnScreen(
     ) {
         SubPageHeader(
             title = headerTitle,
-            rightBadge = if (currentWord != null) "${minOf(cursor + 1, queue.size)}/${queue.size}" else null,
+            rightBadge = headerProgressBadge,
             rightBadgePalette = palette.goldSoft to palette.gold,
             rightBadgeBorder = palette.goldBorder,
+            showPrevChip = currentWord != null || history.isNotEmpty(),
+            prevChipEnabled = canStepPrev,
+            onPrevClick = {
+                autoAdvancePaused = true
+                val curReview = reviewIndex
+                if (curReview == null) {
+                    if (history.isNotEmpty()) reviewIndex = history.lastIndex
+                } else if (curReview > 0) {
+                    reviewIndex = curReview - 1
+                }
+            },
             palette = palette,
             onBack = onBack
         )
 
-        if (currentWord == null || question == null) {
+        val reviewEntry = reviewIndex?.let { history.getOrNull(it) }
+        if (reviewEntry != null) {
+            val rWord = reviewEntry.word
+            val rQuestion = reviewEntry.question
+            val rOptionKeys = listOf("A", "B", "C", "D", "E")
+            val isSpeaking = playingWordId == rWord.id
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                RealWordInspectCard(
+                    item = rWord,
+                    badgeLabel = "回顾原词 · #${reviewIndex!! + 1}",
+                    badgeSoft = palette.goldSoft,
+                    badgeBorder = palette.goldBorder,
+                    badgeFg = palette.gold,
+                    isSpeaking = isSpeaking,
+                    onSpeak = onSpeak,
+                    palette = palette
+                )
+
+                DrillChoicesInspectionList(
+                    choices = rQuestion.choices,
+                    optionKeys = rOptionKeys,
+                    isMonoChoices = false,
+                    isAnswered = true,
+                    selectedIdx = reviewEntry.selectedIdx,
+                    inspectedIdx = reviewInspectedChoiceIdx,
+                    playingWordId = playingWordId,
+                    onSpeak = onSpeak,
+                    onOptionClick = { idx ->
+                        reviewInspectedChoiceIdx = if (reviewInspectedChoiceIdx == idx) null else idx
+                    },
+                    palette = palette
+                )
+
+                val bannerBg = if (reviewEntry.isCorrect) palette.greenSoft else palette.redSoft
+                val bannerBorder = if (reviewEntry.isCorrect) palette.greenBorder else palette.redBorder
+                val bannerFg = if (reviewEntry.isCorrect) palette.green else palette.red
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(bannerBg)
+                        .border(1.dp, bannerBorder, RoundedCornerShape(10.dp))
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                ) {
+                    Text(
+                        text = reviewEntry.feedbackText,
+                        color = bannerFg,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        lineHeight = 18.sp
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    if (reviewIndex!! < history.lastIndex) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(44.dp)
+                                .clip(CircleShape)
+                                .background(palette.surface)
+                                .border(1.dp, palette.border, CircleShape)
+                                .clickable { reviewIndex = reviewIndex!! + 1 },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "下一回顾",
+                                color = palette.ink,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .weight(1.3f)
+                            .height(44.dp)
+                            .clip(CircleShape)
+                            .background(palette.ink)
+                            .clickable { reviewIndex = null },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = if (currentWord != null) "返回当前题" else "查看本组结果",
+                            color = palette.pageBg,
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
+        } else if (currentWord == null || question == null) {
             val latestStep2Count = remember(latestSnapshot) {
                 DualTrackQuizEngine.getStep2ReadingWords(
                     latestSnapshot.filter { DualTrackQuizEngine.effectiveTrack(it) == DualTrackQuizEngine.TRACK_READ }
@@ -1390,13 +1547,17 @@ private fun Step1EnToCnScreen(
                     fillColor = palette.gold
                 )
 
-                // 题干卡片
+                // 题干卡片（答后可点击暂停细看真实词条释义）
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
                         .background(palette.surface)
                         .border(1.dp, palette.border, RoundedCornerShape(12.dp))
+                        .clickable {
+                            if (isAnswered) autoAdvancePaused = true
+                            onSpeak(currentWord)
+                        }
                         .padding(14.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
@@ -1438,7 +1599,10 @@ private fun Step1EnToCnScreen(
                             .clip(CircleShape)
                             .background(if (isSpeaking) palette.goldSoft else palette.pageBg)
                             .border(1.dp, if (isSpeaking) palette.gold else palette.border, CircleShape)
-                            .clickable { onSpeak(currentWord) },
+                            .clickable {
+                                if (isAnswered) autoAdvancePaused = true
+                                onSpeak(currentWord)
+                            },
                         contentAlignment = Alignment.Center
                     ) {
                         if (isSpeaking) {
@@ -1449,196 +1613,201 @@ private fun Step1EnToCnScreen(
                     }
                 }
 
-                // 5 选 1 选项列
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    question.choices.forEachIndexed { idx, choice ->
-                        val isChosenWrong = isAnswered && idx == selectedIdx && !choice.isCorrect
-                        val isRevealCorrect = isAnswered && choice.isCorrect
-                        val rowBg = when {
-                            isRevealCorrect -> palette.greenSoft
-                            isChosenWrong -> palette.redSoft
-                            else -> palette.surface
-                        }
-                        val rowBorder = when {
-                            isRevealCorrect -> palette.green
-                            isChosenWrong -> palette.red
-                            else -> palette.border
-                        }
-                        val rowFg = when {
-                            isRevealCorrect -> palette.green
-                            isChosenWrong -> palette.red
-                            else -> palette.ink
-                        }
-                        val keyBg = when {
-                            isRevealCorrect -> palette.green
-                            isChosenWrong -> palette.red
-                            else -> palette.subtle
-                        }
-                        val keyFg = when {
-                            isRevealCorrect -> palette.greenInk
-                            isChosenWrong -> Color.White
-                            else -> palette.inkSec
-                        }
-
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(rowBg)
-                                .border(1.dp, rowBorder, RoundedCornerShape(10.dp))
-                                .clickable(enabled = !isAnswered) {
-                                    selectedIdx = idx
-                                    isAnswered = true
-                                    isCurrentCorrect = choice.isCorrect
-                                    lastWasNoneTrap = question.isNoneTrap
-                                    val now = System.currentTimeMillis()
-                                    if (choice.isCorrect) {
-                                        clearedCount += 1
-                                        if (isMistakeReview) {
-                                            ReadingMistakeRepository.markWordResolved(context, wordbookId, currentWord.word)
-                                        }
-                                        scope.launch {
-                                            val updated = repository.updateWordDualTrack(wordbookId, currentWord.id) { item ->
-                                                if (item.studyStatus == 3) {
-                                                    item.copy(lastStudiedTime = now)
-                                                } else if (!item.stage1Done) {
-                                                    item.copy(
-                                                        stage1Done = true,
-                                                        stage2Done = false,
-                                                        studyStatus = if (item.studyStatus == 0) 1 else item.studyStatus,
-                                                        lastStudiedTime = now
-                                                    )
-                                                } else {
-                                                    item.copy(lastStudiedTime = now)
-                                                }
-                                            }
-                                            if (updated.isNotEmpty()) {
-                                                latestSnapshot = updated
-                                                onWordsUpdated(updated)
-                                            }
-                                        }
-                                    } else {
-                                        wrongCount += 1
-                                        ReadingMistakeRepository.recordMistake(
-                                            context = context,
-                                            wordbookId = wordbookId,
-                                            wordItem = currentWord,
-                                            stage = 1,
-                                            wrongOptionText = choice.text,
-                                            isTimeout = false
-                                        )
-                                        queue = queue + currentWord
-                                        scope.launch {
-                                            val updated = repository.updateWordDualTrack(wordbookId, currentWord.id) { item ->
-                                                if (item.studyStatus == 3) {
-                                                    item
-                                                } else {
-                                                    item.copy(
-                                                        stage1Done = false,
-                                                        stage2Done = false,
-                                                        finalStreak = 0,
-                                                        unlockAt = 0L,
-                                                        hadMistake = true,
-                                                        lastStudiedTime = now
-                                                    )
-                                                }
-                                            }
-                                            if (updated.isNotEmpty()) {
-                                                latestSnapshot = updated
-                                                onWordsUpdated(updated)
-                                            }
+                // 5 选 1 选项列（答题后点击任意选项均可暂停自动跳转并展开真实词条详情）
+                DrillChoicesInspectionList(
+                    choices = question.choices,
+                    optionKeys = optionKeys,
+                    isMonoChoices = false,
+                    isAnswered = isAnswered,
+                    selectedIdx = selectedIdx,
+                    inspectedIdx = inspectedChoiceIdx,
+                    playingWordId = playingWordId,
+                    onSpeak = onSpeak,
+                    onOptionClick = { idx ->
+                        if (!isAnswered) {
+                            val choice = question.choices[idx]
+                            selectedIdx = idx
+                            isAnswered = true
+                            isCurrentCorrect = choice.isCorrect
+                            lastWasNoneTrap = question.isNoneTrap
+                            val now = System.currentTimeMillis()
+                            val realDisp = DualTrackQuizEngine.formatDisplayMeaning(currentWord)
+                            val feedbackText = when {
+                                choice.isCorrect && question.isNoneTrap ->
+                                    "识破防蒙陷阱（正解：$realDisp）· 已流入「汉译英」"
+                                choice.isCorrect ->
+                                    "回答正确 · 已流入「汉译英」"
+                                else ->
+                                    "回答错误（正解：$realDisp）· 已放入队尾并记入「错题集合」"
+                            }
+                            history = history + QuizHistoryItem(
+                                word = currentWord,
+                                question = question,
+                                selectedIdx = idx,
+                                isCorrect = choice.isCorrect,
+                                isTimeout = false,
+                                feedbackText = feedbackText
+                            )
+                            if (choice.isCorrect) {
+                                clearedCount += 1
+                                if (isMistakeReview) {
+                                    ReadingMistakeRepository.markWordResolved(context, wordbookId, currentWord.word)
+                                }
+                                pendingPersistJob = scope.launch {
+                                    val updated = repository.updateWordDualTrack(wordbookId, currentWord.id) { item ->
+                                        if (item.studyStatus == 3) {
+                                            item.copy(lastStudiedTime = now)
+                                        } else if (!item.stage1Done) {
+                                            item.copy(
+                                                stage1Done = true,
+                                                stage2Done = false,
+                                                studyStatus = if (item.studyStatus == 0) 1 else item.studyStatus,
+                                                lastStudiedTime = now
+                                            )
+                                        } else {
+                                            item.copy(lastStudiedTime = now)
                                         }
                                     }
+                                    if (updated.isNotEmpty()) {
+                                        latestSnapshot = updated
+                                        onWordsUpdated(updated)
+                                    }
                                 }
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(22.dp)
-                                    .clip(RoundedCornerShape(5.dp))
-                                    .background(keyBg),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = optionKeys.getOrElse(idx) { "${idx + 1}" },
-                                    color = keyFg,
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    fontFamily = FontFamily.Monospace
+                            } else {
+                                autoAdvancePaused = true
+                                wrongCount += 1
+                                ReadingMistakeRepository.recordMistake(
+                                    context = context,
+                                    wordbookId = wordbookId,
+                                    wordItem = currentWord,
+                                    stage = 1,
+                                    wrongOptionText = choice.text,
+                                    isTimeout = false
                                 )
+                                queue = queue + currentWord
+                                pendingPersistJob = scope.launch {
+                                    val updated = repository.updateWordDualTrack(wordbookId, currentWord.id) { item ->
+                                        if (item.studyStatus == 3) {
+                                            item
+                                        } else {
+                                            item.copy(
+                                                stage1Done = false,
+                                                stage2Done = false,
+                                                finalStreak = 0,
+                                                unlockAt = 0L,
+                                                hadMistake = true,
+                                                lastStudiedTime = now
+                                            )
+                                        }
+                                    }
+                                    if (updated.isNotEmpty()) {
+                                        latestSnapshot = updated
+                                        onWordsUpdated(updated)
+                                    }
+                                }
                             }
-                            Text(
-                                text = choice.text,
-                                color = rowFg,
-                                fontSize = 13.5.sp,
-                                fontWeight = if (isRevealCorrect || isChosenWrong) FontWeight.SemiBold else FontWeight.Medium,
-                                modifier = Modifier.weight(1f)
-                            )
+                        } else {
+                            autoAdvancePaused = true
+                            inspectedChoiceIdx = if (inspectedChoiceIdx == idx) null else idx
                         }
-                    }
-                }
+                    },
+                    palette = palette
+                )
 
                 if (isAnswered) {
+                    val realDisp = DualTrackQuizEngine.formatDisplayMeaning(currentWord)
                     val bannerBg = if (isCurrentCorrect) palette.greenSoft else palette.redSoft
                     val bannerBorder = if (isCurrentCorrect) palette.greenBorder else palette.redBorder
                     val bannerFg = if (isCurrentCorrect) palette.green else palette.red
-                    val realDisp = DualTrackQuizEngine.formatDisplayMeaning(currentWord)
                     val feedbackText = when {
                         isCurrentCorrect && question.isNoneTrap ->
                             "识破防蒙陷阱（正解：$realDisp）· 已流入「汉译英」"
                         isCurrentCorrect ->
-                            "回答正确 · 已流入「汉译英」（当前可随时退出，进度已保存）"
+                            "回答正确 · 已流入「汉译英」"
                         else ->
                             "回答错误（正解：$realDisp）· 已放入队尾并记入「错题集合」"
                     }
 
-                    Box(
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(10.dp))
                             .background(bannerBg)
                             .border(1.dp, bannerBorder, RoundedCornerShape(10.dp))
-                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text(
-                            text = feedbackText,
+                            text = if (isCurrentCorrect && !autoAdvancePaused) "$feedbackText · 自动跳转中" else feedbackText,
                             color = bannerFg,
                             fontSize = 12.5.sp,
                             fontWeight = FontWeight.Medium,
-                            lineHeight = 18.sp
+                            lineHeight = 18.sp,
+                            modifier = Modifier.weight(1f)
                         )
+                        if (isCurrentCorrect && !autoAdvancePaused) {
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Box(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(palette.surface)
+                                    .border(1.dp, bannerBorder, CircleShape)
+                                    .clickable { autoAdvancePaused = true }
+                                    .padding(horizontal = 9.dp, vertical = 4.dp)
+                            ) {
+                                Text(
+                                    text = "暂停细看",
+                                    color = bannerFg,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
                     }
 
-                    val isLast = cursor + 1 >= queue.size
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(44.dp)
-                            .clip(CircleShape)
-                            .background(palette.ink)
-                            .clickable {
-                                if (isLast) {
-                                    scope.launch {
-                                        val fresh = repository.getWords(wordbookId)
-                                        val finalList = fresh.ifEmpty { latestSnapshot }
-                                        latestSnapshot = finalList
-                                        cursor += 1
-                                        onStageFinished(finalList)
-                                    }
-                                } else {
-                                    cursor += 1
-                                }
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = if (isLast) "完成本组英译汉" else "下一词",
-                            color = palette.pageBg,
-                            fontSize = 13.5.sp,
-                            fontWeight = FontWeight.SemiBold
+                    if (!isCurrentCorrect || autoAdvancePaused) {
+                        RealWordInspectCard(
+                            item = currentWord,
+                            badgeLabel = "真实词条对照",
+                            badgeSoft = palette.goldSoft,
+                            badgeBorder = palette.goldBorder,
+                            badgeFg = palette.gold,
+                            isSpeaking = isSpeaking,
+                            onSpeak = onSpeak,
+                            palette = palette
                         )
+
+                        val isLast = cursor + 1 >= queue.size
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(44.dp)
+                                .clip(CircleShape)
+                                .background(palette.ink)
+                                .clickable {
+                                    if (isLast) {
+                                        scope.launch {
+                                            pendingPersistJob?.join()
+                                            val fresh = repository.getWords(wordbookId)
+                                            val finalList = fresh.ifEmpty { latestSnapshot }
+                                            latestSnapshot = finalList
+                                            cursor += 1
+                                            onStageFinished(finalList)
+                                        }
+                                    } else {
+                                        cursor += 1
+                                    }
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = if (isLast) "完成本组英译汉" else "下一词",
+                                color = palette.pageBg,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
                     }
                 }
             }
@@ -1675,7 +1844,14 @@ private fun Step2CnToEnScreen(
     var selectedIdx by remember(sessionKey, cursor) { mutableIntStateOf(-1) }
     var isAnswered by remember(sessionKey, cursor) { mutableStateOf(false) }
     var isCurrentCorrect by remember(sessionKey, cursor) { mutableStateOf(false) }
+    var autoAdvancePaused by remember(sessionKey, cursor) { mutableStateOf(false) }
+    var inspectedChoiceIdx by remember(sessionKey, cursor) { mutableStateOf<Int?>(null) }
     var latestSnapshot by remember { mutableStateOf(allPoolWords) }
+    var pendingPersistJob by remember(sessionKey) { mutableStateOf<Job?>(null) }
+
+    var history by remember(sessionKey) { mutableStateOf<List<QuizHistoryItem>>(emptyList()) }
+    var reviewIndex by remember(sessionKey) { mutableStateOf<Int?>(null) }
+    var reviewInspectedChoiceIdx by remember(sessionKey, reviewIndex) { mutableStateOf<Int?>(null) }
 
     LaunchedEffect(allPoolWords) {
         latestSnapshot = allPoolWords
@@ -1692,6 +1868,33 @@ private fun Step2CnToEnScreen(
         }
     }
 
+    // 选对自动进入下一词（可点“暂停细看”或任意选项中断自动跳转）
+    LaunchedEffect(cursor, isAnswered, isCurrentCorrect, autoAdvancePaused, reviewIndex) {
+        if (!isAnswered || !isCurrentCorrect || autoAdvancePaused || reviewIndex != null) {
+            return@LaunchedEffect
+        }
+        delay(650L)
+        if (cursor + 1 >= shuffledQueue.size) {
+            pendingPersistJob?.join()
+            val fresh = repository.getWords(wordbookId)
+            val finalList = fresh.ifEmpty { latestSnapshot }
+            latestSnapshot = finalList
+            cursor += 1
+            onStageFinished(finalList)
+        } else {
+            cursor += 1
+        }
+    }
+
+    val canStepPrev = when (val rIdx = reviewIndex) {
+        null -> history.isNotEmpty()
+        else -> rIdx > 0
+    }
+    val headerProgressBadge = when (val rIdx = reviewIndex) {
+        null -> if (currentWord != null) "${cursor + 1}/${shuffledQueue.size}" else null
+        else -> "回顾 ${rIdx + 1}/${history.size}"
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -1701,14 +1904,125 @@ private fun Step2CnToEnScreen(
     ) {
         SubPageHeader(
             title = "汉译英 · 乱序形近词",
-            rightBadge = if (currentWord != null) "${cursor + 1}/${shuffledQueue.size}" else null,
+            rightBadge = headerProgressBadge,
             rightBadgePalette = palette.goldSoft to palette.gold,
             rightBadgeBorder = palette.goldBorder,
+            showPrevChip = currentWord != null || history.isNotEmpty(),
+            prevChipEnabled = canStepPrev,
+            onPrevClick = {
+                autoAdvancePaused = true
+                val curReview = reviewIndex
+                if (curReview == null) {
+                    if (history.isNotEmpty()) reviewIndex = history.lastIndex
+                } else if (curReview > 0) {
+                    reviewIndex = curReview - 1
+                }
+            },
             palette = palette,
             onBack = onBack
         )
 
-        if (currentWord == null || question == null) {
+        val reviewEntry = reviewIndex?.let { history.getOrNull(it) }
+        if (reviewEntry != null) {
+            val rWord = reviewEntry.word
+            val rQuestion = reviewEntry.question
+            val isSpeaking = playingWordId == rWord.id
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                RealWordInspectCard(
+                    item = rWord,
+                    badgeLabel = "回顾原词 · #${reviewIndex!! + 1}",
+                    badgeSoft = palette.goldSoft,
+                    badgeBorder = palette.goldBorder,
+                    badgeFg = palette.gold,
+                    isSpeaking = isSpeaking,
+                    onSpeak = onSpeak,
+                    palette = palette
+                )
+
+                DrillChoicesInspectionList(
+                    choices = rQuestion.choices,
+                    optionKeys = listOf("A", "B", "C", "D"),
+                    isMonoChoices = true,
+                    isAnswered = true,
+                    selectedIdx = reviewEntry.selectedIdx,
+                    inspectedIdx = reviewInspectedChoiceIdx,
+                    playingWordId = playingWordId,
+                    onSpeak = onSpeak,
+                    onOptionClick = { idx ->
+                        reviewInspectedChoiceIdx = if (reviewInspectedChoiceIdx == idx) null else idx
+                    },
+                    palette = palette
+                )
+
+                val bannerBg = if (reviewEntry.isCorrect) palette.greenSoft else palette.redSoft
+                val bannerBorder = if (reviewEntry.isCorrect) palette.greenBorder else palette.redBorder
+                val bannerFg = if (reviewEntry.isCorrect) palette.green else palette.red
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(bannerBg)
+                        .border(1.dp, bannerBorder, RoundedCornerShape(10.dp))
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                ) {
+                    Text(
+                        text = reviewEntry.feedbackText,
+                        color = bannerFg,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        lineHeight = 18.sp
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    if (reviewIndex!! < history.lastIndex) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(44.dp)
+                                .clip(CircleShape)
+                                .background(palette.surface)
+                                .border(1.dp, palette.border, CircleShape)
+                                .clickable { reviewIndex = reviewIndex!! + 1 },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "下一回顾",
+                                color = palette.ink,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .weight(1.3f)
+                            .height(44.dp)
+                            .clip(CircleShape)
+                            .background(palette.ink)
+                            .clickable { reviewIndex = null },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = if (currentWord != null) "返回当前题" else "查看本组结果",
+                            color = palette.pageBg,
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
+        } else if (currentWord == null || question == null) {
             CompletionFlatState(
                 badgeText = "第二步 · 汉译英完成",
                 badgeBg = palette.greenSoft,
@@ -1734,6 +2048,7 @@ private fun Step2CnToEnScreen(
             }
             val posText = norm.pos.ifBlank { currentWord.pos.ifBlank { currentWord.partOfSpeech } }.trim()
             val cnText = norm.meaning.ifBlank { currentWord.meaning }.ifBlank { question.promptText }
+            val isSpeaking = playingWordId == currentWord.id
 
             Column(
                 modifier = Modifier
@@ -1756,6 +2071,7 @@ private fun Step2CnToEnScreen(
                         .clip(RoundedCornerShape(12.dp))
                         .background(palette.surface)
                         .border(1.dp, palette.border, RoundedCornerShape(12.dp))
+                        .clickable { if (isAnswered) autoAdvancePaused = true }
                         .padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
@@ -1776,133 +2092,101 @@ private fun Step2CnToEnScreen(
                     )
                 }
 
-                // 4 选 1 英文选项
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    question.choices.forEachIndexed { idx, choice ->
-                        val isChosenWrong = isAnswered && idx == selectedIdx && !choice.isCorrect
-                        val isRevealCorrect = isAnswered && choice.isCorrect
-                        val rowBg = when {
-                            isRevealCorrect -> palette.greenSoft
-                            isChosenWrong -> palette.redSoft
-                            else -> palette.surface
-                        }
-                        val rowBorder = when {
-                            isRevealCorrect -> palette.green
-                            isChosenWrong -> palette.red
-                            else -> palette.border
-                        }
-                        val rowFg = when {
-                            isRevealCorrect -> palette.green
-                            isChosenWrong -> palette.red
-                            else -> palette.ink
-                        }
-                        val keyBg = when {
-                            isRevealCorrect -> palette.green
-                            isChosenWrong -> palette.red
-                            else -> palette.subtle
-                        }
-                        val keyFg = when {
-                            isRevealCorrect -> palette.greenInk
-                            isChosenWrong -> Color.White
-                            else -> palette.inkSec
-                        }
-
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(rowBg)
-                                .border(1.dp, rowBorder, RoundedCornerShape(10.dp))
-                                .clickable(enabled = !isAnswered) {
-                                    selectedIdx = idx
-                                    isAnswered = true
-                                    isCurrentCorrect = choice.isCorrect
-                                    val now = System.currentTimeMillis()
-                                    if (choice.isCorrect) {
-                                        passedCount += 1
-                                        ReadingMistakeRepository.markWordResolved(context, wordbookId, currentWord.word)
-                                        val lockUntil = DualTrackQuizEngine.lock24HoursMillis(now)
-                                        scope.launch {
-                                            val updated = repository.updateWordDualTrack(wordbookId, currentWord.id) { item ->
-                                                item.copy(
-                                                    stage1Done = true,
-                                                    stage2Done = true,
-                                                    finalStreak = 0,
-                                                    unlockAt = lockUntil,
-                                                    studyStatus = if (item.studyStatus == 0) 1 else item.studyStatus,
-                                                    lastStudiedTime = now
-                                                )
-                                            }
-                                            if (updated.isNotEmpty()) {
-                                                latestSnapshot = updated
-                                                onWordsUpdated(updated)
-                                            }
-                                        }
-                                    } else {
-                                        failedCount += 1
-                                        ReadingMistakeRepository.recordMistake(
-                                            context = context,
-                                            wordbookId = wordbookId,
-                                            wordItem = currentWord,
-                                            stage = 2,
-                                            wrongOptionText = choice.text,
-                                            isTimeout = false
+                // 4 选 1 英文选项（答后可点击任意选项查看对应真实词条中文释义、音标与发音）
+                DrillChoicesInspectionList(
+                    choices = question.choices,
+                    optionKeys = optionKeys,
+                    isMonoChoices = true,
+                    isAnswered = isAnswered,
+                    selectedIdx = selectedIdx,
+                    inspectedIdx = inspectedChoiceIdx,
+                    playingWordId = playingWordId,
+                    onSpeak = onSpeak,
+                    onOptionClick = { idx ->
+                        if (!isAnswered) {
+                            val choice = question.choices[idx]
+                            selectedIdx = idx
+                            isAnswered = true
+                            isCurrentCorrect = choice.isCorrect
+                            val now = System.currentTimeMillis()
+                            val feedbackText = if (choice.isCorrect) {
+                                "已锁定 24h · 明天解锁 Day 2 阅读终检"
+                            } else {
+                                "答错 · 已打回「在学词书」重学并记入错题集合 · 正解：${currentWord.word}"
+                            }
+                            history = history + QuizHistoryItem(
+                                word = currentWord,
+                                question = question,
+                                selectedIdx = idx,
+                                isCorrect = choice.isCorrect,
+                                isTimeout = false,
+                                feedbackText = feedbackText
+                            )
+                            if (choice.isCorrect) {
+                                passedCount += 1
+                                ReadingMistakeRepository.markWordResolved(context, wordbookId, currentWord.word)
+                                val lockUntil = DualTrackQuizEngine.lock24HoursMillis(now)
+                                pendingPersistJob = scope.launch {
+                                    val updated = repository.updateWordDualTrack(wordbookId, currentWord.id) { item ->
+                                        item.copy(
+                                            stage1Done = true,
+                                            stage2Done = true,
+                                            finalStreak = 0,
+                                            unlockAt = lockUntil,
+                                            studyStatus = if (item.studyStatus == 0) 1 else item.studyStatus,
+                                            lastStudiedTime = now
                                         )
-                                        scope.launch {
-                                            // 严守 R/W 隔离：只清零进度打回在学词书，绝不改变 trackType
-                                            val updated = repository.updateWordDualTrack(wordbookId, currentWord.id) { item ->
-                                                item.copy(
-                                                    stage1Done = false,
-                                                    stage2Done = false,
-                                                    finalStreak = 0,
-                                                    unlockAt = 0L,
-                                                    hadMistake = true,
-                                                    lastStudiedTime = now
-                                                )
-                                            }
-                                            if (updated.isNotEmpty()) {
-                                                latestSnapshot = updated
-                                                onWordsUpdated(updated)
-                                            }
-                                        }
+                                    }
+                                    if (updated.isNotEmpty()) {
+                                        latestSnapshot = updated
+                                        onWordsUpdated(updated)
                                     }
                                 }
-                                .padding(horizontal = 12.dp, vertical = 11.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(22.dp)
-                                    .clip(RoundedCornerShape(5.dp))
-                                    .background(keyBg),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = optionKeys.getOrElse(idx) { "${idx + 1}" },
-                                    color = keyFg,
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    fontFamily = FontFamily.Monospace
+                            } else {
+                                autoAdvancePaused = true
+                                failedCount += 1
+                                ReadingMistakeRepository.recordMistake(
+                                    context = context,
+                                    wordbookId = wordbookId,
+                                    wordItem = currentWord,
+                                    stage = 2,
+                                    wrongOptionText = choice.text,
+                                    isTimeout = false
                                 )
+                                pendingPersistJob = scope.launch {
+                                    val updated = repository.updateWordDualTrack(wordbookId, currentWord.id) { item ->
+                                        item.copy(
+                                            stage1Done = false,
+                                            stage2Done = false,
+                                            finalStreak = 0,
+                                            unlockAt = 0L,
+                                            hadMistake = true,
+                                            lastStudiedTime = now
+                                        )
+                                    }
+                                    if (updated.isNotEmpty()) {
+                                        latestSnapshot = updated
+                                        onWordsUpdated(updated)
+                                    }
+                                }
                             }
-                            Text(
-                                text = choice.text,
-                                color = rowFg,
-                                fontSize = 14.5.sp,
-                                fontFamily = FontFamily.Monospace,
-                                fontWeight = if (isRevealCorrect || isChosenWrong) FontWeight.Bold else FontWeight.Medium,
-                                modifier = Modifier.weight(1f)
-                            )
+                        } else {
+                            autoAdvancePaused = true
+                            inspectedChoiceIdx = if (inspectedChoiceIdx == idx) null else idx
                         }
-                    }
-                }
+                    },
+                    palette = palette
+                )
 
                 if (isAnswered) {
                     val bannerBg = if (isCurrentCorrect) palette.greenSoft else palette.redSoft
                     val bannerBorder = if (isCurrentCorrect) palette.greenBorder else palette.redBorder
                     val bannerFg = if (isCurrentCorrect) palette.green else palette.red
-                    val isSpeaking = playingWordId == currentWord.id
+                    val baseFeedback = if (isCurrentCorrect) {
+                        "已锁定 24h · 明天解锁 Day 2 阅读终检"
+                    } else {
+                        "答错 · 已打回「在学词书」重学并记入错题集合 · 正解：${currentWord.word}"
+                    }
 
                     Row(
                         modifier = Modifier
@@ -1915,63 +2199,75 @@ private fun Step2CnToEnScreen(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text(
-                            text = if (isCurrentCorrect) {
-                                "已锁定 24h · 明天解锁 Day 2 阅读终检"
-                            } else {
-                                "答错 · 已打回「在学词书」重学并记入错题集合 · 正解：${currentWord.word}"
-                            },
+                            text = if (isCurrentCorrect && !autoAdvancePaused) "$baseFeedback · 自动跳转中" else baseFeedback,
                             color = bannerFg,
                             fontSize = 12.5.sp,
                             fontWeight = FontWeight.Medium,
                             lineHeight = 18.sp,
                             modifier = Modifier.weight(1f)
                         )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Box(
-                            modifier = Modifier
-                                .size(30.dp)
-                                .clip(CircleShape)
-                                .background(palette.surface)
-                                .border(1.dp, bannerBorder, CircleShape)
-                                .clickable { onSpeak(currentWord) },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            if (isSpeaking) {
-                                HubAnimatedVoiceWave(color = palette.gold)
-                            } else {
-                                HubSpeakerIcon(color = palette.ink, size = 13.dp)
+                        if (isCurrentCorrect && !autoAdvancePaused) {
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Box(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(palette.surface)
+                                    .border(1.dp, bannerBorder, CircleShape)
+                                    .clickable { autoAdvancePaused = true }
+                                    .padding(horizontal = 9.dp, vertical = 4.dp)
+                            ) {
+                                Text(
+                                    text = "暂停细看",
+                                    color = bannerFg,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
                             }
                         }
                     }
 
-                    val isLast = cursor + 1 >= shuffledQueue.size
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(44.dp)
-                            .clip(CircleShape)
-                            .background(palette.ink)
-                            .clickable {
-                                if (isLast) {
-                                    scope.launch {
-                                        val fresh = repository.getWords(wordbookId)
-                                        val finalList = fresh.ifEmpty { latestSnapshot }
-                                        latestSnapshot = finalList
-                                        cursor += 1
-                                        onStageFinished(finalList)
-                                    }
-                                } else {
-                                    cursor += 1
-                                }
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = if (isLast) "完成汉译英" else "下一词",
-                            color = palette.pageBg,
-                            fontSize = 13.5.sp,
-                            fontWeight = FontWeight.SemiBold
+                    if (!isCurrentCorrect || autoAdvancePaused) {
+                        RealWordInspectCard(
+                            item = currentWord,
+                            badgeLabel = "真实词条对照",
+                            badgeSoft = palette.goldSoft,
+                            badgeBorder = palette.goldBorder,
+                            badgeFg = palette.gold,
+                            isSpeaking = isSpeaking,
+                            onSpeak = onSpeak,
+                            palette = palette
                         )
+
+                        val isLast = cursor + 1 >= shuffledQueue.size
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(44.dp)
+                                .clip(CircleShape)
+                                .background(palette.ink)
+                                .clickable {
+                                    if (isLast) {
+                                        scope.launch {
+                                            pendingPersistJob?.join()
+                                            val fresh = repository.getWords(wordbookId)
+                                            val finalList = fresh.ifEmpty { latestSnapshot }
+                                            latestSnapshot = finalList
+                                            cursor += 1
+                                            onStageFinished(finalList)
+                                        }
+                                    } else {
+                                        cursor += 1
+                                    }
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = if (isLast) "完成汉译英" else "下一词",
+                                color = palette.pageBg,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
                     }
                 }
             }
@@ -2018,11 +2314,18 @@ private fun FinalCheckTwoPhaseScreen(
     var selectedIdx by remember(sessionKey, cursor, phase) { mutableIntStateOf(-1) }
     var isPhaseSuccess by remember(sessionKey, cursor, phase) { mutableStateOf(false) }
     var isTimeout by remember(sessionKey, cursor, phase) { mutableStateOf(false) }
+    var autoAdvancePaused by remember(sessionKey, cursor, phase) { mutableStateOf(false) }
+    var inspectedChoiceIdx by remember(sessionKey, cursor, phase) { mutableStateOf<Int?>(null) }
 
     var day2LockedCount by remember(sessionKey) { mutableIntStateOf(0) }
     var graduatedCount by remember(sessionKey) { mutableIntStateOf(0) }
     var resetCount by remember(sessionKey) { mutableIntStateOf(0) }
     var latestSnapshot by remember { mutableStateOf(allPoolWords) }
+    var pendingPersistJob by remember(sessionKey) { mutableStateOf<Job?>(null) }
+
+    var history by remember(sessionKey) { mutableStateOf<List<QuizHistoryItem>>(emptyList()) }
+    var reviewIndex by remember(sessionKey) { mutableStateOf<Int?>(null) }
+    var reviewInspectedChoiceIdx by remember(sessionKey, reviewIndex) { mutableStateOf<Int?>(null) }
 
     LaunchedEffect(allPoolWords) {
         latestSnapshot = allPoolWords
@@ -2053,12 +2356,30 @@ private fun FinalCheckTwoPhaseScreen(
         mutableLongStateOf(if (timerSeconds > 0) timerSeconds * 1000L else 0L)
     }
 
-    fun commitFinalFail(target: WordItem, q: DualTrackQuestion, wrongOption: String, timeout: Boolean) {
+    fun commitFinalFail(target: WordItem, q: DualTrackQuestion, selIdx: Int, wrongOption: String, timeout: Boolean) {
         if (isAnswered) return
         isAnswered = true
         isPhaseSuccess = false
         isTimeout = timeout
+        autoAdvancePaused = true
         resetCount += 1
+        val answerText = if (q.stage != 2) {
+            if (q.testedMeaningText.isNotBlank()) q.testedMeaningText else DualTrackQuizEngine.formatDisplayMeaning(target)
+        } else {
+            target.word
+        }
+        val stageLabel = if (target.finalStreak >= 1) "Day 3 毕业关" else "Day 2 终检"
+        val phaseLabel = if (q.stage != 2) "1/2 英译汉" else "2/2 汉译英"
+        history = history + QuizHistoryItem(
+            word = target,
+            question = q,
+            selectedIdx = selIdx,
+            isCorrect = false,
+            isTimeout = timeout,
+            feedbackText = "${if (timeout) "已超时" else "回答错误"} · 终检进度清零，已打回「在学词书」并记入「错题集合」（正解：$answerText）",
+            stageBadge = stageLabel,
+            phaseBadge = phaseLabel
+        )
         ReadingMistakeRepository.recordMistake(
             context = context,
             wordbookId = wordbookId,
@@ -2068,7 +2389,7 @@ private fun FinalCheckTwoPhaseScreen(
             isTimeout = timeout
         )
         val now = System.currentTimeMillis()
-        scope.launch {
+        pendingPersistJob = scope.launch {
             val updated = repository.updateWordDualTrack(wordbookId, target.id) { item ->
                 item.copy(
                     stage1Done = false,
@@ -2086,11 +2407,11 @@ private fun FinalCheckTwoPhaseScreen(
         }
     }
 
-    // 高精度倒计时协程
-    LaunchedEffect(currentWord?.id, cursor, phase, isAnswered, timerSeconds, inSession) {
+    // 高精度倒计时协程（回顾模式时自动暂停）
+    LaunchedEffect(currentWord?.id, cursor, phase, isAnswered, timerSeconds, inSession, reviewIndex) {
         val target = currentWord
         val q = activeQuestion
-        if (!inSession || target == null || q == null || isAnswered || timerSeconds <= 0) {
+        if (!inSession || target == null || q == null || isAnswered || timerSeconds <= 0 || reviewIndex != null) {
             return@LaunchedEffect
         }
         val totalMs = timerSeconds * 1000L
@@ -2100,15 +2421,40 @@ private fun FinalCheckTwoPhaseScreen(
             val left = (totalMs - elapsed).coerceAtLeast(0L)
             remainingMs = left
             if (left <= 0L) {
-                commitFinalFail(target, q, "超时未选", timeout = true)
+                commitFinalFail(target, q, -1, "超时未选", timeout = true)
                 break
             }
             delay(50L)
         }
     }
 
+    // 选对自动推进（1/2 通过 -> 2/2；2/2 通过 -> 下一词）
+    LaunchedEffect(cursor, phase, isAnswered, isPhaseSuccess, autoAdvancePaused, reviewIndex, inSession) {
+        if (!inSession || !isAnswered || !isPhaseSuccess || autoAdvancePaused || reviewIndex != null) {
+            return@LaunchedEffect
+        }
+        delay(if (phase == 1) 550L else 700L)
+        if (phase == 1) {
+            phase = 2
+        } else if (cursor + 1 >= sessionWords.size) {
+            pendingPersistJob?.join()
+            val fresh = repository.getWords(wordbookId)
+            val finalList = fresh.ifEmpty { latestSnapshot }
+            latestSnapshot = finalList
+            cursor += 1
+            onStageFinished(finalList)
+        } else {
+            cursor += 1
+            phase = 1
+        }
+    }
+
     val dueD2Count = remember(dueWords) { dueWords.count { it.finalStreak == 0 } }
     val dueD3Count = remember(dueWords) { dueWords.count { it.finalStreak >= 1 } }
+    val canStepPrev = when (val rIdx = reviewIndex) {
+        null -> history.isNotEmpty()
+        else -> rIdx > 0
+    }
 
     Column(
         modifier = Modifier
@@ -2117,7 +2463,7 @@ private fun FinalCheckTwoPhaseScreen(
             .statusBarsPadding()
             .navigationBarsPadding()
     ) {
-        // 顶部栏
+        // 顶部栏（在测或有回顾历史时，1/N 紧邻左侧展示「‹ 上一词」）
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -2141,14 +2487,42 @@ private fun FinalCheckTwoPhaseScreen(
 
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                if (currentWord != null && timerSeconds > 0) {
+                if (inSession && (currentWord != null || history.isNotEmpty())) {
+                    PrevWordChip(
+                        enabled = canStepPrev,
+                        onClick = {
+                            autoAdvancePaused = true
+                            val curReview = reviewIndex
+                            if (curReview == null) {
+                                if (history.isNotEmpty()) reviewIndex = history.lastIndex
+                            } else if (curReview > 0) {
+                                reviewIndex = curReview - 1
+                            }
+                        },
+                        palette = palette
+                    )
+                    val idxText = if (reviewIndex != null) {
+                        "回顾 ${reviewIndex!! + 1}/${history.size}"
+                    } else if (currentWord != null) {
+                        "${cursor + 1}/${sessionWords.size}"
+                    } else null
+                    if (idxText != null) {
+                        HubSmallTag(
+                            text = idxText,
+                            bg = palette.goldSoft,
+                            border = palette.goldBorder,
+                            fg = palette.gold
+                        )
+                    }
+                }
+                if (currentWord != null && timerSeconds > 0 && reviewIndex == null) {
                     val urgent = remainingMs <= 1600L && !isAnswered
                     Text(
                         text = String.format(Locale.US, "%.1fs", remainingMs / 1000.0),
                         color = if (urgent) palette.red else palette.gold,
-                        fontSize = 13.sp,
+                        fontSize = 12.5.sp,
                         fontWeight = FontWeight.Bold,
                         fontFamily = FontFamily.Monospace,
                         style = TextStyle(fontFeatureSettings = "tnum")
@@ -2156,18 +2530,18 @@ private fun FinalCheckTwoPhaseScreen(
                 }
                 Box(
                     modifier = Modifier
-                        .height(30.dp)
+                        .height(28.dp)
                         .clip(CircleShape)
                         .background(if (showSettings) palette.goldSoft else palette.surface)
                         .border(1.dp, if (showSettings) palette.gold else palette.border, CircleShape)
                         .clickable { showSettings = !showSettings }
-                        .padding(horizontal = 10.dp),
+                        .padding(horizontal = 9.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
                         text = if (timerSeconds > 0) "${timerSeconds}s · 设置" else "不限时 · 设置",
                         color = if (showSettings) palette.gold else palette.inkSec,
-                        fontSize = 11.5.sp,
+                        fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold,
                         style = TextStyle(fontFeatureSettings = "tnum")
                     )
@@ -2260,6 +2634,7 @@ private fun FinalCheckTwoPhaseScreen(
             }
         }
 
+        val reviewEntry = if (inSession) reviewIndex?.let { history.getOrNull(it) } else null
         if (!inSession) {
             // 终检概览 & 24h 冷冻队列视图
             LazyColumn(
@@ -2327,6 +2702,8 @@ private fun FinalCheckTwoPhaseScreen(
                                     day2LockedCount = 0
                                     graduatedCount = 0
                                     resetCount = 0
+                                    history = emptyList()
+                                    reviewIndex = null
                                     inSession = true
                                 },
                             contentAlignment = Alignment.Center
@@ -2407,6 +2784,115 @@ private fun FinalCheckTwoPhaseScreen(
                     }
                 }
             }
+        } else if (reviewEntry != null) {
+            val rWord = reviewEntry.word
+            val rQuestion = reviewEntry.question
+            val isPhase1Rev = rQuestion.stage != 2
+            val isSpeaking = playingWordId == rWord.id
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    reviewEntry.stageBadge?.let {
+                        HubSmallTag(text = it, bg = palette.goldSoft, border = palette.goldBorder, fg = palette.gold)
+                    }
+                    reviewEntry.phaseBadge?.let {
+                        HubSmallTag(text = it, bg = palette.subtle, border = palette.border, fg = palette.inkSec)
+                    }
+                }
+
+                RealWordInspectCard(
+                    item = rWord,
+                    badgeLabel = "回顾原词 · #${reviewIndex!! + 1}",
+                    badgeSoft = palette.goldSoft,
+                    badgeBorder = palette.goldBorder,
+                    badgeFg = palette.gold,
+                    isSpeaking = isSpeaking,
+                    onSpeak = onSpeak,
+                    palette = palette
+                )
+
+                DrillChoicesInspectionList(
+                    choices = rQuestion.choices,
+                    optionKeys = if (isPhase1Rev) listOf("A", "B", "C", "D", "E") else listOf("A", "B", "C", "D"),
+                    isMonoChoices = !isPhase1Rev,
+                    isAnswered = true,
+                    selectedIdx = reviewEntry.selectedIdx,
+                    inspectedIdx = reviewInspectedChoiceIdx,
+                    playingWordId = playingWordId,
+                    onSpeak = onSpeak,
+                    onOptionClick = { idx ->
+                        reviewInspectedChoiceIdx = if (reviewInspectedChoiceIdx == idx) null else idx
+                    },
+                    palette = palette
+                )
+
+                val bannerBg = if (reviewEntry.isCorrect) palette.greenSoft else palette.redSoft
+                val bannerBorder = if (reviewEntry.isCorrect) palette.greenBorder else palette.redBorder
+                val bannerFg = if (reviewEntry.isCorrect) palette.green else palette.red
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(bannerBg)
+                        .border(1.dp, bannerBorder, RoundedCornerShape(10.dp))
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                ) {
+                    Text(
+                        text = reviewEntry.feedbackText,
+                        color = bannerFg,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        lineHeight = 18.sp
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    if (reviewIndex!! < history.lastIndex) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(44.dp)
+                                .clip(CircleShape)
+                                .background(palette.surface)
+                                .border(1.dp, palette.border, CircleShape)
+                                .clickable { reviewIndex = reviewIndex!! + 1 },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "下一回顾",
+                                color = palette.ink,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .weight(1.3f)
+                            .height(44.dp)
+                            .clip(CircleShape)
+                            .background(palette.ink)
+                            .clickable { reviewIndex = null },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = if (currentWord != null) "返回当前题" else "查看本轮结果",
+                            color = palette.pageBg,
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
         } else if (currentWord == null || activeQuestion == null) {
             CompletionFlatState(
                 badgeText = "本轮阅读终检完成",
@@ -2431,6 +2917,7 @@ private fun FinalCheckTwoPhaseScreen(
             val posText = norm.pos.ifBlank { currentWord.pos.ifBlank { currentWord.partOfSpeech } }.trim()
             val cnText = norm.meaning.ifBlank { currentWord.meaning }.ifBlank { activeQuestion.promptText }
             val optionKeys = if (isPhase1) listOf("A", "B", "C", "D", "E") else listOf("A", "B", "C", "D")
+            val isSpeaking = playingWordId == currentWord.id
 
             Column(
                 modifier = Modifier
@@ -2440,7 +2927,7 @@ private fun FinalCheckTwoPhaseScreen(
                     .padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                // 阶段条 & 限时进度条
+                // 阶段条
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -2496,6 +2983,10 @@ private fun FinalCheckTwoPhaseScreen(
                         .clip(RoundedCornerShape(12.dp))
                         .background(palette.surface)
                         .border(1.dp, palette.border, RoundedCornerShape(12.dp))
+                        .clickable {
+                            if (isAnswered) autoAdvancePaused = true
+                            if (isPhase1) onSpeak(currentWord)
+                        }
                         .padding(14.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
@@ -2546,14 +3037,16 @@ private fun FinalCheckTwoPhaseScreen(
 
                     if (isPhase1) {
                         Spacer(modifier = Modifier.width(10.dp))
-                        val isSpeaking = playingWordId == currentWord.id
                         Box(
                             modifier = Modifier
                                 .size(36.dp)
                                 .clip(CircleShape)
                                 .background(if (isSpeaking) palette.goldSoft else palette.pageBg)
                                 .border(1.dp, if (isSpeaking) palette.gold else palette.border, CircleShape)
-                                .clickable { onSpeak(currentWord) },
+                                .clickable {
+                                    if (isAnswered) autoAdvancePaused = true
+                                    onSpeak(currentWord)
+                                },
                             contentAlignment = Alignment.Center
                         ) {
                             if (isSpeaking) {
@@ -2565,128 +3058,95 @@ private fun FinalCheckTwoPhaseScreen(
                     }
                 }
 
-                // 选项列表
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    activeQuestion.choices.forEachIndexed { idx, choice ->
-                        val isChosenWrong = isAnswered && idx == selectedIdx && !choice.isCorrect
-                        val isRevealCorrect = isAnswered && choice.isCorrect
-                        val rowBg = when {
-                            isRevealCorrect -> palette.greenSoft
-                            isChosenWrong -> palette.redSoft
-                            else -> palette.surface
-                        }
-                        val rowBorder = when {
-                            isRevealCorrect -> palette.green
-                            isChosenWrong -> palette.red
-                            else -> palette.border
-                        }
-                        val rowFg = when {
-                            isRevealCorrect -> palette.green
-                            isChosenWrong -> palette.red
-                            else -> palette.ink
-                        }
-                        val keyBg = when {
-                            isRevealCorrect -> palette.green
-                            isChosenWrong -> palette.red
-                            else -> palette.subtle
-                        }
-                        val keyFg = when {
-                            isRevealCorrect -> palette.greenInk
-                            isChosenWrong -> Color.White
-                            else -> palette.inkSec
-                        }
-
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(rowBg)
-                                .border(1.dp, rowBorder, RoundedCornerShape(10.dp))
-                                .clickable(enabled = !isAnswered) {
-                                    selectedIdx = idx
-                                    if (isPhase1) {
-                                        lastWasNoneTrap = activeQuestion.isNoneTrap
-                                    }
-                                    if (choice.isCorrect) {
-                                        isAnswered = true
-                                        isPhaseSuccess = true
-                                        isTimeout = false
-                                        if (!isPhase1) {
-                                            // 2/2 汉译英通过：才真正写入 Day 2 再锁 24h 或 Day 3 毕业标熟！
-                                            val now = System.currentTimeMillis()
-                                            if (isDay3) {
-                                                graduatedCount += 1
-                                                ReadingMistakeRepository.markWordResolved(context, wordbookId, currentWord.word)
-                                                scope.launch {
-                                                    val updated = repository.updateWordDualTrack(wordbookId, currentWord.id) { item ->
-                                                        item.copy(
-                                                            stage1Done = true,
-                                                            stage2Done = true,
-                                                            finalStreak = 2,
-                                                            studyStatus = 3,
-                                                            unlockAt = 0L,
-                                                            lastStudiedTime = now
-                                                        )
-                                                    }
-                                                    if (updated.isNotEmpty()) {
-                                                        latestSnapshot = updated
-                                                        onWordsUpdated(updated)
-                                                    }
-                                                }
-                                            } else {
-                                                day2LockedCount += 1
-                                                val nextLock = DualTrackQuizEngine.lock24HoursMillis(now)
-                                                scope.launch {
-                                                    val updated = repository.updateWordDualTrack(wordbookId, currentWord.id) { item ->
-                                                        item.copy(
-                                                            stage1Done = true,
-                                                            stage2Done = true,
-                                                            finalStreak = 1,
-                                                            unlockAt = nextLock,
-                                                            lastStudiedTime = now
-                                                        )
-                                                    }
-                                                    if (updated.isNotEmpty()) {
-                                                        latestSnapshot = updated
-                                                        onWordsUpdated(updated)
-                                                    }
-                                                }
+                // 选项列表（答后点击任意选项可暂停自动跳转并查看该选项真实单词与释义）
+                DrillChoicesInspectionList(
+                    choices = activeQuestion.choices,
+                    optionKeys = optionKeys,
+                    isMonoChoices = !isPhase1,
+                    isAnswered = isAnswered,
+                    selectedIdx = selectedIdx,
+                    inspectedIdx = inspectedChoiceIdx,
+                    playingWordId = playingWordId,
+                    onSpeak = onSpeak,
+                    onOptionClick = { idx ->
+                        if (!isAnswered) {
+                            val choice = activeQuestion.choices[idx]
+                            selectedIdx = idx
+                            if (isPhase1) {
+                                lastWasNoneTrap = activeQuestion.isNoneTrap
+                            }
+                            if (choice.isCorrect) {
+                                isAnswered = true
+                                isPhaseSuccess = true
+                                isTimeout = false
+                                val stageLabel = if (isDay3) "Day 3 毕业关" else "Day 2 终检"
+                                val phaseLabel = if (isPhase1) "1/2 英译汉" else "2/2 汉译英"
+                                val okFeedback = when {
+                                    isPhase1 -> "1/2 英译汉通过 · 进入 2/2 汉译英"
+                                    isDay3 -> "Day 3 毕业关全对 · 正式记为「已标熟 (R)」"
+                                    else -> "Day 2 终检全对 · 已再次锁定 24h，等待 Day 3 毕业关"
+                                }
+                                history = history + QuizHistoryItem(
+                                    word = currentWord,
+                                    question = activeQuestion,
+                                    selectedIdx = idx,
+                                    isCorrect = true,
+                                    isTimeout = false,
+                                    feedbackText = okFeedback,
+                                    stageBadge = stageLabel,
+                                    phaseBadge = phaseLabel
+                                )
+                                if (!isPhase1) {
+                                    val now = System.currentTimeMillis()
+                                    if (isDay3) {
+                                        graduatedCount += 1
+                                        ReadingMistakeRepository.markWordResolved(context, wordbookId, currentWord.word)
+                                        pendingPersistJob = scope.launch {
+                                            val updated = repository.updateWordDualTrack(wordbookId, currentWord.id) { item ->
+                                                item.copy(
+                                                    stage1Done = true,
+                                                    stage2Done = true,
+                                                    finalStreak = 2,
+                                                    studyStatus = 3,
+                                                    unlockAt = 0L,
+                                                    lastStudiedTime = now
+                                                )
+                                            }
+                                            if (updated.isNotEmpty()) {
+                                                latestSnapshot = updated
+                                                onWordsUpdated(updated)
                                             }
                                         }
                                     } else {
-                                        commitFinalFail(currentWord, activeQuestion, choice.text, timeout = false)
+                                        day2LockedCount += 1
+                                        val nextLock = DualTrackQuizEngine.lock24HoursMillis(now)
+                                        pendingPersistJob = scope.launch {
+                                            val updated = repository.updateWordDualTrack(wordbookId, currentWord.id) { item ->
+                                                item.copy(
+                                                    stage1Done = true,
+                                                    stage2Done = true,
+                                                    finalStreak = 1,
+                                                    unlockAt = nextLock,
+                                                    lastStudiedTime = now
+                                                )
+                                            }
+                                            if (updated.isNotEmpty()) {
+                                                latestSnapshot = updated
+                                                onWordsUpdated(updated)
+                                            }
+                                        }
                                     }
                                 }
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(22.dp)
-                                    .clip(RoundedCornerShape(5.dp))
-                                    .background(keyBg),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = optionKeys.getOrElse(idx) { "${idx + 1}" },
-                                    color = keyFg,
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    fontFamily = FontFamily.Monospace
-                                )
+                            } else {
+                                commitFinalFail(currentWord, activeQuestion, idx, choice.text, timeout = false)
                             }
-                            Text(
-                                text = choice.text,
-                                color = rowFg,
-                                fontSize = if (isPhase1) 13.5.sp else 14.5.sp,
-                                fontFamily = if (isPhase1) FontFamily.Default else FontFamily.Monospace,
-                                fontWeight = if (isRevealCorrect || isChosenWrong) FontWeight.Bold else FontWeight.Medium,
-                                modifier = Modifier.weight(1f)
-                            )
+                        } else {
+                            autoAdvancePaused = true
+                            inspectedChoiceIdx = if (inspectedChoiceIdx == idx) null else idx
                         }
-                    }
-                }
+                    },
+                    palette = palette
+                )
 
                 if (isAnswered) {
                     val bannerBg = if (isPhaseSuccess) palette.greenSoft else palette.redSoft
@@ -2700,7 +3160,7 @@ private fun FinalCheckTwoPhaseScreen(
                     }
                     val feedbackText = when {
                         isPhaseSuccess && isPhase1 ->
-                            "1/2 英译汉通过 · 点击下方按钮开启 2/2 汉译英"
+                            "1/2 英译汉通过 · 进入 2/2 汉译英"
                         isPhaseSuccess && !isPhase1 && isDay3 ->
                             "Day 3 毕业关全对 · 正式记为「已标熟 (R)」"
                         isPhaseSuccess && !isPhase1 ->
@@ -2709,63 +3169,368 @@ private fun FinalCheckTwoPhaseScreen(
                             "${if (isTimeout) "已超时" else "回答错误"} · 终检进度清零，已打回「在学词书」并记入「错题集合」（正解：$answerText）"
                     }
 
-                    Box(
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(10.dp))
                             .background(bannerBg)
                             .border(1.dp, bannerBorder, RoundedCornerShape(10.dp))
-                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text(
-                            text = feedbackText,
+                            text = if (isPhaseSuccess && !autoAdvancePaused) "$feedbackText · 自动跳转中" else feedbackText,
                             color = bannerFg,
                             fontSize = 12.5.sp,
                             fontWeight = FontWeight.Medium,
-                            lineHeight = 18.sp
+                            lineHeight = 18.sp,
+                            modifier = Modifier.weight(1f)
                         )
+                        if (isPhaseSuccess && !autoAdvancePaused) {
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Box(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(palette.surface)
+                                    .border(1.dp, bannerBorder, CircleShape)
+                                    .clickable { autoAdvancePaused = true }
+                                    .padding(horizontal = 9.dp, vertical = 4.dp)
+                            ) {
+                                Text(
+                                    text = "暂停细看",
+                                    color = bannerFg,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
                     }
 
-                    val isLastWord = cursor + 1 >= sessionWords.size
-                    val ctaText = when {
-                        isPhaseSuccess && isPhase1 -> "进入 2/2 汉译英"
-                        isLastWord -> "完成终检"
-                        else -> "下一词"
-                    }
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(44.dp)
-                            .clip(CircleShape)
-                            .background(if (isPhaseSuccess) palette.green else palette.ink)
-                            .clickable {
-                                if (isPhaseSuccess && isPhase1) {
-                                    phase = 2
-                                } else if (isLastWord) {
-                                    scope.launch {
-                                        val fresh = repository.getWords(wordbookId)
-                                        val finalList = fresh.ifEmpty { latestSnapshot }
-                                        latestSnapshot = finalList
-                                        cursor += 1
-                                        onStageFinished(finalList)
-                                    }
-                                } else {
-                                    cursor += 1
-                                    phase = 1
-                                }
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = ctaText,
-                            color = if (isPhaseSuccess) palette.greenInk else palette.pageBg,
-                            fontSize = 13.5.sp,
-                            fontWeight = FontWeight.SemiBold
+                    if (!isPhaseSuccess || autoAdvancePaused) {
+                        RealWordInspectCard(
+                            item = currentWord,
+                            badgeLabel = "真实词条对照",
+                            badgeSoft = palette.goldSoft,
+                            badgeBorder = palette.goldBorder,
+                            badgeFg = palette.gold,
+                            isSpeaking = isSpeaking,
+                            onSpeak = onSpeak,
+                            palette = palette
                         )
+
+                        val isLastWord = cursor + 1 >= sessionWords.size
+                        val ctaText = when {
+                            isPhaseSuccess && isPhase1 -> "进入 2/2 汉译英"
+                            isLastWord -> "完成终检"
+                            else -> "下一词"
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(44.dp)
+                                .clip(CircleShape)
+                                .background(if (isPhaseSuccess) palette.green else palette.ink)
+                                .clickable {
+                                    if (isPhaseSuccess && isPhase1) {
+                                        phase = 2
+                                    } else if (isLastWord) {
+                                        scope.launch {
+                                            pendingPersistJob?.join()
+                                            val fresh = repository.getWords(wordbookId)
+                                            val finalList = fresh.ifEmpty { latestSnapshot }
+                                            latestSnapshot = finalList
+                                            cursor += 1
+                                            onStageFinished(finalList)
+                                        }
+                                    } else {
+                                        cursor += 1
+                                        phase = 1
+                                    }
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = ctaText,
+                                color = if (isPhaseSuccess) palette.greenInk else palette.pageBg,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun DrillChoicesInspectionList(
+    choices: List<com.k2fsa.sherpa.onnx.dictation.engine.QuizChoice>,
+    optionKeys: List<String>,
+    isMonoChoices: Boolean,
+    isAnswered: Boolean,
+    selectedIdx: Int,
+    inspectedIdx: Int?,
+    playingWordId: String?,
+    onSpeak: (WordItem) -> Unit,
+    onOptionClick: (Int) -> Unit,
+    palette: ReadingHubPalette
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (isAnswered) {
+            Text(
+                text = "点击任意选项可查看真实单词、释义与发音",
+                color = palette.inkMuted,
+                fontSize = 11.sp
+            )
+        }
+        choices.forEachIndexed { idx, choice ->
+            val isChosenWrong = isAnswered && idx == selectedIdx && !choice.isCorrect
+            val isRevealCorrect = isAnswered && choice.isCorrect
+            val isInspected = isAnswered && inspectedIdx == idx
+            val rowBg = when {
+                isRevealCorrect -> palette.greenSoft
+                isChosenWrong -> palette.redSoft
+                isInspected -> palette.goldSoft
+                else -> palette.surface
+            }
+            val rowBorder = when {
+                isRevealCorrect -> palette.green
+                isChosenWrong -> palette.red
+                isInspected -> palette.gold
+                else -> palette.border
+            }
+            val rowFg = when {
+                isRevealCorrect -> palette.green
+                isChosenWrong -> palette.red
+                else -> palette.ink
+            }
+            val keyBg = when {
+                isRevealCorrect -> palette.green
+                isChosenWrong -> palette.red
+                isInspected -> palette.gold
+                else -> palette.subtle
+            }
+            val keyFg = when {
+                isRevealCorrect -> palette.greenInk
+                isChosenWrong -> Color.White
+                isInspected -> palette.goldInk
+                else -> palette.inkSec
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(rowBg)
+                        .border(1.dp, rowBorder, RoundedCornerShape(10.dp))
+                        .clickable { onOptionClick(idx) }
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(22.dp)
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(keyBg),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = optionKeys.getOrElse(idx) { "${idx + 1}" },
+                            color = keyFg,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace
+                        )
+                    }
+                    Text(
+                        text = choice.text,
+                        color = rowFg,
+                        fontSize = if (isMonoChoices) 14.5.sp else 13.5.sp,
+                        fontFamily = if (isMonoChoices) FontFamily.Monospace else FontFamily.Default,
+                        fontWeight = if (isRevealCorrect || isChosenWrong || isInspected) FontWeight.Bold else FontWeight.Medium,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (isAnswered) {
+                        Text(
+                            text = if (isInspected) "收起" else "看词条",
+                            color = if (isInspected) palette.gold else palette.inkMuted,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                }
+
+                if (isInspected) {
+                    val keyLabel = optionKeys.getOrElse(idx) { "${idx + 1}" }
+                    val item = choice.wordItem
+                    val tagText = when {
+                        choice.isNoneOption -> "原词真义 · 选项 $keyLabel"
+                        choice.isCorrect -> "正确词条 · 选项 $keyLabel"
+                        else -> "干扰词条 · 选项 $keyLabel"
+                    }
+                    if (item != null) {
+                        RealWordInspectCard(
+                            item = item,
+                            badgeLabel = tagText,
+                            badgeSoft = if (choice.isCorrect) palette.greenSoft else palette.subtle,
+                            badgeBorder = if (choice.isCorrect) palette.greenBorder else palette.border,
+                            badgeFg = if (choice.isCorrect) palette.green else palette.inkSec,
+                            isSpeaking = playingWordId == item.id,
+                            onSpeak = onSpeak,
+                            palette = palette
+                        )
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(palette.subtle)
+                                .border(1.dp, palette.border, RoundedCornerShape(10.dp))
+                                .padding(horizontal = 12.dp, vertical = 9.dp)
+                        ) {
+                            Text(
+                                text = "内置短语干扰项：${choice.text}",
+                                color = palette.inkSec,
+                                fontSize = 12.sp
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RealWordInspectCard(
+    item: WordItem,
+    badgeLabel: String,
+    badgeSoft: Color,
+    badgeBorder: Color,
+    badgeFg: Color,
+    isSpeaking: Boolean,
+    onSpeak: (WordItem) -> Unit,
+    palette: ReadingHubPalette
+) {
+    val norm = remember(item.id, item.meaning, item.pos) {
+        DatabasePosNormalizer.normalizeWordItem(item, dbLookupFallback = false)
+    }
+    val posText = norm.pos.ifBlank { item.pos.ifBlank { item.partOfSpeech } }.trim()
+    val cnText = norm.meaning.ifBlank { item.meaning }.trim()
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(palette.surface)
+            .border(1.dp, palette.border, RoundedCornerShape(12.dp))
+            .clickable { onSpeak(item) }
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            HubSmallTag(text = badgeLabel, bg = badgeSoft, border = badgeBorder, fg = badgeFg)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = item.word,
+                    color = if (isSpeaking) palette.gold else palette.ink,
+                    fontSize = 16.5.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                if (item.phonetic.isNotBlank()) {
+                    Text(
+                        text = item.phonetic.trim(),
+                        color = palette.inkMuted,
+                        fontSize = 12.sp,
+                        fontFamily = FontFamily.Monospace
+                    )
+                }
+            }
+            if (posText.isNotBlank() || cnText.isNotBlank()) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (posText.isNotBlank()) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(palette.subtle)
+                                .border(1.dp, palette.border, RoundedCornerShape(4.dp))
+                                .padding(horizontal = 5.dp, vertical = 1.dp)
+                        ) {
+                            Text(
+                                text = posText,
+                                color = palette.inkSec,
+                                fontSize = 10.5.sp,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                    Text(
+                        text = cnText.ifBlank { "暂无中文释义" },
+                        color = palette.inkSec,
+                        fontSize = 12.5.sp,
+                        lineHeight = 18.sp
+                    )
+                }
+            }
+        }
+        Spacer(modifier = Modifier.width(10.dp))
+        Box(
+            modifier = Modifier
+                .size(34.dp)
+                .clip(CircleShape)
+                .background(if (isSpeaking) palette.goldSoft else palette.pageBg)
+                .border(1.dp, if (isSpeaking) palette.gold else palette.border, CircleShape)
+                .clickable { onSpeak(item) },
+            contentAlignment = Alignment.Center
+        ) {
+            if (isSpeaking) {
+                HubAnimatedVoiceWave(color = palette.gold)
+            } else {
+                HubSpeakerIcon(color = palette.ink, size = 14.dp)
+            }
+        }
+    }
+}
+
+@Composable
+private fun PrevWordChip(
+    enabled: Boolean,
+    onClick: () -> Unit,
+    palette: ReadingHubPalette
+) {
+    Box(
+        modifier = Modifier
+            .height(26.dp)
+            .alpha(if (enabled) 1f else 0.36f)
+            .clip(CircleShape)
+            .background(palette.surface)
+            .border(1.dp, palette.border, CircleShape)
+            .clickable(enabled = enabled) { onClick() }
+            .padding(horizontal = 9.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = "‹ 上一词",
+            color = palette.ink,
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1
+        )
     }
 }
 
@@ -2966,6 +3731,9 @@ private fun SubPageHeader(
     rightBadge: String?,
     rightBadgePalette: Pair<Color, Color>,
     rightBadgeBorder: Color,
+    showPrevChip: Boolean = false,
+    prevChipEnabled: Boolean = false,
+    onPrevClick: () -> Unit = {},
     palette: ReadingHubPalette,
     onBack: () -> Unit
 ) {
@@ -2992,13 +3760,25 @@ private fun SubPageHeader(
                 overflow = TextOverflow.Ellipsis
             )
         }
-        if (rightBadge != null) {
-            HubSmallTag(
-                text = rightBadge,
-                bg = rightBadgePalette.first,
-                border = rightBadgeBorder,
-                fg = rightBadgePalette.second
-            )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            if (showPrevChip) {
+                PrevWordChip(
+                    enabled = prevChipEnabled,
+                    onClick = onPrevClick,
+                    palette = palette
+                )
+            }
+            if (rightBadge != null) {
+                HubSmallTag(
+                    text = rightBadge,
+                    bg = rightBadgePalette.first,
+                    border = rightBadgeBorder,
+                    fg = rightBadgePalette.second
+                )
+            }
         }
     }
 }

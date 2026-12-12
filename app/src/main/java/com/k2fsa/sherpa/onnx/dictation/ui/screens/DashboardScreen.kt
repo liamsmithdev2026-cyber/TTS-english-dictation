@@ -371,14 +371,14 @@ fun DashboardScreen(
                     onAddWordbook = onOpenImportWordbook,
                     onOpenDetail = onOpenWordbookDetail,
                     onOpenManage = { wb -> managingWordbook = wb },
-                    onOpenUnits = { wb ->
+                    onOpenUnits = onOpenWordbookDetail,
+                    onOpenProgressOverview = { wb ->
                         scope.launch {
                             pieDialogTargetWb = wb
                             pieDialogWords = repository.getWords(wb.id)
                             showUnitProgressPieDialog = true
                         }
                     },
-                    onChangeCover = safeLaunchCoverPicker,
                     onOpenTransfer = onOpenWordbookTransfer
                 )
             }

@@ -10,7 +10,8 @@ import kotlin.random.Random
 data class QuizChoice(
     val text: String,
     val isCorrect: Boolean,
-    val isNoneOption: Boolean = false
+    val isNoneOption: Boolean = false,
+    val wordItem: WordItem? = null
 )
 
 data class DualTrackQuestion(
@@ -437,7 +438,7 @@ object DualTrackQuizEngine {
         pool: List<WordItem>,
         count: Int,
         confusionHistory: Map<String, Set<String>>
-    ): List<String> {
+    ): List<Pair<String, WordItem?>> {
         val targetLower = target.word.trim().lowercase(Locale.US)
         val isPhrase = targetLower.contains(" ")
         val confusedSet = confusionHistory[targetLower].orEmpty()
@@ -448,7 +449,6 @@ object DualTrackQuizEngine {
                 it.id != target.id && cw.isNotEmpty() && cw != targetLower && (cw.contains(" ") == isPhrase)
             }
             .map { cand ->
-                val cw = cand.word.trim().lowercase(Locale.US)
                 val fullDisp = formatDisplayMeaning(cand)
                 val candBucket = extractPosBucket(fullDisp, cand.word)
                 Triple(cand, fullDisp, candBucket)
@@ -462,14 +462,14 @@ object DualTrackQuizEngine {
                 .sortedByDescending { (cand, _, _) ->
                     scorePhrasePair(targetLower, cand.word.trim().lowercase(Locale.US), confusedSet)
                 }
-                .map { it.second }
+                .map { it.second to (it.first as WordItem?) }
                 .take(count)
                 .toMutableList()
             if (picked.size < count) {
                 for ((_, fallbackMean) in CURATED_PHRASE_FALLBACKS) {
                     if (picked.size >= count) break
-                    if (fallbackMean != targetMeaningDisplay && fallbackMean !in picked) {
-                        picked.add(fallbackMean)
+                    if (fallbackMean != targetMeaningDisplay && picked.none { it.first == fallbackMean }) {
+                        picked.add(fallbackMean to null)
                     }
                 }
             }
@@ -498,8 +498,8 @@ object DualTrackQuizEngine {
         }
 
         return (samePosList + otherPosList)
-            .map { it.second }
-            .distinct()
+            .map { it.second to (it.first as WordItem?) }
+            .distinctBy { it.first }
             .take(count)
     }
 
@@ -557,9 +557,9 @@ object DualTrackQuizEngine {
         val isPhrase = target.word.trim().contains(" ")
         val distractors = getLookalikes(target, pool, 3, confusionHistory)
         val rawChoices = mutableListOf(
-            QuizChoice(text = target.word.trim(), isCorrect = true)
+            QuizChoice(text = target.word.trim(), isCorrect = true, wordItem = target)
         )
-        distractors.forEach { rawChoices.add(QuizChoice(text = it.word.trim(), isCorrect = false)) }
+        distractors.forEach { rawChoices.add(QuizChoice(text = it.word.trim(), isCorrect = false, wordItem = it)) }
         val fallbacks = if (isPhrase) {
             CURATED_PHRASE_FALLBACKS.map { it.first }
         } else {
@@ -645,16 +645,17 @@ object DualTrackQuizEngine {
         val isNoneTrap = canTrap && trapProbability > 0.0 && Random.nextDouble() < trapProbability
 
         val bodyChoices = if (isNoneTrap) {
-            distractors.take(4).map { QuizChoice(text = it, isCorrect = false) }.shuffled()
+            distractors.take(4).map { (disp, item) -> QuizChoice(text = disp, isCorrect = false, wordItem = item) }.shuffled()
         } else {
-            val picked = distractors.take(3).map { QuizChoice(text = it, isCorrect = false) }
-            (listOf(QuizChoice(text = targetMeaningDisplay, isCorrect = true)) + picked).shuffled()
+            val picked = distractors.take(3).map { (disp, item) -> QuizChoice(text = disp, isCorrect = false, wordItem = item) }
+            (listOf(QuizChoice(text = targetMeaningDisplay, isCorrect = true, wordItem = target)) + picked).shuffled()
         }
 
         val allChoices = bodyChoices + QuizChoice(
             text = NONE_OPTION_TEXT,
             isCorrect = isNoneTrap,
-            isNoneOption = true
+            isNoneOption = true,
+            wordItem = target
         )
 
         val (prompt, inflected) = if (useInflection) {

@@ -206,7 +206,7 @@ internal fun ActiveWordbookHeroStage(
     onOpenDetail: (Wordbook) -> Unit,
     onOpenManage: (Wordbook) -> Unit,
     onOpenUnits: (Wordbook) -> Unit,
-    onChangeCover: (String) -> Unit,
+    onOpenProgressOverview: (Wordbook) -> Unit,
     onOpenTransfer: () -> Unit
 ) {
     val palette = rememberDashboardPalette()
@@ -244,7 +244,7 @@ internal fun ActiveWordbookHeroStage(
                         onOpenDetail = { onOpenDetail(wb) },
                         onOpenManage = { onOpenManage(wb) },
                         onOpenUnits = { onOpenUnits(wb) },
-                        onChangeCover = { onChangeCover(wb.id) }
+                        onOpenProgressOverview = { onOpenProgressOverview(wb) }
                     )
                 }
             }
@@ -357,7 +357,7 @@ private fun HeroWordbookPageContent(
     onOpenDetail: () -> Unit,
     onOpenManage: () -> Unit,
     onOpenUnits: () -> Unit,
-    onChangeCover: () -> Unit
+    onOpenProgressOverview: () -> Unit
 ) {
     val coverBitmapState by produceState<Bitmap?>(initialValue = null, wb.coverUri) {
         value = withContext(Dispatchers.IO) {
@@ -489,7 +489,7 @@ private fun HeroWordbookPageContent(
                     wb = wb,
                     coverBitmap = coverBitmapState,
                     palette = palette,
-                    onClick = onChangeCover
+                    onClick = onOpenDetail
                 )
 
                 Column(
@@ -541,14 +541,21 @@ private fun HeroWordbookPageContent(
                 label = "heroProgress"
             )
 
-            Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable { onOpenProgressOverview() }
+                    .padding(vertical = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(7.dp)
+            ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "学习进度",
+                        text = "学习进度 ›",
                         color = palette.heroTextSecondary,
                         fontSize = 12.sp
                     )
@@ -654,21 +661,6 @@ private fun WordbookPortraitCover(
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
             )
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(bottom = 6.dp)
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(Color(0xFF181715).copy(alpha = 0.45f))
-                    .padding(horizontal = 8.dp, vertical = 2.dp)
-            ) {
-                Text(
-                    text = "换图",
-                    color = Color.White,
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Medium
-                )
-            }
         } else {
             // 默认杂志插画风格封面 (暖褐大地渐变 + 天体光斑)
             Canvas(modifier = Modifier.fillMaxSize()) {
@@ -714,16 +706,6 @@ private fun WordbookPortraitCover(
                         maxLines = 1
                     )
                 }
-            }
-            Box(
-                modifier = Modifier.align(Alignment.Center)
-            ) {
-                Text(
-                    text = "换图",
-                    color = Color.White.copy(alpha = 0.88f),
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
             }
         }
     }
