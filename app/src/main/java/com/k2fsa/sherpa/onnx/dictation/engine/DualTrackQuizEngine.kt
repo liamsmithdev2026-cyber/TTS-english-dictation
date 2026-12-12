@@ -2,7 +2,9 @@ package com.k2fsa.sherpa.onnx.dictation.engine
 
 import android.content.Context
 import com.k2fsa.sherpa.onnx.dictation.model.WordItem
+import java.text.SimpleDateFormat
 import java.util.Calendar
+import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.random.Random
@@ -54,6 +56,7 @@ object DualTrackQuizEngine {
     private const val KEY_TIMER_SECONDS = "reading_final_timer_seconds"
     private const val KEY_USE_INFLECTION = "reading_final_use_inflection"
     private const val KEY_DOWNGRADE_ON_FAIL = "reading_final_downgrade_on_fail"
+    private const val KEY_DAILY_FINAL_PREFIX = "reading_daily_final_done_"
 
     private const val NONE_OPTION_TEXT = "以上都不对（不在这 4 个选项中）"
 
@@ -179,6 +182,38 @@ object DualTrackQuizEngine {
     fun setDowngradeOnFail(context: Context, enabled: Boolean) {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit().putBoolean(KEY_DOWNGRADE_ON_FAIL, enabled).apply()
+    }
+
+    fun todayDateKey(nowMs: Long = System.currentTimeMillis()): String {
+        return SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(nowMs))
+    }
+
+    fun getTodayFinalCompletedIds(
+        context: Context,
+        wordbookId: String,
+        dateKey: String = todayDateKey()
+    ): Set<String> {
+        if (wordbookId.isBlank()) return emptySet()
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        return prefs.getStringSet("${KEY_DAILY_FINAL_PREFIX}${wordbookId}_$dateKey", emptySet())
+            ?.toSet()
+            ?: emptySet()
+    }
+
+    fun recordTodayFinalCompleted(
+        context: Context,
+        wordbookId: String,
+        wordId: String,
+        dateKey: String = todayDateKey()
+    ): Set<String> {
+        if (wordbookId.isBlank() || wordId.isBlank()) return emptySet()
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val key = "${KEY_DAILY_FINAL_PREFIX}${wordbookId}_$dateKey"
+        val next = (prefs.getStringSet(key, emptySet())?.toMutableSet() ?: mutableSetOf()).apply {
+            add(wordId)
+        }
+        prefs.edit().putStringSet(key, next).apply()
+        return next
     }
 
     fun classifyTrackOffline(word: String): String {
@@ -833,7 +868,11 @@ object DualTrackQuizEngine {
                 effectiveTrack(it) == TRACK_READ &&
                 it.unlockAt <= nowMs &&
                 it.finalStreak == 0
-        }
+        }.sortedWith(
+            compareBy<WordItem> { it.unlockAt }
+                .thenBy { it.lastStudiedTime }
+                .thenBy { it.id }
+        )
     }
 
     fun getDueDay3ReadingWords(words: List<WordItem>, nowMs: Long = System.currentTimeMillis()): List<WordItem> {
@@ -844,7 +883,11 @@ object DualTrackQuizEngine {
                 effectiveTrack(it) == TRACK_READ &&
                 it.unlockAt <= nowMs &&
                 it.finalStreak >= 1
-        }
+        }.sortedWith(
+            compareBy<WordItem> { it.unlockAt }
+                .thenBy { it.lastStudiedTime }
+                .thenBy { it.id }
+        )
     }
 
     fun getDueReadingFinalWords(words: List<WordItem>, nowMs: Long = System.currentTimeMillis()): List<WordItem> {
@@ -854,7 +897,12 @@ object DualTrackQuizEngine {
                 it.stage2Done &&
                 effectiveTrack(it) == TRACK_READ &&
                 it.unlockAt <= nowMs
-        }
+        }.sortedWith(
+            compareByDescending<WordItem> { it.finalStreak }
+                .thenBy { it.unlockAt }
+                .thenBy { it.lastStudiedTime }
+                .thenBy { it.id }
+        )
     }
 
     fun getFrozenReadingFinalWords(words: List<WordItem>, nowMs: Long = System.currentTimeMillis()): List<WordItem> {
@@ -864,7 +912,11 @@ object DualTrackQuizEngine {
                 it.stage2Done &&
                 effectiveTrack(it) == TRACK_READ &&
                 it.unlockAt > nowMs
-        }
+        }.sortedWith(
+            compareBy<WordItem> { it.unlockAt }
+                .thenByDescending { it.finalStreak }
+                .thenBy { it.id }
+        )
     }
 
     fun getPendingWriteWords(words: List<WordItem>): List<WordItem> {

@@ -253,9 +253,15 @@ fun DualTrackStudyScreen(
 
     var playingWordId by remember { mutableStateOf<String?>(null) }
     var playJob by remember { mutableStateOf<Job?>(null) }
+    var todayCompletedFinalIds by remember(currentWordbook?.id) {
+        val id = currentWordbook?.id.orEmpty()
+        mutableStateOf(DualTrackQuizEngine.getTodayFinalCompletedIds(context, id))
+    }
 
-    LaunchedEffect(activePage) {
+    LaunchedEffect(activePage, currentWordbook?.id) {
         nowMs = System.currentTimeMillis()
+        val id = currentWordbook?.id.orEmpty()
+        todayCompletedFinalIds = DualTrackQuizEngine.getTodayFinalCompletedIds(context, id, DualTrackQuizEngine.todayDateKey(nowMs))
         onFullScreenSubPageChange(activePage != ReadingTabPage.HOME)
     }
 
@@ -433,19 +439,39 @@ fun DualTrackStudyScreen(
         allReadingWords.filter { it.studyStatus == 3 }
     }
 
-    val totalPending = dueFinalWords.size + step2Words.size + step1Words.size
-    val heroPct = remember(totalPending, todayStudiedRWords.size, selectedUnitReadingWords, allReadingWords.size) {
+    val todayFinalDoneCount = todayCompletedFinalIds.size
+    val totalPending = dueFinalWords.size
+    val totalTodayDuePool = todayFinalDoneCount + dueFinalWords.size
+    val heroPct = remember(totalTodayDuePool, dueFinalWords.size, todayFinalDoneCount) {
         when {
-            allReadingWords.isEmpty() -> 0
-            totalPending == 0 -> 100
-            todayStudiedRWords.isNotEmpty() ->
-                ((todayStudiedRWords.size * 100f) / (todayStudiedRWords.size + totalPending)).toInt().coerceIn(1, 99)
-            selectedUnitReadingWords.isNotEmpty() -> {
-                val clearedStep1 = selectedUnitReadingWords.count { it.studyStatus == 3 || it.stage1Done }
-                ((clearedStep1 * 100f) / selectedUnitReadingWords.size).toInt().coerceIn(0, 99)
-            }
-            else -> 0
+            totalTodayDuePool == 0 -> 0
+            dueFinalWords.isEmpty() -> 100
+            else -> ((todayFinalDoneCount * 100f) / totalTodayDuePool).toInt().coerceIn(0, 99)
         }
+    }
+    val heroReviewTitle = when {
+        dueFinalWords.isNotEmpty() -> "今日待测 ${dueFinalWords.size} 词"
+        todayFinalDoneCount > 0 -> "今日待测已清零"
+        else -> "今日待测 0 词"
+    }
+    val heroReviewSubtitle = when {
+        dueFinalWords.isNotEmpty() -> when {
+            dueD3Words.isNotEmpty() && dueD2Words.isNotEmpty() ->
+                "先测 Day 3 (${dueD3Words.size}) · 后测 Day 2 (${dueD2Words.size}) · 最早优先"
+            dueD3Words.isNotEmpty() ->
+                "Day 3 毕业关 ${dueD3Words.size} 词 · 最早到期优先"
+            else ->
+                "Day 2 首次终检 ${dueD2Words.size} 词 · 最早到期优先"
+        }
+        todayFinalDoneCount > 0 -> if (frozenFinalWords.isNotEmpty()) {
+            "今日已完成 $todayFinalDoneCount 词 · ${frozenFinalWords.size} 词已锁等明天"
+        } else {
+            "今日 $todayFinalDoneCount 词到期终检已全部完成"
+        }
+        frozenFinalWords.isNotEmpty() -> {
+            "${frozenFinalWords.size} 词冷冻中 · 最早 ${DualTrackQuizEngine.formatRemainingUnlock(frozenFinalWords.first().unlockAt, nowMs)}"
+        }
+        else -> "暂无到期复测词 · 请先在在学词书学新词"
     }
 
     val unitStep1Ratio = remember(selectedUnitReadingWords, step1Words.size) {
@@ -473,36 +499,29 @@ fun DualTrackStudyScreen(
         }
     }
 
-    fun launchHeroPipeline() {
+    fun launchHeroFinalCheck() {
         nowMs = System.currentTimeMillis()
+        todayCompletedFinalIds = DualTrackQuizEngine.getTodayFinalCompletedIds(context, wbId, DualTrackQuizEngine.todayDateKey(nowMs))
         val latestDue = DualTrackQuizEngine.getDueReadingFinalWords(allReadingWords, nowMs)
-        val latestStep2 = DualTrackQuizEngine.getStep2ReadingWords(allReadingWords)
-        val latestStep1 = DualTrackQuizEngine.getStep1ReadingWords(selectedUnitReadingWords)
-
+        val latestFrozen = DualTrackQuizEngine.getFrozenReadingFinalWords(allReadingWords, nowMs)
+        pipelineActive = false
         when {
             latestDue.isNotEmpty() -> {
-                pipelineActive = true
                 finalCheckAutoStart = true
                 finalCheckSessionKey = System.nanoTime()
                 activePage = ReadingTabPage.FINAL_CHECK
             }
-            latestStep2.isNotEmpty() -> {
-                pipelineActive = true
-                step2SessionKey = System.nanoTime()
-                activePage = ReadingTabPage.STEP2_DRILL
+            latestFrozen.isNotEmpty() -> {
+                Toast.makeText(context, "今日暂无到期复测词，${latestFrozen.size} 词正在 24h 冷冻中", Toast.LENGTH_SHORT).show()
+                finalCheckAutoStart = false
+                finalCheckSessionKey = System.nanoTime()
+                activePage = ReadingTabPage.FINAL_CHECK
             }
-            latestStep1.isNotEmpty() -> {
-                pipelineActive = true
-                step1Session = Step1SessionSpec(
-                    key = System.nanoTime(),
-                    title = "$unitChipLabel · 英译汉",
-                    words = latestStep1,
-                    isMistakeReview = false
-                )
-                activePage = ReadingTabPage.STEP1_DRILL
+            todayCompletedFinalIds.isNotEmpty() -> {
+                Toast.makeText(context, "今日 ${todayCompletedFinalIds.size} 词到期终检已全部完成！", Toast.LENGTH_SHORT).show()
             }
             else -> {
-                Toast.makeText(context, "当前所选单元暂无待测 R 词", Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, "暂无到期复测词，请先在下方「在学词书」学习新词（锁 24h 后明天在此测）", Toast.LENGTH_SHORT).show()
             }
         }
     }
@@ -624,7 +643,7 @@ fun DualTrackStudyScreen(
                                     verticalArrangement = Arrangement.spacedBy(5.dp)
                                 ) {
                                     Text(
-                                        text = if (totalPending > 0) "今日待测 $totalPending 词" else "今日待测已清零",
+                                        text = heroReviewTitle,
                                         color = palette.heroText,
                                         fontSize = 17.sp,
                                         fontWeight = FontWeight.Bold,
@@ -634,7 +653,7 @@ fun DualTrackStudyScreen(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
-                                        text = heroUnitSubtitle,
+                                        text = heroReviewSubtitle,
                                         color = palette.heroMuted,
                                         fontSize = 12.sp,
                                         maxLines = 1,
@@ -643,13 +662,13 @@ fun DualTrackStudyScreen(
                                 }
                             }
 
-                            // 46.dp 纯金圆形播放键：点击按「到期终检 -> 待清汉译英 -> 选定单元英译汉」自动串联
+                            // 46.dp 纯金圆形播放键：仅测今日到期的阅读终检词（严格按 Day 3 最早先于 Day 2 顺序，支持中途退出续测）
                             Box(
                                 modifier = Modifier
                                     .size(46.dp)
                                     .clip(CircleShape)
                                     .background(palette.gold)
-                                    .clickable { launchHeroPipeline() },
+                                    .clickable { launchHeroFinalCheck() },
                                 contentAlignment = Alignment.Center
                             ) {
                                 HubPlayTriangleIcon(color = Color(0xFF141311), size = 17.dp)
@@ -1066,6 +1085,7 @@ fun DualTrackStudyScreen(
                 wordbookId = wbId,
                 sessionKey = finalCheckSessionKey,
                 autoStart = finalCheckAutoStart,
+                initialCompletedTodayCount = todayFinalDoneCount,
                 dueWords = dueFinalWords,
                 frozenWords = frozenFinalWords,
                 allPoolWords = allWords,
@@ -1078,6 +1098,13 @@ fun DualTrackStudyScreen(
                     allWords = it
                     nowMs = System.currentTimeMillis()
                 },
+                onFinalWordCompleted = { completedWordId ->
+                    todayCompletedFinalIds = DualTrackQuizEngine.recordTodayFinalCompleted(
+                        context = context,
+                        wordbookId = wbId,
+                        wordId = completedWordId
+                    )
+                },
                 onBack = {
                     pipelineActive = false
                     activePage = ReadingTabPage.HOME
@@ -1085,34 +1112,7 @@ fun DualTrackStudyScreen(
                 onStageFinished = { latestWords ->
                     allWords = latestWords
                     nowMs = System.currentTimeMillis()
-                    if (pipelineActive) {
-                        val latestR = latestWords.filter { DualTrackQuizEngine.effectiveTrack(it) == DualTrackQuizEngine.TRACK_READ }
-                        val nextStep2 = DualTrackQuizEngine.getStep2ReadingWords(latestR)
-                        val selIds = selectedReadingChapters.map { it.id }.toSet()
-                        val selNames = selectedReadingChapters.map { it.name.trim() }.toSet()
-                        val latestUnitR = if (selectedReadingChapters.isEmpty()) latestR else latestR.filter {
-                            selIds.contains(it.chapterId) || (it.chapterName.isNotBlank() && selNames.contains(it.chapterName.trim()))
-                        }
-                        val nextStep1 = DualTrackQuizEngine.getStep1ReadingWords(latestUnitR)
-                        when {
-                            nextStep2.isNotEmpty() -> {
-                                Toast.makeText(context, "阅读终检已清，自动进入汉译英", Toast.LENGTH_SHORT).show()
-                                step2SessionKey = System.nanoTime()
-                                activePage = ReadingTabPage.STEP2_DRILL
-                            }
-                            nextStep1.isNotEmpty() -> {
-                                Toast.makeText(context, "阅读终检已清，自动进入英译汉", Toast.LENGTH_SHORT).show()
-                                step1Session = Step1SessionSpec(
-                                    key = System.nanoTime(),
-                                    title = "$unitChipLabel · 英译汉",
-                                    words = nextStep1,
-                                    isMistakeReview = false
-                                )
-                                activePage = ReadingTabPage.STEP1_DRILL
-                            }
-                            else -> pipelineActive = false
-                        }
-                    }
+                    pipelineActive = false
                 }
             )
         }
@@ -2285,6 +2285,7 @@ private fun FinalCheckTwoPhaseScreen(
     wordbookId: String,
     sessionKey: Long,
     autoStart: Boolean,
+    initialCompletedTodayCount: Int,
     dueWords: List<WordItem>,
     frozenWords: List<WordItem>,
     allPoolWords: List<WordItem>,
@@ -2294,6 +2295,7 @@ private fun FinalCheckTwoPhaseScreen(
     palette: ReadingHubPalette,
     repository: WordbookRepository,
     onWordsUpdated: (List<WordItem>) -> Unit,
+    onFinalWordCompleted: (String) -> Unit,
     onBack: () -> Unit,
     onStageFinished: (List<WordItem>) -> Unit
 ) {
@@ -2305,7 +2307,9 @@ private fun FinalCheckTwoPhaseScreen(
     var showSettings by remember { mutableStateOf(false) }
 
     var inSession by remember(sessionKey) { mutableStateOf(autoStart && dueWords.isNotEmpty()) }
-    var sessionWords by remember(sessionKey) { mutableStateOf(dueWords.shuffled()) }
+    var sessionBaseCompletedCount by remember(sessionKey) { mutableIntStateOf(initialCompletedTodayCount) }
+    // 严格按「最早到期优先（Day 3 先于 Day 2，按解锁时间升序）」执行，绝不打乱，确保中途退出可无缝断点续测
+    var sessionWords by remember(sessionKey) { mutableStateOf(dueWords) }
     var cursor by remember(sessionKey) { mutableIntStateOf(0) }
     var phase by remember(sessionKey) { mutableIntStateOf(1) } // 1 = 英译汉 5选1, 2 = 汉译英 4选1
     var lastWasNoneTrap by remember(sessionKey) { mutableStateOf(false) }
@@ -2388,6 +2392,7 @@ private fun FinalCheckTwoPhaseScreen(
             wrongOptionText = wrongOption,
             isTimeout = timeout
         )
+        onFinalWordCompleted(target.id)
         val now = System.currentTimeMillis()
         pendingPersistJob = scope.launch {
             val updated = repository.updateWordDualTrack(wordbookId, target.id) { item ->
@@ -2451,6 +2456,8 @@ private fun FinalCheckTwoPhaseScreen(
 
     val dueD2Count = remember(dueWords) { dueWords.count { it.finalStreak == 0 } }
     val dueD3Count = remember(dueWords) { dueWords.count { it.finalStreak >= 1 } }
+    val dailyTotal = sessionBaseCompletedCount + sessionWords.size
+    val dailyCurrent = (sessionBaseCompletedCount + cursor + 1).coerceAtMost(dailyTotal)
     val canStepPrev = when (val rIdx = reviewIndex) {
         null -> history.isNotEmpty()
         else -> rIdx > 0
@@ -2506,7 +2513,7 @@ private fun FinalCheckTwoPhaseScreen(
                     val idxText = if (reviewIndex != null) {
                         "回顾 ${reviewIndex!! + 1}/${history.size}"
                     } else if (currentWord != null) {
-                        "${cursor + 1}/${sessionWords.size}"
+                        "$dailyCurrent/$dailyTotal"
                     } else null
                     if (idxText != null) {
                         HubSmallTag(
@@ -2696,7 +2703,8 @@ private fun FinalCheckTwoPhaseScreen(
                                 .clip(CircleShape)
                                 .background(palette.green)
                                 .clickable(enabled = canStart) {
-                                    sessionWords = dueWords.shuffled()
+                                    sessionBaseCompletedCount = initialCompletedTodayCount
+                                    sessionWords = dueWords
                                     cursor = 0
                                     phase = 1
                                     day2LockedCount = 0
@@ -2709,7 +2717,11 @@ private fun FinalCheckTwoPhaseScreen(
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
-                                text = if (canStart) "开始阅读终检 (${dueWords.size} 词)" else "今日暂无到期终检词汇",
+                                text = when {
+                                    !canStart -> "今日暂无到期终检词汇"
+                                    initialCompletedTodayCount > 0 -> "继续阅读终检 (剩 ${dueWords.size} 词 · 已测 $initialCompletedTodayCount 词)"
+                                    else -> "开始阅读终检 (${dueWords.size} 词 · 最早到期优先)"
+                                },
                                 color = palette.greenInk,
                                 fontSize = 13.5.sp,
                                 fontWeight = FontWeight.SemiBold,
@@ -2959,7 +2971,7 @@ private fun FinalCheckTwoPhaseScreen(
                         }
                     }
                     Text(
-                        text = "${cursor + 1}/${sessionWords.size}",
+                        text = "$dailyCurrent/$dailyTotal",
                         color = palette.inkSec,
                         fontSize = 12.sp,
                         fontFamily = FontFamily.Monospace,
@@ -3097,6 +3109,7 @@ private fun FinalCheckTwoPhaseScreen(
                                     phaseBadge = phaseLabel
                                 )
                                 if (!isPhase1) {
+                                    onFinalWordCompleted(currentWord.id)
                                     val now = System.currentTimeMillis()
                                     if (isDay3) {
                                         graduatedCount += 1
