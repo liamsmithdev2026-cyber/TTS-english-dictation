@@ -159,8 +159,8 @@ object TxtWordbookParser {
                     val formatted = PosAndMeaningFormatter.format(parsed.word, parsed.pos, parsed.meaning)
                     val resolvedTrack = when {
                         parsed.word.contains(" ") -> DualTrackQuizEngine.TRACK_WRITE
-                        parsed.explicitTrack != null -> parsed.explicitTrack
-                        else -> DualTrackQuizEngine.classifyTrackOffline(parsed.word)
+                        parsed.explicitTrack == DualTrackQuizEngine.TRACK_READ -> DualTrackQuizEngine.TRACK_READ
+                        else -> DualTrackQuizEngine.TRACK_WRITE
                     }
                     val baseItem = WordItem(
                         id = UUID.randomUUID().toString(),

@@ -1,0 +1,138 @@
+package com.k2fsa.sherpa.onnx.dictation.repository
+
+import android.content.Context
+import com.google.gson.Gson
+import com.google.gson.reflect.TypeToken
+import com.k2fsa.sherpa.onnx.dictation.engine.DatabasePosNormalizer
+import com.k2fsa.sherpa.onnx.dictation.model.WordItem
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.UUID
+
+data class ReadingMistakeRecord(
+    val id: String = UUID.randomUUID().toString(),
+    val wordbookId: String = "",
+    val wordId: String = "",
+    val word: String = "",
+    val pos: String = "",
+    val meaning: String = "",
+    val stage: Int = 1, // 1: 第1关英选汉, 2: 第2关形近词汉选英, 3: 阅读限时终检
+    val wrongOptionText: String = "",
+    val isTimeout: Boolean = false,
+    val timestamp: Long = System.currentTimeMillis(),
+    val dateKey: String = ""
+)
+
+/**
+ * 阅读轨专属错题持久化仓库 (reading_mistakes.json)
+ * 独立记录第 1 关、第 2 关及阅读终检中用户的误选/超时记录，与听写错题本物理隔离。
+ */
+object ReadingMistakeRepository {
+
+    private const val FILE_NAME = "reading_mistakes.json"
+    private val gson = Gson()
+    private val mutex = Mutex()
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private val _mistakesFlow = MutableStateFlow<List<ReadingMistakeRecord>>(emptyList())
+    val mistakesFlow: StateFlow<List<ReadingMistakeRecord>> = _mistakesFlow.asStateFlow()
+
+    @Volatile
+    private var initialized = false
+
+    fun getTodayDateKey(nowMs: Long = System.currentTimeMillis()): String {
+        return SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(nowMs))
+    }
+
+    suspend fun initialize(context: Context) = withContext(Dispatchers.IO) {
+        if (initialized) return@withContext
+        val appCtx = context.applicationContext
+        mutex.withLock {
+            if (initialized) return@withLock
+            val file = File(appCtx.filesDir, FILE_NAME)
+            val loaded = if (file.exists()) {
+                runCatching {
+                    val type = object : TypeToken<List<ReadingMistakeRecord>>() {}.type
+                    gson.fromJson<List<ReadingMistakeRecord>>(file.readText(), type) ?: emptyList()
+                }.getOrDefault(emptyList())
+            } else {
+                emptyList()
+            }
+            _mistakesFlow.value = loaded.sortedByDescending { it.timestamp }
+            initialized = true
+        }
+    }
+
+    fun recordMistake(
+        context: Context,
+        wordbookId: String,
+        wordItem: WordItem,
+        stage: Int,
+        wrongOptionText: String,
+        isTimeout: Boolean = false
+    ) {
+        if (wordbookId.isBlank() || wordItem.word.isBlank()) return
+        val appCtx = context.applicationContext
+        val now = System.currentTimeMillis()
+        val norm = DatabasePosNormalizer.normalizeWordItem(wordItem, dbLookupFallback = false)
+        val record = ReadingMistakeRecord(
+            id = UUID.randomUUID().toString(),
+            wordbookId = wordbookId,
+            wordId = wordItem.id,
+            word = wordItem.word.trim(),
+            pos = norm.pos.ifBlank { wordItem.pos.ifBlank { wordItem.partOfSpeech } }.trim(),
+            meaning = norm.meaning.ifBlank { wordItem.meaning }.trim(),
+            stage = stage,
+            wrongOptionText = if (isTimeout) "超时未选" else wrongOptionText.trim(),
+            isTimeout = isTimeout,
+            timestamp = now,
+            dateKey = getTodayDateKey(now)
+        )
+
+        val updated = (listOf(record) + _mistakesFlow.value).take(2000)
+        _mistakesFlow.value = updated
+
+        ioScope.launch {
+            mutex.withLock {
+                val file = File(appCtx.filesDir, FILE_NAME)
+                val existing = if (!initialized && file.exists()) {
+                    runCatching {
+                        val type = object : TypeToken<List<ReadingMistakeRecord>>() {}.type
+                        gson.fromJson<List<ReadingMistakeRecord>>(file.readText(), type) ?: emptyList()
+                    }.getOrDefault(emptyList())
+                } else {
+                    null
+                }
+                val toSave = if (existing != null) {
+                    initialized = true
+                    (listOf(record) + existing).take(2000)
+                } else {
+                    _mistakesFlow.value
+                }
+                _mistakesFlow.value = toSave
+                runCatching { file.writeText(gson.toJson(toSave)) }
+            }
+        }
+    }
+
+    suspend fun clearForWordbook(context: Context, wordbookId: String) = withContext(Dispatchers.IO) {
+        val appCtx = context.applicationContext
+        mutex.withLock {
+            val remaining = _mistakesFlow.value.filterNot { it.wordbookId == wordbookId }
+            _mistakesFlow.value = remaining
+            runCatching { File(appCtx.filesDir, FILE_NAME).writeText(gson.toJson(remaining)) }
+        }
+    }
+}

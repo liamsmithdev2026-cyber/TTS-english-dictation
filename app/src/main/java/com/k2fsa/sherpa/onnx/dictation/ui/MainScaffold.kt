@@ -53,6 +53,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.k2fsa.sherpa.onnx.R
+import com.k2fsa.sherpa.onnx.dictation.engine.DualTrackQuizEngine
 import com.k2fsa.sherpa.onnx.dictation.engine.ExternalTtsEngineManager
 import com.k2fsa.sherpa.onnx.dictation.engine.LexiconSqliteEngine
 import com.k2fsa.sherpa.onnx.dictation.engine.OfflineDictionaryEngine
@@ -64,6 +65,7 @@ import com.k2fsa.sherpa.onnx.dictation.model.Wordbook
 import com.k2fsa.sherpa.onnx.dictation.repository.DictationHistoryRepository
 import com.k2fsa.sherpa.onnx.dictation.repository.LexiconDatabaseRepository
 import com.k2fsa.sherpa.onnx.dictation.repository.NetworkAudioSettingsRepository
+import com.k2fsa.sherpa.onnx.dictation.repository.ReadingMistakeRepository
 import com.k2fsa.sherpa.onnx.dictation.repository.WordbookRepository
 import com.k2fsa.sherpa.onnx.dictation.ui.screens.AiErrorImportScreen
 import com.k2fsa.sherpa.onnx.dictation.ui.screens.DashboardScreen
@@ -113,6 +115,9 @@ fun MainScaffold(repository: WordbookRepository) {
 
     var selectedTab by remember { mutableIntStateOf(0) }
     var activeWordListWordbook by remember { mutableStateOf<Wordbook?>(null) }
+    var activeWordListTrackFilter by remember { mutableStateOf<String?>(null) }
+    var isDualTrackSubPageOpen by remember { mutableStateOf(false) }
+    var pendingReadingQuizLaunch by remember { mutableStateOf<Pair<String, List<WordItem>>?>(null) }
     var activeLearnedWordsTitle by remember { mutableStateOf<String?>(null) }
     var showSettingsHubScreen by remember { mutableStateOf(false) }
     var showVoiceSettingsScreen by remember { mutableStateOf(false) }
@@ -138,6 +143,7 @@ fun MainScaffold(repository: WordbookRepository) {
         ExternalTtsEngineManager.preloadFast(context)
         launch(kotlinx.coroutines.Dispatchers.IO) { repository.initialize() }
         launch(kotlinx.coroutines.Dispatchers.IO) { DictationHistoryRepository.initialize(context) }
+        launch(kotlinx.coroutines.Dispatchers.IO) { ReadingMistakeRepository.initialize(context) }
         launch(kotlinx.coroutines.Dispatchers.IO) { PromptTemplatesRepository.initialize(context) }
         launch(kotlinx.coroutines.Dispatchers.IO) { OfflineDictionaryEngine.init(context) }
         launch(kotlinx.coroutines.Dispatchers.IO) { LexiconDatabaseRepository.initialize(context) }
@@ -308,7 +314,10 @@ fun MainScaffold(repository: WordbookRepository) {
             WordListScreen(
                 wordbook = liveWordbook,
                 repository = repository,
-                onBack = { activeWordListWordbook = null },
+                onBack = {
+                    activeWordListWordbook = null
+                    activeWordListTrackFilter = null
+                },
                 onStartDictationSession = { config, words, startIndex, allWords, sessionMode ->
                     activeDictationSession = DictationSessionPayload(
                         config = config,
@@ -318,6 +327,13 @@ fun MainScaffold(repository: WordbookRepository) {
                         allWords = allWords,
                         sessionMode = sessionMode
                     )
+                },
+                trackFilter = activeWordListTrackFilter,
+                onStartReadingQuiz = { title, words ->
+                    activeWordListWordbook = null
+                    activeWordListTrackFilter = null
+                    selectedTab = 2
+                    pendingReadingQuizLaunch = title to words
                 }
             )
         } else {
@@ -334,7 +350,10 @@ fun MainScaffold(repository: WordbookRepository) {
                     when (selectedTab) {
                         0 -> DashboardScreen(
                             repository = repository,
-                            onOpenWordbookDetail = { wb -> activeWordListWordbook = wb },
+                            onOpenWordbookDetail = { wb ->
+                                activeWordListTrackFilter = null
+                                activeWordListWordbook = wb
+                            },
                             onOpenSettingsHub = { showSettingsHubScreen = true },
                             onOpenImportWordbook = { showImportWordbookScreen = true },
                             onOpenDataOverview = { showDataOverviewScreen = true },
@@ -342,7 +361,10 @@ fun MainScaffold(repository: WordbookRepository) {
                         )
                         1 -> WordbookHubScreen(
                             repository = repository,
-                            onOpenWordbookDetail = { wb -> activeWordListWordbook = wb },
+                            onOpenWordbookDetail = { wb ->
+                                activeWordListTrackFilter = DualTrackQuizEngine.TRACK_WRITE
+                                activeWordListWordbook = wb
+                            },
                             onStartDictationSession = { config, words, title ->
                                 val mode = if (title.contains("今日完成") || title == "今日完成" || title.contains("复习")) "DAILY_TASK" else "SEQUENTIAL"
                                 activeDictationSession = DictationSessionPayload(
@@ -374,7 +396,10 @@ fun MainScaffold(repository: WordbookRepository) {
                         )
                         2 -> DualTrackStudyScreen(
                             repository = repository,
-                            onOpenWordbookDetail = { wb -> activeWordListWordbook = wb },
+                            onOpenReadingWordList = { wb ->
+                                activeWordListTrackFilter = DualTrackQuizEngine.TRACK_READ
+                                activeWordListWordbook = wb
+                            },
                             onStartDictationSession = { config, words, title ->
                                 activeDictationSession = DictationSessionPayload(
                                     config = config,
@@ -383,19 +408,29 @@ fun MainScaffold(repository: WordbookRepository) {
                                     startIndex = 0,
                                     sessionMode = "SEQUENTIAL"
                                 )
-                            }
+                            },
+                            externalQuizLaunch = pendingReadingQuizLaunch,
+                            onConsumeExternalQuizLaunch = { pendingReadingQuizLaunch = null },
+                            onFullScreenSubPageChange = { isDualTrackSubPageOpen = it }
                         )
                     }
                 }
 
-                FloatingCapsuleBottomDock(
-                    selectedTab = selectedTab,
-                    onSelectTab = { selectedTab = it },
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .navigationBarsPadding()
-                        .padding(horizontal = 20.dp, vertical = 12.dp)
-                )
+                if (!(selectedTab == 2 && isDualTrackSubPageOpen)) {
+                    FloatingCapsuleBottomDock(
+                        selectedTab = selectedTab,
+                        onSelectTab = { nextTab ->
+                            selectedTab = nextTab
+                            if (nextTab != 2) {
+                                isDualTrackSubPageOpen = false
+                            }
+                        },
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .navigationBarsPadding()
+                            .padding(horizontal = 20.dp, vertical = 12.dp)
+                    )
+                }
             }
         }
 

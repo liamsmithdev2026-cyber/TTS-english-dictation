@@ -90,6 +90,7 @@ object DailyRecommendationEngine {
     ): DailyRecommendationPlan = withContext(Dispatchers.IO) {
         val currentWb = repository.currentWordbookFlow.value ?: return@withContext DailyRecommendationPlan()
         val allWords = repository.getWords(currentWb.id)
+            .filter { DualTrackQuizEngine.effectiveTrack(it) == DualTrackQuizEngine.TRACK_WRITE }
         if (allWords.isEmpty()) return@withContext DailyRecommendationPlan()
 
         val dailyProgress = DictationHistoryRepository.dailyProgressFlow.value
@@ -285,6 +286,7 @@ object DailyRecommendationEngine {
     ): List<TomorrowForecastItem> = withContext(Dispatchers.IO) {
         val currentWb = repository.currentWordbookFlow.value ?: return@withContext emptyList()
         val allWords = repository.getWords(currentWb.id)
+            .filter { DualTrackQuizEngine.effectiveTrack(it) == DualTrackQuizEngine.TRACK_WRITE }
         if (allWords.isEmpty()) return@withContext emptyList()
 
         val now = System.currentTimeMillis()

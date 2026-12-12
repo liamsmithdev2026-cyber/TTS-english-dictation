@@ -887,7 +887,7 @@ private fun DocumentUploadIcon(sizeDp: Int) {
 }
 
 @Composable
-private fun TerracottaStackedCardsIcon(sizeDp: Int) {
+internal fun TerracottaStackedCardsIcon(sizeDp: Int) {
     val isDark = LocalAppColors.current.isDark
     val frontFill = if (isDark) Color(0xFF281D1B) else Color.White
     Canvas(modifier = Modifier.size(sizeDp.dp)) {
@@ -949,7 +949,7 @@ private fun TerracottaStackedCardsIcon(sizeDp: Int) {
 }
 
 @Composable
-private fun SageSealCheckIcon(sizeDp: Int) {
+internal fun SageSealCheckIcon(sizeDp: Int) {
     Canvas(modifier = Modifier.size(sizeDp.dp)) {
         val w = size.width
         val h = size.height

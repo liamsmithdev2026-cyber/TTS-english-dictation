@@ -101,6 +101,7 @@ import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
 import com.k2fsa.sherpa.onnx.dictation.engine.DatabasePosNormalizer
 import com.k2fsa.sherpa.onnx.dictation.engine.DictionaryAudioFallback
+import com.k2fsa.sherpa.onnx.dictation.engine.DualTrackQuizEngine
 import com.k2fsa.sherpa.onnx.dictation.engine.SherpaTtsEngineManager
 import com.k2fsa.sherpa.onnx.dictation.model.ChapterInfo
 import com.k2fsa.sherpa.onnx.dictation.model.DictationConfig
@@ -216,7 +217,9 @@ fun WordListScreen(
     wordbook: Wordbook,
     repository: WordbookRepository,
     onBack: () -> Unit,
-    onStartDictationSession: (DictationConfig, List<WordItem>, Int, List<WordItem>, String) -> Unit
+    onStartDictationSession: (DictationConfig, List<WordItem>, Int, List<WordItem>, String) -> Unit,
+    trackFilter: String? = null,
+    onStartReadingQuiz: ((String, List<WordItem>) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -225,9 +228,12 @@ fun WordListScreen(
 
     val safeChapters = remember(wordbook.chapters) { wordbook.chapters }
     val safeWordbookTitle = wordbook.title.ifBlank { "在学词书" }
+    val filterStateKey = remember(wordbook.id, trackFilter) {
+        if (trackFilter.isNullOrBlank()) wordbook.id else "${wordbook.id}_$trackFilter"
+    }
 
-    val savedFilterState = remember(wordbook.id) {
-        WordListFilterStateStore.getFilterState(context, wordbook.id)
+    val savedFilterState = remember(filterStateKey) {
+        WordListFilterStateStore.getFilterState(context, filterStateKey)
     }
 
     var allWords by remember { mutableStateOf<List<WordItem>>(emptyList()) }
@@ -325,7 +331,7 @@ fun WordListScreen(
                 withContext(Dispatchers.IO) {
                     WordListFilterStateStore.saveLastSelectedWord(
                         context = context,
-                        wordbookId = wordbook.id,
+                        wordbookId = filterStateKey,
                         wordId = selectedAnchorWordId,
                         scrollIndex = idx,
                         scrollOffset = offset
@@ -334,10 +340,10 @@ fun WordListScreen(
             }
     }
 
-    LaunchedEffect(selectedChapterIds, selectedStatusIndex, currentSortOrder, selectedAnchorWordId) {
+    LaunchedEffect(selectedChapterIds, selectedStatusIndex, currentSortOrder, selectedAnchorWordId, filterStateKey) {
         WordListFilterStateStore.saveFilterState(
             context,
-            wordbook.id,
+            filterStateKey,
             WordListFilterState(
                 selectedChapterIds = selectedChapterIds,
                 selectedStudyStatus = selectedStatusIndex,
@@ -352,15 +358,20 @@ fun WordListScreen(
     fun reloadWords() {
         scope.launch {
             isLoading = true
-            allWords = repository.getWords(wordbook.id)
+            val raw = repository.getWords(wordbook.id)
+            allWords = if (trackFilter != null) {
+                raw.filter { DualTrackQuizEngine.effectiveTrack(it) == trackFilter }
+            } else {
+                raw
+            }
             isLoading = false
         }
     }
 
-    var hasScrolledToInitialAnchor by remember(wordbook.id) { mutableStateOf(false) }
+    var hasScrolledToInitialAnchor by remember(filterStateKey) { mutableStateOf(false) }
 
-    LaunchedEffect(wordbook.id, wordbook.chapters.size, wordbook.totalWords) {
-        val latestState = WordListFilterStateStore.getFilterState(context, wordbook.id)
+    LaunchedEffect(wordbook.id, wordbook.chapters.size, wordbook.totalWords, trackFilter) {
+        val latestState = WordListFilterStateStore.getFilterState(context, filterStateKey)
         selectedChapterIds = latestState.selectedChapterIds
         isUnitsClearedEmpty = false
         selectedStatusIndex = latestState.selectedStudyStatus.let { if (it in 0..4) it else 0 }
@@ -372,7 +383,7 @@ fun WordListScreen(
     }
 
     // 合并词书章节列表
-    val mergedChapters = remember(safeChapters, allWords) {
+    val mergedChapters = remember(safeChapters, allWords, trackFilter) {
         val result = mutableListOf<ChapterInfo>()
         val seenIds = mutableSetOf<String>()
         val seenNames = mutableSetOf<String>()
@@ -385,6 +396,7 @@ fun WordListScreen(
             if (seenIds.add(cid)) {
                 seenNames.add(cname.trim())
                 val list = byId[cid].takeUnless { it.isNullOrEmpty() } ?: byName[cname.trim()].orEmpty()
+                if (trackFilter != null && list.isEmpty()) continue
                 result.add(
                     ch.copy(
                         id = cid,
@@ -609,8 +621,31 @@ fun WordListScreen(
                     fontSize = 18.sp,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
                 )
+                if (trackFilter != null) {
+                    val isReadTrackBadge = trackFilter == DualTrackQuizEngine.TRACK_READ
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(if (isReadTrackBadge) Color(0xFFE8F3EE) else palette.goldTint)
+                            .border(
+                                1.dp,
+                                if (isReadTrackBadge) Color(0xFF2D6A4F).copy(alpha = 0.25f) else palette.goldBorder,
+                                RoundedCornerShape(6.dp)
+                            )
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            text = if (isReadTrackBadge) "阅读轨" else "听写轨",
+                            color = if (isReadTrackBadge) Color(0xFF2D6A4F) else palette.gold,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
+                        )
+                    }
+                }
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1028,7 +1063,7 @@ fun WordListScreen(
                                     selectedChapterIds = emptySet()
                                     searchQuery = ""
                                     selectedStatusIndex = 0
-                                    WordListFilterStateStore.clearFilter(context, wordbook.id)
+                                    WordListFilterStateStore.clearFilter(context, filterStateKey)
                                 }
                                 .padding(horizontal = 14.dp),
                             contentAlignment = Alignment.Center
@@ -1072,7 +1107,7 @@ fun WordListScreen(
                                 if (rememberPosition) {
                                     WordListFilterStateStore.saveLastSelectedWord(
                                         context = context,
-                                        wordbookId = wordbook.id,
+                                        wordbookId = filterStateKey,
                                         wordId = wordItem.id,
                                         scrollIndex = lazyListState.firstVisibleItemIndex,
                                         scrollOffset = lazyListState.firstVisibleItemScrollOffset
@@ -1151,7 +1186,8 @@ fun WordListScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            // 开始听写 (Primary)
+            // 开始听写 / 开始阅读闯关 (Primary)
+            val isReadQuizAction = trackFilter == DualTrackQuizEngine.TRACK_READ && onStartReadingQuiz != null
             Row(
                 modifier = Modifier
                     .weight(1.25f)
@@ -1161,9 +1197,23 @@ fun WordListScreen(
                     .border(1.dp, palette.primaryBtnBg, RoundedCornerShape(999.dp))
                     .clickable {
                         openPopover = null
-                        val targetWords = if (filteredWords.isNotEmpty()) filteredWords else allWords
+                        val targetWords = (if (filteredWords.isNotEmpty()) filteredWords else allWords)
+                            .let { list ->
+                                if (isReadQuizAction) list.filter { it.studyStatus != 3 }.ifEmpty { list } else list
+                            }
                         if (targetWords.isEmpty()) {
-                            Toast.makeText(context, "当前列表暂无单词可听写", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(
+                                context,
+                                if (isReadQuizAction) "当前列表暂无阅读单词" else "当前列表暂无单词可听写",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        } else if (isReadQuizAction) {
+                            val selectedChapterTitle = if (selectedChapterIds.size == 1) {
+                                mergedChapters.firstOrNull { selectedChapterIds.contains(it.id) }?.name ?: "阅读轨闯关"
+                            } else {
+                                "阅读轨闯关 (${targetWords.size} 词)"
+                            }
+                            onStartReadingQuiz?.invoke(selectedChapterTitle, targetWords)
                         } else {
                             showDictationSheet = true
                         }
@@ -1174,7 +1224,7 @@ fun WordListScreen(
                 DictPlayTriangleIcon(color = palette.primaryBtnInk)
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
-                    text = "开始听写",
+                    text = if (isReadQuizAction) "开始阅读闯关" else "开始听写",
                     color = palette.primaryBtnInk,
                     fontSize = 13.5.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -1351,7 +1401,11 @@ fun WordListScreen(
                                         old.copy(trackType = nextTrack, unlockAt = nextUnlock)
                                     }
                                     if (updated.isNotEmpty()) {
-                                        allWords = updated
+                                        allWords = if (trackFilter != null) {
+                                            updated.filter { DualTrackQuizEngine.effectiveTrack(it) == trackFilter }
+                                        } else {
+                                            updated
+                                        }
                                     } else {
                                         reloadWords()
                                     }

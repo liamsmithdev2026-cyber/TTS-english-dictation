@@ -76,6 +76,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import java.util.Calendar
 import com.k2fsa.sherpa.onnx.R
 import com.k2fsa.sherpa.onnx.dictation.engine.DailyRecommendationEngine
+import com.k2fsa.sherpa.onnx.dictation.engine.DualTrackQuizEngine
 import com.k2fsa.sherpa.onnx.dictation.engine.ExternalTtsEngineManager
 import com.k2fsa.sherpa.onnx.dictation.engine.RecommendationSummary
 import com.k2fsa.sherpa.onnx.dictation.engine.SherpaTtsEngineManager
@@ -184,6 +185,7 @@ internal object WordbookHubSnapshotCache {
             var masteryPool: List<WordItem> = emptyList()
             if (wb != null) {
                 val wbWords = repository.getWords(wb.id)
+                    .filter { DualTrackQuizEngine.effectiveTrack(it) == DualTrackQuizEngine.TRACK_WRITE }
                 remainingWords = wbWords.count { it.studyStatus != 3 }
                 val targetStreak = DisplaySettingsRepository.getTargetConsecutiveCorrect(context).coerceAtLeast(2)
                 masteryPool = filterMasteryPoolWords(wbWords, targetStreak)
