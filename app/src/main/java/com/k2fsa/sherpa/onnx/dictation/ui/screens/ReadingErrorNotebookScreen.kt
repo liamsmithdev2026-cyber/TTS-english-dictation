@@ -107,8 +107,8 @@ import java.nio.charset.StandardCharsets
 
 private enum class ReadingErrorFilterType(val label: String) {
     ALL("全部错题"),
-    STAGE1("第1关英选汉"),
-    STAGE2("第2关形近词"),
+    STAGE1("英译汉"),
+    STAGE2("汉译英"),
     FINAL("阅读终检")
 }
 
@@ -196,9 +196,9 @@ private data class ReadingMistakeEntryUi(
 )
 
 private fun ReadingMistakeRecord.stageTagLabel(): String = when (stage) {
-    1 -> "第1关"
-    2 -> "第2关"
-    else -> "终检"
+    1 -> "英译汉"
+    2 -> "汉译英"
+    else -> if (isTimeout) "终检超时" else "终检错"
 }
 
 private fun ReadingMistakeRecord.matches(filter: ReadingErrorFilterType, query: String): Boolean {
@@ -233,7 +233,6 @@ fun ReadingErrorNotebookScreen(
     val palette = remember(isDark) { readingErrorPalette(isDark) }
 
     val allMistakes by ReadingMistakeRepository.mistakesFlow.collectAsState()
-    val todayKey = remember { ReadingMistakeRepository.getTodayDateKey() }
 
     var selectedTab by remember { mutableIntStateOf(0) } // 0: 今日错题, 1: 历史累计
     var isSearchOpen by remember { mutableStateOf(false) }
@@ -278,10 +277,10 @@ fun ReadingErrorNotebookScreen(
         allMistakes.filter { it.wordbookId == wordbookId }
     }
 
-    val todayEntries = remember(bookMistakes, todayKey) {
+    val todayEntries = remember(bookMistakes) {
         val seen = mutableSetOf<String>()
         bookMistakes
-            .filter { it.dateKey == todayKey }
+            .filter { !it.resolved }
             .sortedByDescending { it.timestamp }
             .mapNotNull { rec ->
                 val dedupKey = "${rec.word.trim().lowercase()}_${rec.stage}"
@@ -552,7 +551,7 @@ fun ReadingErrorNotebookScreen(
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         Text(
-                            text = if (selectedTab == 0) "今日暂无阅读错题记录" else "暂无历史阅读错题记录",
+                            text = if (selectedTab == 0) "当前暂无待重刷的阅读错题" else "暂无历史阅读错题记录",
                             color = palette.inkMuted,
                             fontSize = 13.5.sp,
                             fontWeight = FontWeight.Medium,
@@ -560,7 +559,7 @@ fun ReadingErrorNotebookScreen(
                         )
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
-                            text = "在整组闯关或阅读限时终检中误选或超时的词会自动归档于此",
+                            text = "在英译汉、汉译英或阅读终检中答错/超时的 R 词会自动收录于此",
                             color = palette.inkMuted,
                             fontSize = 12.sp,
                             textAlign = TextAlign.Center
@@ -616,14 +615,14 @@ fun ReadingErrorNotebookScreen(
                             .border(1.dp, palette.primaryBg, CircleShape)
                             .clickable(enabled = hasPractice) {
                                 showFilterMenu = false
-                                onPracticeWords("阅读错题重练", activePracticeWords)
+                                onPracticeWords("错题专项重刷", activePracticeWords)
                             },
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)
                     ) {
                         ReadErrPlayIcon(palette.primaryInk)
                         Text(
-                            text = "重练错词 (${activePracticeWords.size})",
+                            text = "专项重刷 (${activePracticeWords.size})",
                             color = palette.primaryInk,
                             fontSize = 13.5.sp,
                             fontWeight = FontWeight.SemiBold,

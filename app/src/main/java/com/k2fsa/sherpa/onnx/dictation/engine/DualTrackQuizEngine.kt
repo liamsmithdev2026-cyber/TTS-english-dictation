@@ -189,8 +189,23 @@ object DualTrackQuizEngine {
     }
 
     fun effectiveTrack(item: WordItem): String {
-        if (item.word.trim().contains(" ")) return TRACK_WRITE
         return if (item.trackType.equals(TRACK_READ, ignoreCase = true)) TRACK_READ else TRACK_WRITE
+    }
+
+    fun lock24HoursMillis(nowMs: Long = System.currentTimeMillis()): Long {
+        return nowMs + 24L * 3600L * 1000L
+    }
+
+    fun formatRemainingUnlock(unlockAt: Long, nowMs: Long = System.currentTimeMillis()): String {
+        val diff = (unlockAt - nowMs).coerceAtLeast(0L)
+        val totalMinutes = (diff / 60_000L).coerceAtLeast(1L)
+        val hours = totalMinutes / 60L
+        val mins = totalMinutes % 60L
+        return when {
+            hours > 0L && mins > 0L -> "${hours}h ${mins}m 后解锁"
+            hours > 0L -> "${hours}h 后解锁"
+            else -> "${mins}m 后解锁"
+        }
     }
 
     fun nextMidnightMillis(nowMs: Long = System.currentTimeMillis()): Long {
@@ -792,13 +807,52 @@ object DualTrackQuizEngine {
         }
     }
 
+    fun getStep1ReadingWords(words: List<WordItem>): List<WordItem> {
+        return words.filter {
+            it.studyStatus != 3 &&
+                effectiveTrack(it) == TRACK_READ &&
+                !it.stage1Done
+        }
+    }
+
+    fun getStep2ReadingWords(words: List<WordItem>): List<WordItem> {
+        return words.filter {
+            it.studyStatus != 3 &&
+                effectiveTrack(it) == TRACK_READ &&
+                it.stage1Done &&
+                !it.stage2Done
+        }
+    }
+
+    fun getDueDay2ReadingWords(words: List<WordItem>, nowMs: Long = System.currentTimeMillis()): List<WordItem> {
+        return words.filter {
+            it.studyStatus != 3 &&
+                it.stage1Done &&
+                it.stage2Done &&
+                effectiveTrack(it) == TRACK_READ &&
+                it.unlockAt <= nowMs &&
+                it.finalStreak == 0
+        }
+    }
+
+    fun getDueDay3ReadingWords(words: List<WordItem>, nowMs: Long = System.currentTimeMillis()): List<WordItem> {
+        return words.filter {
+            it.studyStatus != 3 &&
+                it.stage1Done &&
+                it.stage2Done &&
+                effectiveTrack(it) == TRACK_READ &&
+                it.unlockAt <= nowMs &&
+                it.finalStreak >= 1
+        }
+    }
+
     fun getDueReadingFinalWords(words: List<WordItem>, nowMs: Long = System.currentTimeMillis()): List<WordItem> {
         return words.filter {
             it.studyStatus != 3 &&
                 it.stage1Done &&
                 it.stage2Done &&
                 effectiveTrack(it) == TRACK_READ &&
-                it.unlockAt in 1L..nowMs
+                it.unlockAt <= nowMs
         }
     }
 

@@ -595,23 +595,26 @@ class WordbookRepository(private val context: Context) {
                     it.dictationTotalCount
                 }
 
-                // 动态阈值校准：根据用户当前设置的【连续全对达标次数】自动校准终检池状态（跨书继承已标熟直入终检的词不受影响）
+                val resolvedTrack = (it.trackType as String?)?.uppercase()?.takeIf { t -> t == "READ" || t == "WRITE" } ?: "WRITE"
+
+                // 动态阈值校准仅作用于 W 听写轨，严格隔离 R 阅读轨防止终检池状态污染
                 val effectiveStreak = maxOf(it.seqCorrectStreak, it.consecutiveCorrectCount)
-                val isPollutedFinalCheck = (it.studyStatus == 2 || it.isInFinalCheck) && !it.isInheritedMasteryCheck && effectiveStreak < targetStreak
-                val shouldAutoEnterFinalCheck = it.studyStatus != 3 && effectiveStreak >= targetStreak
+                val isPollutedFinalCheck = resolvedTrack == "WRITE" && (it.studyStatus == 2 || it.isInFinalCheck) && !it.isInheritedMasteryCheck && effectiveStreak < targetStreak
+                val shouldAutoEnterFinalCheck = resolvedTrack == "WRITE" && it.studyStatus != 3 && effectiveStreak >= targetStreak
                 val safeStudyStatus = when {
                     it.studyStatus == 3 -> 3
+                    resolvedTrack == "READ" -> it.studyStatus.coerceIn(0, 1)
                     isPollutedFinalCheck -> 1
                     shouldAutoEnterFinalCheck -> 2
                     else -> it.studyStatus
                 }
                 val safeIsInFinalCheck = when {
-                    it.studyStatus == 3 -> false
+                    it.studyStatus == 3 || resolvedTrack == "READ" -> false
                     isPollutedFinalCheck -> false
                     shouldAutoEnterFinalCheck -> true
                     else -> it.isInFinalCheck
                 }
-                val safeInheritedFlag = if (safeStudyStatus == 3 || safeStudyStatus == 1) false else it.isInheritedMasteryCheck
+                val safeInheritedFlag = if (resolvedTrack == "READ" || safeStudyStatus == 3 || safeStudyStatus == 1) false else it.isInheritedMasteryCheck
 
                 WordItem(
                     id = if (it.id.isNullOrBlank()) "w_${wordbookId}_$idx" else it.id,
@@ -646,7 +649,7 @@ class WordbookRepository(private val context: Context) {
                     lastWrongPos = it.lastWrongPos ?: "",
                     lastWrongMeaning = it.lastWrongMeaning ?: "",
                     lastErrorExplanation = it.lastErrorExplanation ?: "",
-                    trackType = (it.trackType as String?)?.uppercase()?.takeIf { t -> t == "READ" || t == "WRITE" } ?: "WRITE",
+                    trackType = resolvedTrack,
                     stage1Done = it.stage1Done,
                     stage2Done = it.stage2Done,
                     hadMistake = it.hadMistake,

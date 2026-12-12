@@ -170,15 +170,9 @@ fun MasteryFinalCheckScreen(
     val cachedPool = remember(currentWbId) {
         WordbookHubSnapshotCache.get(currentWbId)?.masteryPoolWords.orEmpty()
     }
-    var allWbWords by remember(currentWbId) { mutableStateOf<List<WordItem>>(emptyList()) }
     var poolWords by remember(currentWbId) { mutableStateOf(cachedPool) }
     var isLoading by remember(currentWbId) {
         mutableStateOf(cachedPool.isEmpty() && currentWbId.isNotBlank())
-    }
-    var finalCheckTab by remember { mutableIntStateOf(0) } // 0 = 听写终检, 1 = 阅读终检
-
-    val dueReadingWords = remember(allWbWords) {
-        DualTrackQuizEngine.getDueReadingFinalWords(allWbWords)
     }
 
     var maskMode by remember { mutableStateOf(false) }
@@ -207,16 +201,15 @@ fun MasteryFinalCheckScreen(
 
     LaunchedEffect(currentWbId, effectiveTargetStreak) {
         if (currentWbId.isBlank()) {
-            allWbWords = emptyList()
             poolWords = emptyList()
             isLoading = false
         } else {
-            val (allLoaded, loaded) = withContext(Dispatchers.IO) {
-                val all = repository.getWords(currentWbId)
+            val loaded = withContext(Dispatchers.IO) {
+                val writeOnly = repository.getWords(currentWbId)
+                    .filter { DualTrackQuizEngine.effectiveTrack(it) == DualTrackQuizEngine.TRACK_WRITE }
                 val targetStreak = DisplaySettingsRepository.getTargetConsecutiveCorrect(context).coerceAtLeast(2)
-                all to WordbookHubSnapshotCache.filterMasteryPoolWords(all, targetStreak)
+                WordbookHubSnapshotCache.filterMasteryPoolWords(writeOnly, targetStreak)
             }
-            allWbWords = allLoaded
             poolWords = loaded
             WordbookHubSnapshotCache.updateMasteryPool(currentWbId, loaded)
             isLoading = false
@@ -294,7 +287,7 @@ fun MasteryFinalCheckScreen(
                     fontWeight = FontWeight.SemiBold,
                     letterSpacing = 0.3.sp
                 )
-                val headerCount = if (finalCheckTab == 0) poolWords.size else dueReadingWords.size
+                val headerCount = poolWords.size
                 Text(
                     text = "$headerCount",
                     style = TextStyle(
@@ -307,102 +300,38 @@ fun MasteryFinalCheckScreen(
                 )
             }
 
-            if (finalCheckTab == 0) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.CenterEnd)
-                        .size(36.dp)
-                        .clip(CircleShape)
-                        .background(if (maskMode) palette.gold else palette.surface)
-                        .border(
-                            1.dp,
-                            if (maskMode) palette.gold else palette.hairline,
-                            CircleShape
-                        )
-                        .clickable {
-                            maskMode = !maskMode
-                            peekedWordIds = emptySet()
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    MasteryEyeIcon(
-                        isHidden = maskMode,
-                        color = if (maskMode) palette.goldInk else palette.inkPrimary
-                    )
-                }
-            }
-        }
-        HorizontalDivider(thickness = 1.dp, color = palette.hairline)
-
-        // 1.5 双轨终检切换条 (听写终检 | 阅读终检)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(palette.canvas)
-                .padding(horizontal = 20.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            listOf(
-                0 to "听写终检 (${poolWords.size})",
-                1 to "阅读终检 (${dueReadingWords.size})"
-            ).forEach { (tabIdx, tabLabel) ->
-                val active = finalCheckTab == tabIdx
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(34.dp)
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(if (active) palette.inkPrimary else palette.surface)
-                        .border(
-                            1.dp,
-                            if (active) palette.inkPrimary else palette.hairline,
-                            RoundedCornerShape(999.dp)
-                        )
-                        .clickable { finalCheckTab = tabIdx },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = tabLabel,
-                        style = TextStyle(fontFeatureSettings = "tnum"),
-                        color = if (active) palette.canvas else palette.inkSecondary,
-                        fontSize = 12.5.sp,
-                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium
-                    )
-                }
-            }
-        }
-        HorizontalDivider(thickness = 1.dp, color = palette.hairline)
-
-        // 2. 主体内容区
-        if (finalCheckTab == 1) {
             Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
-                    .padding(horizontal = 16.dp, vertical = 12.dp)
-            ) {
-                ReadingFinalCheckPanel(
-                    allPoolWords = allWbWords,
-                    distractorCorpus = allWbWords,
-                    wordbookId = currentWbId,
-                    repository = repository,
-                    palette = rememberDualTrackPalette(),
-                    onWordsUpdated = { updated ->
-                        allWbWords = updated
-                        val refreshed = WordbookHubSnapshotCache.filterMasteryPoolWords(updated, effectiveTargetStreak)
-                        poolWords = refreshed
-                        WordbookHubSnapshotCache.updateMasteryPool(currentWbId, refreshed)
+                    .align(Alignment.CenterEnd)
+                    .size(36.dp)
+                    .clip(CircleShape)
+                    .background(if (maskMode) palette.gold else palette.surface)
+                    .border(
+                        1.dp,
+                        if (maskMode) palette.gold else palette.hairline,
+                        CircleShape
+                    )
+                    .clickable {
+                        maskMode = !maskMode
+                        peekedWordIds = emptySet()
                     },
-                    bottomDockPadding = false
+                contentAlignment = Alignment.Center
+            ) {
+                MasteryEyeIcon(
+                    isHidden = maskMode,
+                    color = if (maskMode) palette.goldInk else palette.inkPrimary
                 )
             }
-        } else {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
-            ) {
-                if (isLoading && poolWords.isEmpty()) {
+        }
+        HorizontalDivider(thickness = 1.dp, color = palette.hairline)
+
+        // 2. 主体内容区（严格仅 W 听写轨熟词终检）
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+        ) {
+            if (isLoading && poolWords.isEmpty()) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator(color = palette.gold, strokeWidth = 2.dp)
                 }
@@ -584,7 +513,6 @@ fun MasteryFinalCheckScreen(
                         }
                     }
                 }
-            }
             }
 
             // 3. 底部吸底双胶囊操作栏 (严格单行、1.dp 顶分割线)

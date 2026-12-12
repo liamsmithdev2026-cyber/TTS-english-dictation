@@ -32,7 +32,8 @@ data class ReadingMistakeRecord(
     val wrongOptionText: String = "",
     val isTimeout: Boolean = false,
     val timestamp: Long = System.currentTimeMillis(),
-    val dateKey: String = ""
+    val dateKey: String = "",
+    val resolved: Boolean = false
 )
 
 /**
@@ -146,6 +147,43 @@ object ReadingMistakeRepository {
                 }
             }
         return result
+    }
+
+    fun getActiveMistakes(wordbookId: String): List<ReadingMistakeRecord> {
+        if (wordbookId.isBlank()) return emptyList()
+        return _mistakesFlow.value.filter { it.wordbookId == wordbookId && !it.resolved }
+    }
+
+    fun markWordResolved(context: Context, wordbookId: String, word: String) {
+        val target = word.trim().lowercase(Locale.US)
+        if (wordbookId.isBlank() || target.isEmpty()) return
+        val appCtx = context.applicationContext
+        val current = _mistakesFlow.value
+        val changed = current.any {
+            it.wordbookId == wordbookId && !it.resolved && it.word.trim().lowercase(Locale.US) == target
+        }
+        if (!changed) return
+        val updated = current.map { rec ->
+            if (rec.wordbookId == wordbookId && !rec.resolved && rec.word.trim().lowercase(Locale.US) == target) {
+                rec.copy(resolved = true)
+            } else {
+                rec
+            }
+        }
+        _mistakesFlow.value = updated
+        ioScope.launch {
+            mutex.withLock {
+                val latest = _mistakesFlow.value.map { rec ->
+                    if (rec.wordbookId == wordbookId && !rec.resolved && rec.word.trim().lowercase(Locale.US) == target) {
+                        rec.copy(resolved = true)
+                    } else {
+                        rec
+                    }
+                }
+                _mistakesFlow.value = latest
+                runCatching { File(appCtx.filesDir, FILE_NAME).writeText(gson.toJson(latest)) }
+            }
+        }
     }
 
     suspend fun clearForWordbook(context: Context, wordbookId: String) = withContext(Dispatchers.IO) {

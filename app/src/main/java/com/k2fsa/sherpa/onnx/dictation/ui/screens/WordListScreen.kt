@@ -1187,7 +1187,7 @@ fun WordListScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            // 开始听写 / 开始阅读闯关 (Primary)
+            // 开始听写 / 开始英译汉 (Primary)
             val isReadQuizAction = trackFilter == DualTrackQuizEngine.TRACK_READ && onStartReadingQuiz != null
             Row(
                 modifier = Modifier
@@ -1198,10 +1198,13 @@ fun WordListScreen(
                     .border(1.dp, palette.primaryBtnBg, RoundedCornerShape(999.dp))
                     .clickable {
                         openPopover = null
-                        val targetWords = (if (filteredWords.isNotEmpty()) filteredWords else allWords)
-                            .let { list ->
-                                if (isReadQuizAction) list.filter { it.studyStatus != 3 }.ifEmpty { list } else list
-                            }
+                        val baseList = if (filteredWords.isNotEmpty()) filteredWords else allWords
+                        val targetWords = if (isReadQuizAction) {
+                            val unmastered = baseList.filter { it.studyStatus != 3 }
+                            unmastered.filter { !it.stage1Done }.ifEmpty { unmastered }.ifEmpty { baseList }
+                        } else {
+                            baseList
+                        }
                         if (targetWords.isEmpty()) {
                             Toast.makeText(
                                 context,
@@ -1210,11 +1213,11 @@ fun WordListScreen(
                             ).show()
                         } else if (isReadQuizAction) {
                             val selectedChapterTitle = if (selectedChapterIds.size == 1) {
-                                mergedChapters.firstOrNull { selectedChapterIds.contains(it.id) }?.name ?: "阅读轨闯关"
+                                mergedChapters.firstOrNull { selectedChapterIds.contains(it.id) }?.name ?: "阅读英译汉"
                             } else {
-                                "阅读轨闯关 (${targetWords.size} 词)"
+                                "阅读英译汉 (${targetWords.size} 词)"
                             }
-                            onStartReadingQuiz?.invoke(selectedChapterTitle, targetWords)
+                            onStartReadingQuiz(selectedChapterTitle, targetWords)
                         } else {
                             showDictationSheet = true
                         }
@@ -1225,7 +1228,7 @@ fun WordListScreen(
                 DictPlayTriangleIcon(color = palette.primaryBtnInk)
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
-                    text = if (isReadQuizAction) "开始阅读闯关" else "开始听写",
+                    text = if (isReadQuizAction) "开始英译汉" else "开始听写",
                     color = palette.primaryBtnInk,
                     fontSize = 13.5.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -1383,7 +1386,7 @@ fun WordListScreen(
                             }
                         }
                     )
-                    if (!actionItem.word.trim().contains(" ") && actionItem.studyStatus != 3) {
+                    if (actionItem.studyStatus != 3) {
                         val isReadTrack = actionItem.trackType.equals("READ", ignoreCase = true)
                         FlatDialogActionBtn(
                             text = if (isReadTrack) "切换为听写拼写轨 (W)" else "切换为阅读免手写轨 (R)",
@@ -1394,12 +1397,13 @@ fun WordListScreen(
                                 val nextTrack = if (isReadTrack) "WRITE" else "READ"
                                 scope.launch {
                                     val updated = repository.updateWordDualTrack(wordbook.id, target.id) { old ->
-                                        val nextUnlock = if (nextTrack == "READ" && old.stage1Done && old.stage2Done && old.unlockAt == 0L) {
-                                            System.currentTimeMillis()
-                                        } else {
-                                            old.unlockAt
-                                        }
-                                        old.copy(trackType = nextTrack, unlockAt = nextUnlock)
+                                        old.copy(
+                                            trackType = nextTrack,
+                                            stage1Done = false,
+                                            stage2Done = false,
+                                            finalStreak = 0,
+                                            unlockAt = 0L
+                                        )
                                     }
                                     if (updated.isNotEmpty()) {
                                         allWords = if (trackFilter != null) {
