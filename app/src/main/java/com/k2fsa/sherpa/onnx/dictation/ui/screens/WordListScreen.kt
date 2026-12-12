@@ -43,6 +43,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -1460,10 +1461,28 @@ fun WordListScreen(
             else -> baseTargetWords
         }
 
+        val sortModeLabel = when (currentSortOrder) {
+            WordSortOrder.BOOK_ORIGINAL -> "原书顺序"
+            WordSortOrder.ALPHA_ASC -> "A→Z正序"
+            WordSortOrder.ALPHA_DESC -> "Z→A倒序"
+            WordSortOrder.RANDOM_SHUFFLE -> "随机排序"
+        }
+        val sheetAnchorIndex = remember(baseTargetWords, filteredByType, selectedAnchorWordId) {
+            if (selectedAnchorWordId.isNullOrBlank()) 0
+            else DictationConfig.resolveSmartStartIndex(
+                fullOrderedList = baseTargetWords,
+                filteredList = filteredByType,
+                anchorWordId = selectedAnchorWordId
+            )
+        }
+        val anchorPreviewWord = filteredByType.getOrNull(sheetAnchorIndex)?.word?.takeIf {
+            !selectedAnchorWordId.isNullOrBlank() && currentSortOrder != WordSortOrder.RANDOM_SHUFFLE
+        }
+
         val scopeDesc = when {
             isUnitsClearedEmpty -> "已选 0 单元"
-            selectedChapterIds.isNotEmpty() -> "已选 ${selectedChapterIds.size} 单元"
-            else -> "全部 ${mergedChapters.size} 单元"
+            selectedChapterIds.isNotEmpty() -> "已选 ${selectedChapterIds.size} 单元 · $sortModeLabel"
+            else -> "全部 ${mergedChapters.size} 单元 · $sortModeLabel"
         }
 
         ModalBottomSheet(
@@ -1523,7 +1542,11 @@ fun WordListScreen(
                         fontSize = 12.sp
                     )
                     Text(
-                        text = "共 ${filteredByType.size} 词",
+                        text = if (anchorPreviewWord != null) {
+                            "从 $anchorPreviewWord 起 · 共 ${filteredByType.size} 词"
+                        } else {
+                            "共 ${filteredByType.size} 词"
+                        },
                         style = TextStyle(fontFeatureSettings = "tnum"),
                         color = palette.gold,
                         fontSize = 12.sp,
@@ -1613,7 +1636,7 @@ fun WordListScreen(
                     }
                 }
 
-                // 启动纯英文听写大按钮 (强制 mode = 0)
+                // 启动纯英文听写大按钮 (强制 mode = 0，严格遵循列表当前排序与标记锚点顺延，绝不误乱序)
                 Button(
                     onClick = {
                         if (filteredByType.isEmpty()) {
@@ -1621,16 +1644,17 @@ fun WordListScreen(
                             return@Button
                         }
                         showDictationSheet = false
+                        val isRandom = (currentSortOrder == WordSortOrder.RANDOM_SHUFFLE)
                         val finalConfig = savedCfg.copy(
                             mode = 0,
                             contentFilter = selectedFilter,
-                            intervalSeconds = selectedInterval
+                            intervalSeconds = selectedInterval,
+                            isRandomOrder = isRandom
                         )
                         DisplaySettingsRepository.updateDictationConfig(context, finalConfig)
-                        val isRandom = finalConfig.isRandomOrder || (currentSortOrder == WordSortOrder.RANDOM_SHUFFLE)
                         val sessionMode = if (isRandom) "RANDOM" else "SEQUENTIAL"
-                        val finalOrdered = if (finalConfig.isRandomOrder) filteredByType.shuffled() else filteredByType
-                        val anchorIndex = if (finalConfig.isRandomOrder) {
+                        val finalOrdered = filteredByType
+                        val anchorIndex = if (selectedAnchorWordId.isNullOrBlank()) {
                             0
                         } else {
                             DictationConfig.resolveSmartStartIndex(
@@ -1989,7 +2013,31 @@ private fun UnitAnchoredPopover(
             HorizontalDivider(thickness = 1.dp, color = palette.border)
         }
 
-        // 4. 可滚动单元内容区 (heightIn(max = 256.dp))
+        // 4. 可滚动单元内容区 (heightIn(max = 256.dp)) — 已标熟单元整格变绿并自动沉底
+        val indexedAll = chapters.mapIndexed { origIdx, ch -> origIdx to ch }
+        val (completedEntries, unfinishedEntries) = indexedAll.partition { (_, ch) ->
+            val (done, total) = chapterProgressMap[ch.id] ?: (0 to ch.wordCount)
+            total > 0 && done >= total
+        }
+        val orderedEntries = unfinishedEntries + completedEntries
+
+        fun resolveStageBarColor(done: Int, total: Int): Color {
+            val remaining = (total - done).coerceAtLeast(0)
+            val remainRatio = if (total > 0) (remaining.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
+            return when {
+                done == 0 -> if (palette.isDark) Color(0xFFF87171) else Color(0xFFDC2626)
+                remaining <= 3 || remainRatio <= 0.15f -> if (palette.isDark) Color(0xFF4ADE80) else Color(0xFF16A34A)
+                remainRatio <= 0.45f -> if (palette.isDark) Color(0xFF60A5FA) else Color(0xFF2563EB)
+                remainRatio <= 0.75f -> if (palette.isDark) Color(0xFFFB923C) else Color(0xFFEA580C)
+                else -> if (palette.isDark) Color(0xFFF87171) else Color(0xFFDC2626)
+            }
+        }
+
+        val fullCellBg = if (palette.isDark) Color(0xFF163324) else Color(0xFFDCFCE7)
+        val fullCellBorder = if (palette.isDark) Color(0xFF4ADE80) else Color(0xFF22C55E)
+        val fullCellInk = if (palette.isDark) Color(0xFF86EFAC) else Color(0xFF15803D)
+        val fullCellSelBg = if (palette.isDark) Color(0xFF15803D) else Color(0xFF15803D)
+
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -2003,35 +2051,45 @@ private fun UnitAnchoredPopover(
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    itemsIndexed(chapters, key = { _, ch -> ch.id }) { idx, ch ->
+                    items(orderedEntries, key = { (_, ch) -> ch.id }) { (origIdx, ch) ->
                         val isSel = ch.id in effectiveSelectedIds
-                        val isStart = rangeMode && rangeStartIndex == idx
+                        val isStart = rangeMode && rangeStartIndex == origIdx
                         val (done, total) = chapterProgressMap[ch.id] ?: (0 to ch.wordCount)
-                        val ratio = if (total > 0) (done.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
-                        val isFull = total > 0 && done >= total
-                        val numLabel = String.format(Locale.US, "%02d", idx)
+                        val remaining = (total - done).coerceAtLeast(0)
+                        val remainRatio = if (total > 0) (remaining.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
+                        val isFull = total > 0 && remaining == 0
+                        val stageColor = resolveStageBarColor(done, total)
+                        val numLabel = String.format(Locale.US, "%02d", origIdx)
+
+                        val tileBg = when {
+                            isStart -> palette.goldTint
+                            isFull && isSel -> fullCellSelBg
+                            isFull -> fullCellBg
+                            isSel -> palette.pillActiveBg
+                            else -> palette.appBg
+                        }
+                        val tileBorder = when {
+                            isStart -> palette.gold
+                            isFull && isSel -> fullCellBorder
+                            isFull -> fullCellBorder
+                            isSel -> palette.pillActiveBg
+                            else -> palette.border
+                        }
+                        val tileTextColor = when {
+                            isStart -> palette.gold
+                            isFull && isSel -> Color.White
+                            isFull -> fullCellInk
+                            isSel -> palette.pillActiveInk
+                            else -> palette.inkPrimary
+                        }
 
                         Box(
                             modifier = Modifier
                                 .height(40.dp)
                                 .clip(RoundedCornerShape(7.dp))
-                                .background(
-                                    when {
-                                        isStart -> palette.goldTint
-                                        isSel -> palette.pillActiveBg
-                                        else -> palette.appBg
-                                    }
-                                )
-                                .border(
-                                    1.dp,
-                                    when {
-                                        isStart -> palette.gold
-                                        isSel -> palette.pillActiveBg
-                                        else -> palette.border
-                                    },
-                                    RoundedCornerShape(7.dp)
-                                )
-                                .clickable { onTapUnit(idx, ch) }
+                                .background(tileBg)
+                                .border(1.dp, tileBorder, RoundedCornerShape(7.dp))
+                                .clickable { onTapUnit(origIdx, ch) }
                         ) {
                             Text(
                                 text = numLabel,
@@ -2039,11 +2097,7 @@ private fun UnitAnchoredPopover(
                                     fontFamily = FontFamily.Monospace,
                                     fontFeatureSettings = "tnum"
                                 ),
-                                color = when {
-                                    isStart -> palette.gold
-                                    isSel -> palette.pillActiveInk
-                                    else -> palette.inkPrimary
-                                },
+                                color = tileTextColor,
                                 fontSize = 12.5.sp,
                                 fontWeight = FontWeight.Bold,
                                 modifier = Modifier.align(Alignment.Center)
@@ -2059,44 +2113,37 @@ private fun UnitAnchoredPopover(
                                         .align(Alignment.TopEnd)
                                         .padding(top = 2.dp, end = 3.dp)
                                 )
-                            } else if (isFull) {
-                                Box(
-                                    modifier = Modifier
-                                        .align(Alignment.TopEnd)
-                                        .padding(top = 4.dp, end = 4.dp)
-                                        .size(4.dp)
-                                        .clip(CircleShape)
-                                        .background(palette.sage)
-                                )
                             }
 
-                            // 底部 2.dp 焦糖金进度条
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.BottomCenter)
-                                    .fillMaxWidth()
-                                    .padding(start = 5.dp, end = 5.dp, bottom = 4.dp)
-                                    .height(2.dp)
-                                    .clip(RoundedCornerShape(999.dp))
-                                    .background(if (isSel) palette.inkMuted.copy(alpha = 0.35f) else palette.border)
-                            ) {
+                            // 未学完单元：满格红色 -> 学习中按剩余词数消退（红 -> 橙 -> 蓝 -> 剩2~3词变绿）；全做完整个格子变绿无剩余条
+                            if (!isFull && total > 0) {
                                 Box(
                                     modifier = Modifier
-                                        .fillMaxHeight()
-                                        .fillMaxWidth(ratio)
-                                        .background(palette.gold)
-                                )
+                                        .align(Alignment.BottomCenter)
+                                        .fillMaxWidth()
+                                        .padding(start = 5.dp, end = 5.dp, bottom = 4.dp)
+                                        .height(3.dp)
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(if (isSel) palette.inkMuted.copy(alpha = 0.28f) else palette.border)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxHeight()
+                                            .fillMaxWidth(remainRatio)
+                                            .background(stageColor)
+                                    )
+                                }
                             }
                         }
                     }
                 }
             } else {
                 val q = unitSearch.trim().lowercase()
-                val indexedMatched = chapters.mapIndexed { idx, ch -> idx to ch }.filter { (idx, ch) ->
+                val indexedMatched = orderedEntries.filter { (origIdx, ch) ->
                     if (q.isEmpty()) true
                     else {
-                        val code = "u" + String.format(Locale.US, "%02d", idx)
-                        val numStr = String.format(Locale.US, "%02d", idx)
+                        val code = "u" + String.format(Locale.US, "%02d", origIdx)
+                        val numStr = String.format(Locale.US, "%02d", origIdx)
                         code.contains(q) || numStr.contains(q) || ch.name.lowercase().contains(q)
                     }
                 }
@@ -2111,19 +2158,28 @@ private fun UnitAnchoredPopover(
                     }
                 } else {
                     LazyColumn {
-                        items(indexedMatched, key = { (_, ch) -> ch.id }) { (idx, ch) ->
+                        items(indexedMatched, key = { (_, ch) -> ch.id }) { (origIdx, ch) ->
                             val isSel = ch.id in effectiveSelectedIds
-                            val isStart = rangeMode && rangeStartIndex == idx
+                            val isStart = rangeMode && rangeStartIndex == origIdx
                             val (done, total) = chapterProgressMap[ch.id] ?: (0 to ch.wordCount)
-                            val isFull = total > 0 && done >= total
-                            val code = "U" + String.format(Locale.US, "%02d", idx)
+                            val remaining = (total - done).coerceAtLeast(0)
+                            val remainRatio = if (total > 0) (remaining.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
+                            val isFull = total > 0 && remaining == 0
+                            val stageColor = resolveStageBarColor(done, total)
+                            val code = "U" + String.format(Locale.US, "%02d", origIdx)
 
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(38.dp)
-                                    .background(if (isStart) palette.goldTint else palette.surface)
-                                    .clickable { onTapUnit(idx, ch) }
+                                    .height(40.dp)
+                                    .background(
+                                        when {
+                                            isStart -> palette.goldTint
+                                            isFull -> fullCellBg.copy(alpha = 0.65f)
+                                            else -> palette.surface
+                                        }
+                                    )
+                                    .clickable { onTapUnit(origIdx, ch) }
                                     .padding(horizontal = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween
@@ -2137,16 +2193,16 @@ private fun UnitAnchoredPopover(
                                         modifier = Modifier
                                             .size(14.dp)
                                             .clip(RoundedCornerShape(4.dp))
-                                            .background(if (isSel) palette.pillActiveBg else Color.Transparent)
+                                            .background(if (isSel) (if (isFull) fullCellSelBg else palette.pillActiveBg) else Color.Transparent)
                                             .border(
                                                 1.5.dp,
-                                                if (isSel) palette.pillActiveBg else palette.inkMuted,
+                                                if (isSel) (if (isFull) fullCellSelBg else palette.pillActiveBg) else palette.inkMuted,
                                                 RoundedCornerShape(4.dp)
                                             ),
                                         contentAlignment = Alignment.Center
                                     ) {
                                         if (isSel) {
-                                            DictCheckIcon(color = palette.pillActiveInk, sizeDp = 9)
+                                            DictCheckIcon(color = if (isFull) Color.White else palette.pillActiveInk, sizeDp = 9)
                                         }
                                     }
                                     Text(
@@ -2155,28 +2211,65 @@ private fun UnitAnchoredPopover(
                                             fontFamily = FontFamily.Monospace,
                                             fontFeatureSettings = "tnum"
                                         ),
-                                        color = palette.inkSecondary,
+                                        color = if (isFull) fullCellInk else palette.inkSecondary,
                                         fontSize = 11.5.sp,
                                         fontWeight = FontWeight.SemiBold
                                     )
                                     Text(
                                         text = (if (isStart) "[起点] " else "") + ch.name,
-                                        color = palette.inkPrimary,
+                                        color = if (isFull) fullCellInk else palette.inkPrimary,
                                         fontSize = 12.sp,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 }
                                 Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    text = "$done/$total",
-                                    style = TextStyle(
-                                        fontFamily = FontFamily.Monospace,
-                                        fontFeatureSettings = "tnum"
-                                    ),
-                                    color = if (isFull) palette.inkMuted else palette.gold,
-                                    fontSize = 11.sp
-                                )
+                                if (isFull) {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(4.dp))
+                                            .background(fullCellBg)
+                                            .border(1.dp, fullCellBorder, RoundedCornerShape(4.dp))
+                                            .padding(horizontal = 6.dp, vertical = 1.dp)
+                                    ) {
+                                        Text(
+                                            text = "已全熟",
+                                            color = fullCellInk,
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                } else {
+                                    Column(
+                                        horizontalAlignment = Alignment.End,
+                                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                                    ) {
+                                        Text(
+                                            text = "剩 $remaining/$total",
+                                            style = TextStyle(
+                                                fontFamily = FontFamily.Monospace,
+                                                fontFeatureSettings = "tnum"
+                                            ),
+                                            color = stageColor,
+                                            fontSize = 10.5.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .width(44.dp)
+                                                .height(3.dp)
+                                                .clip(RoundedCornerShape(999.dp))
+                                                .background(palette.border)
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxHeight()
+                                                    .fillMaxWidth(remainRatio)
+                                                    .background(stageColor)
+                                            )
+                                        }
+                                    }
+                                }
                             }
                             HorizontalDivider(thickness = 1.dp, color = palette.border)
                         }

@@ -70,6 +70,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.k2fsa.sherpa.onnx.dictation.engine.DictationQueueRunner
+import com.k2fsa.sherpa.onnx.dictation.engine.DualTrackQuizEngine
 import com.k2fsa.sherpa.onnx.dictation.engine.SherpaTtsEngineManager
 import com.k2fsa.sherpa.onnx.dictation.engine.StudyTimeTracker
 import com.k2fsa.sherpa.onnx.dictation.model.DictationConfig
@@ -252,6 +253,11 @@ fun DictationPlayerScreen(
         val currentWordId = currentWordsList.getOrNull(currentIndex)?.id
         if (wordbookId.isNotBlank() && currentWordId != null) {
             WordListFilterStateStore.saveLastSelectedWord(context, wordbookId, currentWordId)
+            WordListFilterStateStore.saveLastSelectedWord(
+                context,
+                "${wordbookId}_${DualTrackQuizEngine.TRACK_WRITE}",
+                currentWordId
+            )
         }
         queueRunner.stopAndRelease()
         onExit()
@@ -501,6 +507,11 @@ fun DictationPlayerScreen(
                                 val newAnchorId = newFiltered.getOrNull(newStartIndex)?.id
                                 if (newAnchorId != null) {
                                     WordListFilterStateStore.saveLastSelectedWord(context, wordbookId, newAnchorId)
+                                    WordListFilterStateStore.saveLastSelectedWord(
+                                        context,
+                                        "${wordbookId}_${DualTrackQuizEngine.TRACK_WRITE}",
+                                        newAnchorId
+                                    )
                                 }
                             }
                             Toast.makeText(context, "已切换听写模式，智能顺延至就近词条", Toast.LENGTH_SHORT).show()
