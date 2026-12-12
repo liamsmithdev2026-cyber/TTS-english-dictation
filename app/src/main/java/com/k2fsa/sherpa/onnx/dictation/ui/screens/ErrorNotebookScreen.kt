@@ -1,19 +1,41 @@
 package com.k2fsa.sherpa.onnx.dictation.ui.screens
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -24,29 +46,16 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.Checkbox
-import androidx.compose.material3.CheckboxDefaults
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -57,42 +66,50 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.k2fsa.sherpa.onnx.R
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupProperties
 import com.k2fsa.sherpa.onnx.dictation.engine.DatabasePosNormalizer
-import com.k2fsa.sherpa.onnx.dictation.engine.ErrorBatchItemRecord
 import com.k2fsa.sherpa.onnx.dictation.engine.LexiconSqliteEngine
 import com.k2fsa.sherpa.onnx.dictation.engine.SherpaTtsEngineManager
 import com.k2fsa.sherpa.onnx.dictation.model.DictationConfig
 import com.k2fsa.sherpa.onnx.dictation.model.ErrorBatchRecord
 import com.k2fsa.sherpa.onnx.dictation.model.WordItem
-import com.k2fsa.sherpa.onnx.dictation.parser.PosAndMeaningFormatter
 import com.k2fsa.sherpa.onnx.dictation.repository.DictationHistoryRepository
 import com.k2fsa.sherpa.onnx.dictation.repository.WordbookRepository
-import com.k2fsa.sherpa.onnx.dictation.ui.components.DictationConfigBottomSheet
-import com.k2fsa.sherpa.onnx.dictation.ui.theme.AccentOrange
-import com.k2fsa.sherpa.onnx.dictation.ui.theme.AccentOrangeTransparent
-import com.k2fsa.sherpa.onnx.dictation.ui.theme.CardBackground
-import com.k2fsa.sherpa.onnx.dictation.ui.theme.CardBorder
-import com.k2fsa.sherpa.onnx.dictation.ui.theme.CardHighlight
-import com.k2fsa.sherpa.onnx.dictation.ui.theme.DarkBackground
 import com.k2fsa.sherpa.onnx.dictation.ui.theme.LocalAppColors
-import com.k2fsa.sherpa.onnx.dictation.ui.theme.TextMuted
-import com.k2fsa.sherpa.onnx.dictation.ui.theme.TextPrimary
-import com.k2fsa.sherpa.onnx.dictation.ui.theme.TextSecondary
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.BufferedWriter
@@ -102,126 +119,451 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+private enum class ErrorFilterType(val label: String) {
+    ALL("全部错题"),
+    SPELL("仅拼写错"),
+    MEANING_POS("仅释义/词性错"),
+    BLANK("未写出")
+}
+
+private data class ErrorNotebookPalette(
+    val isDark: Boolean,
+    val bg: Color,
+    val surface: Color,
+    val elevated: Color,
+    val border: Color,
+    val popoverBorder: Color,
+    val ink: Color,
+    val inkSec: Color,
+    val inkMuted: Color,
+    val gold: Color,
+    val goldSoft: Color,
+    val goldBorder: Color,
+    val primaryBg: Color,
+    val primaryInk: Color,
+    val err: Color,
+    val errBg: Color,
+    val errBorder: Color,
+    val scrim: Color,
+    val posNBg: Color, val posNFg: Color,
+    val posVBg: Color, val posVFg: Color,
+    val posAdjBg: Color, val posAdjFg: Color,
+    val posAdvBg: Color, val posAdvFg: Color,
+    val posPhrBg: Color, val posPhrFg: Color,
+    val posMixBg: Color, val posMixFg: Color
+)
+
+private fun errorNotebookPalette(isDark: Boolean): ErrorNotebookPalette = if (isDark) {
+    ErrorNotebookPalette(
+        isDark = true,
+        bg = Color(0xFF121110),
+        surface = Color(0xFF1A1816),
+        elevated = Color(0xFF23201D),
+        border = Color(0xFF2D2A26),
+        popoverBorder = Color(0xFF3B3731),
+        ink = Color(0xFFF2EFE9),
+        inkSec = Color(0xFF9E988E),
+        inkMuted = Color(0xFF6E6961),
+        gold = Color(0xFFCFA04E),
+        goldSoft = Color(0xFF262015),
+        goldBorder = Color(0xFF4D3D22),
+        primaryBg = Color(0xFFCFA04E),
+        primaryInk = Color(0xFF121110),
+        err = Color(0xFFE26D60),
+        errBg = Color(0xFFE26D60).copy(alpha = 0.14f),
+        errBorder = Color(0xFFE26D60).copy(alpha = 0.28f),
+        scrim = Color.Black.copy(alpha = 0.68f),
+        posNBg = Color(0xFF2D1F1D), posNFg = Color(0xFFDF8374),
+        posVBg = Color(0xFF1C2B22), posVFg = Color(0xFF6FBD91),
+        posAdjBg = Color(0xFF1D2733), posAdjFg = Color(0xFF7CAEE0),
+        posAdvBg = Color(0xFF2E2719), posAdvFg = Color(0xFFD9AE5B),
+        posPhrBg = Color(0xFF292030), posPhrFg = Color(0xFFB58DD0),
+        posMixBg = Color(0xFF262320), posMixFg = Color(0xFF9E988E)
+    )
+} else {
+    ErrorNotebookPalette(
+        isDark = false,
+        bg = Color(0xFFF7F4EE),
+        surface = Color(0xFFFFFFFF),
+        elevated = Color(0xFFEFEAE0),
+        border = Color(0xFFE4DED2),
+        popoverBorder = Color(0xFFD6CFC1),
+        ink = Color(0xFF161513),
+        inkSec = Color(0xFF6E6A63),
+        inkMuted = Color(0xFF9B958C),
+        gold = Color(0xFFB88635),
+        goldSoft = Color(0xFFF7EFE0),
+        goldBorder = Color(0xFFE2CCA5),
+        primaryBg = Color(0xFF161513),
+        primaryInk = Color(0xFFF7F4EE),
+        err = Color(0xFFB4382C),
+        errBg = Color(0xFFB4382C).copy(alpha = 0.10f),
+        errBorder = Color(0xFFB4382C).copy(alpha = 0.24f),
+        scrim = Color(0xFF161513).copy(alpha = 0.40f),
+        posNBg = Color(0xFFF6E9E6), posNFg = Color(0xFF9B4335),
+        posVBg = Color(0xFFE7F0EA), posVFg = Color(0xFF2E6A4A),
+        posAdjBg = Color(0xFFE8EEF5), posAdjFg = Color(0xFF335C85),
+        posAdvBg = Color(0xFFF5EFE0), posAdvFg = Color(0xFF8A651F),
+        posPhrBg = Color(0xFFF0EAF4), posPhrFg = Color(0xFF6B4484),
+        posMixBg = Color(0xFFEFEAE0), posMixFg = Color(0xFF6E6A63)
+    )
+}
+
+private data class ResolvedErrorEntry(
+    val key: String,
+    val item: WordItem,
+    val normPos: String,
+    val normMeaning: String,
+    val rawWrongSpell: String,
+    val highlightTarget: String,
+    val rawWrongPos: String,
+    val rawWrongMeaning: String,
+    val isBlank: Boolean,
+    val hasSpellError: Boolean,
+    val hasMeaningOrPosError: Boolean,
+    val histCount: Int
+)
+
+private data class ResolvedBatchGroup(
+    val batch: ErrorBatchRecord,
+    val timeLabel: String,
+    val entries: List<ResolvedErrorEntry>
+)
+
+private fun buildResolvedEntry(
+    key: String,
+    item: WordItem,
+    normPos: String,
+    normMeaning: String,
+    wrongSpell: String,
+    highlightTarget: String,
+    wrongPos: String,
+    wrongMeaning: String
+): ResolvedErrorEntry {
+    val cleanSpell = wrongSpell.trim()
+    val cleanWrongPos = wrongPos.trim()
+    val cleanWrongMeaning = wrongMeaning.trim()
+    val isSpellUnwritten = isUnwrittenToken(cleanSpell)
+    val hasSpellError = !isSpellUnwritten && cleanSpell != "未写出"
+    val validWrongPos = if (cleanWrongPos.isNotBlank() && !isUnwrittenToken(cleanWrongPos)) cleanWrongPos else ""
+    val validWrongMeaning = if (cleanWrongMeaning.isNotBlank() && !isUnwrittenToken(cleanWrongMeaning)) cleanWrongMeaning else ""
+    val hasMeaningOrPosError = validWrongPos.isNotEmpty() || validWrongMeaning.isNotEmpty()
+    val isBlank = !hasSpellError && !hasMeaningOrPosError
+    val displayPos = when {
+        normPos.isNotBlank() -> normPos
+        item.word.trim().contains(" ") -> "phr."
+        else -> ""
+    }
+    val wordErr = if (item.wordErrorCount > 0) item.wordErrorCount else item.errorCount
+    val histCount = (wordErr + item.meaningErrorCount + item.posErrorCount).coerceAtLeast(1)
+
+    return ResolvedErrorEntry(
+        key = key,
+        item = item,
+        normPos = displayPos,
+        normMeaning = normMeaning,
+        rawWrongSpell = if (hasSpellError) cleanSpell else "",
+        highlightTarget = highlightTarget.trim(),
+        rawWrongPos = validWrongPos,
+        rawWrongMeaning = validWrongMeaning,
+        isBlank = isBlank,
+        hasSpellError = hasSpellError,
+        hasMeaningOrPosError = hasMeaningOrPosError,
+        histCount = histCount
+    )
+}
+
+private fun ResolvedErrorEntry.matches(filterType: ErrorFilterType, query: String): Boolean {
+    when (filterType) {
+        ErrorFilterType.ALL -> Unit
+        ErrorFilterType.SPELL -> if (!hasSpellError) return false
+        ErrorFilterType.MEANING_POS -> if (!hasMeaningOrPosError) return false
+        ErrorFilterType.BLANK -> if (!isBlank) return false
+    }
+    val q = query.trim().lowercase()
+    if (q.isEmpty()) return true
+    if (item.word.lowercase().contains(q)) return true
+    if (normMeaning.lowercase().contains(q)) return true
+    if (normPos.lowercase().contains(q)) return true
+    if (rawWrongSpell.lowercase().contains(q)) return true
+    if (rawWrongPos.lowercase().contains(q)) return true
+    if (rawWrongMeaning.lowercase().contains(q)) return true
+    if (isBlank && "未写出".contains(q)) return true
+    return false
+}
+
 /**
- * 专为【错与记 (错题总库)】打造的标准全屏独立新界面
- * 彻底废除原先半屏黑弹窗，提供【今日错题(按批次分组)】与【历史累计错词总榜】双视图
+ * 错题集合 · Style 06（虚线双列）极简纯扁平重构版
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ErrorNotebookScreen(
     repository: WordbookRepository,
     onBack: () -> Unit,
     onStartDictation: (DictationConfig, List<WordItem>, String) -> Unit
 ) {
-    BackHandler { onBack() }
-
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val isDark = LocalAppColors.current.isDark
+    val palette = remember(isDark) { errorNotebookPalette(isDark) }
 
     val currentWb by repository.currentWordbookFlow.collectAsState()
     val currentWbId = currentWb?.id ?: ""
 
-    // 0: 今日错题 (按批次分组), 1: 历史累计错词总榜
+    // 0: 今日错题, 1: 历史累计
     var selectedTab by remember { mutableIntStateOf(0) }
 
-    // 搜索相关
-    var isSearchActive by remember { mutableStateOf(false) }
+    // 搜索与筛选
+    var isSearchOpen by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
+    var showFilterMenu by remember { mutableStateOf(false) }
+    var filterType by remember { mutableStateOf(ErrorFilterType.ALL) }
 
-    // 排序控制 (0: 错频从高到低, 1: A 到 Z 正序)
-    var sortMode by remember { mutableIntStateOf(0) }
-    var showSortMenu by remember { mutableStateOf(false) }
-
-    // 历史所有错词
-    var historicalErrorWords by remember { mutableStateOf<List<WordItem>>(emptyList()) }
-    var isLoadingHistory by remember { mutableStateOf(true) }
-
-    fun loadHistory() {
-        scope.launch {
-            isLoadingHistory = true
-            if (currentWbId.isNotBlank()) {
-                historicalErrorWords = repository.getErrorWords(currentWbId)
-            }
-            isLoadingHistory = false
-        }
-    }
-
-    // 今日错题批次
+    // 今日批次 & 历史错词
     val errorBatches by DictationHistoryRepository.errorBatchesFlow.collectAsState()
     val todayBatches = remember(errorBatches) {
         DictationHistoryRepository.getTodayErrorBatches().sortedByDescending { it.timestamp }
     }
 
-    LaunchedEffect(currentWbId, todayBatches.size) {
-        loadHistory()
-    }
+    var historicalErrorWords by remember { mutableStateOf<List<WordItem>>(emptyList()) }
+    var resolvedTodayGroups by remember { mutableStateOf<List<ResolvedBatchGroup>>(emptyList()) }
+    var resolvedHistoryEntries by remember { mutableStateOf<List<ResolvedErrorEntry>>(emptyList()) }
+    var isLoading by remember { mutableStateOf(true) }
 
-    // 今日选中的批次 (默认全选)
+    // 批次勾选（默认全选）与折叠（默认仅展开最新 2 批，较早批次收起）
     var selectedBatchIds by remember(todayBatches) {
         mutableStateOf(todayBatches.map { it.id }.toSet())
     }
+    var collapsedBatchIds by remember(todayBatches) {
+        mutableStateOf(todayBatches.drop(2).map { it.id }.toSet())
+    }
 
-    val timeFormat = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
+    // 朗读高亮动画状态
+    var speakingKey by remember { mutableStateOf<String?>(null) }
+    var speakJob by remember { mutableStateOf<Job?>(null) }
 
-    // 今日所有去重错词文本
-    val todaySelectedWordTexts = remember(selectedBatchIds, todayBatches) {
-        val list = mutableListOf<String>()
-        val seen = mutableSetOf<String>()
-        todayBatches.filter { selectedBatchIds.contains(it.id) }.forEach { b ->
-            b.errorWords.forEach { w ->
-                val clean = w.trim()
-                if (clean.isNotBlank() && seen.add(clean.lowercase())) {
-                    list.add(clean)
+    DisposableEffect(Unit) {
+        onDispose { speakJob?.cancel() }
+    }
+
+    fun triggerSpeak(entryKey: String, wordText: String) {
+        speakJob?.cancel()
+        speakingKey = entryKey
+        speakJob = scope.launch {
+            try {
+                SherpaTtsEngineManager.speakWithFallback(context, wordText)
+            } catch (_: Exception) {
+            } finally {
+                if (speakingKey == entryKey) {
+                    speakingKey = null
                 }
             }
         }
-        list
     }
 
-    // 弹窗与播放
-    var showConfigSheet by remember { mutableStateOf(false) }
-    var wordsToDictatePayload by remember { mutableStateOf<List<WordItem>>(emptyList()) }
-    var playingWordId by remember { mutableStateOf<String?>(null) }
+    // 后台线程统一解析词性与错因快照，避免滑动帧内同步查库
+    LaunchedEffect(currentWbId, todayBatches) {
+        isLoading = true
+        val historyList = if (currentWbId.isNotBlank()) {
+            repository.getErrorWords(currentWbId)
+        } else {
+            emptyList()
+        }
+        val (groups, histResolved) = withContext(Dispatchers.IO) {
+            val fmt = SimpleDateFormat("HH:mm", Locale.getDefault())
+            val histByWord = historyList.associateBy { it.word.trim().lowercase() }
 
-    // 导出 TXT Launcher
+            val computedGroups = todayBatches.map { batch ->
+                val batchMap = try {
+                    LexiconSqliteEngine.getErrorBatchItemsMap(batch.id)
+                } catch (_: Exception) {
+                    emptyMap()
+                }
+                val entries = batch.errorWords.mapIndexed { idx, rawWord ->
+                    val cleanWord = rawWord.trim()
+                    val key = cleanWord.lowercase()
+                    val historyItem = histByWord[key]
+                    val snapshot = batchMap[key]
+                    val dbLookup = try {
+                        LexiconSqliteEngine.lookupSync(cleanWord)
+                    } catch (_: Exception) {
+                        null
+                    }
+
+                    val baseItem = historyItem ?: WordItem(word = cleanWord)
+                    val rawPos = baseItem.pos.ifBlank { baseItem.partOfSpeech.ifBlank { dbLookup?.pos ?: "" } }
+                    val rawMeaning = baseItem.meaning.ifBlank { dbLookup?.meaningZh ?: "" }
+
+                    val resolvedWrongSpell = listOf(
+                        snapshot?.wrongSpelling ?: "",
+                        historyItem?.lastWrongSpelling ?: "",
+                        dbLookup?.lastWrongSpelling ?: ""
+                    ).firstOrNull { it.isNotBlank() } ?: ""
+
+                    val resolvedHighlight = listOf(
+                        snapshot?.highlightBoldPart ?: "",
+                        historyItem?.highlightBoldPart ?: "",
+                        dbLookup?.highlightBoldPart ?: ""
+                    ).firstOrNull { it.isNotBlank() } ?: ""
+
+                    val resolvedWrongPos = listOf(
+                        snapshot?.wrongPos ?: "",
+                        historyItem?.lastWrongPos ?: "",
+                        dbLookup?.lastWrongPos ?: ""
+                    ).firstOrNull { it.isNotBlank() } ?: ""
+
+                    val resolvedWrongMeaning = listOf(
+                        snapshot?.wrongMeaning ?: "",
+                        historyItem?.lastWrongMeaning ?: "",
+                        dbLookup?.lastWrongMeaning ?: ""
+                    ).firstOrNull { it.isNotBlank() } ?: ""
+
+                    val mergedItem = baseItem.copy(
+                        pos = rawPos,
+                        partOfSpeech = rawPos,
+                        meaning = rawMeaning,
+                        lastWrongSpelling = resolvedWrongSpell,
+                        highlightBoldPart = resolvedHighlight,
+                        lastWrongPos = resolvedWrongPos,
+                        lastWrongMeaning = resolvedWrongMeaning,
+                        wordErrorCount = if ((historyItem?.wordErrorCount ?: 0) > 0) historyItem!!.wordErrorCount else 1
+                    )
+                    val norm = DatabasePosNormalizer.normalizeWordItem(mergedItem, dbLookupFallback = false)
+
+                    buildResolvedEntry(
+                        key = "today_${batch.id}_${idx}_$key",
+                        item = mergedItem,
+                        normPos = norm.pos,
+                        normMeaning = norm.meaning,
+                        wrongSpell = resolvedWrongSpell,
+                        highlightTarget = resolvedHighlight,
+                        wrongPos = resolvedWrongPos,
+                        wrongMeaning = resolvedWrongMeaning
+                    )
+                }
+                ResolvedBatchGroup(
+                    batch = batch,
+                    timeLabel = fmt.format(Date(batch.timestamp)),
+                    entries = entries
+                )
+            }
+
+            val computedHist = historyList.mapIndexed { idx, item ->
+                val norm = DatabasePosNormalizer.normalizeWordItem(item, dbLookupFallback = false)
+                buildResolvedEntry(
+                    key = "hist_${item.id}_$idx",
+                    item = item,
+                    normPos = norm.pos,
+                    normMeaning = norm.meaning,
+                    wrongSpell = item.lastWrongSpelling,
+                    highlightTarget = item.highlightBoldPart,
+                    wrongPos = item.lastWrongPos,
+                    wrongMeaning = item.lastWrongMeaning
+                )
+            }.sortedByDescending { it.histCount }
+
+            computedGroups to computedHist
+        }
+
+        historicalErrorWords = historyList
+        resolvedTodayGroups = groups
+        resolvedHistoryEntries = histResolved
+        isLoading = false
+    }
+
+    // 今日总去重词数（不受批次取消勾选影响，仅作 Tab 标题统计）
+    val todayUniqueTotalCount = remember(resolvedTodayGroups) {
+        resolvedTodayGroups
+            .flatMap { it.entries }
+            .map { it.item.word.trim().lowercase() }
+            .filter { it.isNotEmpty() }
+            .toSet()
+            .size
+    }
+
+    // 当前筛选后的今日批次列表
+    val filteredTodayGroups = remember(resolvedTodayGroups, filterType, searchQuery) {
+        val hasQueryOrFilter = filterType != ErrorFilterType.ALL || searchQuery.trim().isNotEmpty()
+        resolvedTodayGroups.mapNotNull { group ->
+            val filtered = group.entries.filter { it.matches(filterType, searchQuery) }
+            if (hasQueryOrFilter && filtered.isEmpty()) null
+            else group.copy(entries = filtered)
+        }
+    }
+
+    // 当前选中的今日去重词条（遵循当前筛选与搜索条件）
+    val selectedTodayFilteredEntries = remember(filteredTodayGroups, selectedBatchIds) {
+        val seen = mutableSetOf<String>()
+        val result = mutableListOf<ResolvedErrorEntry>()
+        filteredTodayGroups.forEach { group ->
+            if (selectedBatchIds.contains(group.batch.id)) {
+                group.entries.forEach { entry ->
+                    val wKey = entry.item.word.trim().lowercase()
+                    if (wKey.isNotEmpty() && seen.add(wKey)) {
+                        result.add(entry)
+                    }
+                }
+            }
+        }
+        result
+    }
+
+    // 当前筛选后的历史累计列表
+    val filteredHistoryEntries = remember(resolvedHistoryEntries, filterType, searchQuery) {
+        resolvedHistoryEntries.filter { it.matches(filterType, searchQuery) }
+    }
+
+    val activeEntries = if (selectedTab == 0) selectedTodayFilteredEntries else filteredHistoryEntries
+
+    // 底栏弹窗状态（纯英文听写抽屉 & 导出 TXT 抽屉）
+    var showDictationSheet by remember { mutableStateOf(false) }
+    var dictContentFilter by remember { mutableIntStateOf(DictationConfig.FILTER_ALL) }
+    var dictIntervalSec by remember { mutableIntStateOf(2) }
+
+    var showExportSheet by remember { mutableStateOf(false) }
+    var pendingExportText by remember { mutableStateOf("") }
+
+    BackHandler {
+        when {
+            showDictationSheet -> showDictationSheet = false
+            showExportSheet -> showExportSheet = false
+            showFilterMenu -> showFilterMenu = false
+            else -> onBack()
+        }
+    }
+
+    val exportTextPreview = remember(activeEntries) {
+        activeEntries.mapIndexed { idx, entry ->
+            val num = (idx + 1).toString().padStart(2, '0')
+            val posTag = if (entry.normPos.isNotBlank()) " [${entry.normPos}]" else ""
+            val cnPart = if (entry.normMeaning.isNotBlank()) " ${entry.normMeaning}" else ""
+            val rightTrace = if (entry.isBlank) {
+                "未写出"
+            } else {
+                listOf(
+                    entry.rawWrongSpell,
+                    listOf(entry.rawWrongPos, entry.rawWrongMeaning).filter { it.isNotBlank() }.joinToString(" ")
+                ).filter { it.isNotBlank() }.joinToString(" / ")
+            }
+            "$num. ${entry.item.word}$posTag$cnPart  |  $rightTrace"
+        }.joinToString("\n")
+    }
+
     val exportTxtLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("text/plain")
     ) { uri: Uri? ->
         if (uri != null) {
+            val content = pendingExportText
             scope.launch(Dispatchers.IO) {
                 try {
                     context.contentResolver.openOutputStream(uri)?.use { os ->
                         BufferedWriter(OutputStreamWriter(os, StandardCharsets.UTF_8)).use { writer ->
-                            val title = if (selectedTab == 0) "今日错题" else "历史累计错词"
-                            val listToExport = if (selectedTab == 0) {
-                                // 查找对应实体
-                                var found = repository.getWordsByText(currentWbId, todaySelectedWordTexts)
-                                if (found.size < todaySelectedWordTexts.size) {
-                                    val missing = todaySelectedWordTexts.filter { t -> found.none { it.word.equals(t, ignoreCase = true) } }
-                                        .map { WordItem(word = it, meaning = "错词", chapterId = "") }
-                                    found = found + missing
-                                }
-                                found
-                            } else {
-                                historicalErrorWords
-                            }
-
-                            writer.write("# 错与记错词本导出: $title\n")
-                            writer.write("# 词条总数: ${listToExport.size}\n\n")
-                            listToExport.forEach { item ->
-                                val norm = DatabasePosNormalizer.normalizeWordItem(item, dbLookupFallback = true)
-                                if (item.word.contains(" ")) {
-                                    writer.write("${item.word}|${norm.meaning}\n")
-                                } else {
-                                    val posPart = if (norm.pos.isNotBlank()) "${norm.pos} " else ""
-                                    writer.write("${item.word}  ${posPart}${norm.meaning}\n")
-                                }
-                            }
+                            writer.write(content)
+                            writer.newLine()
                         }
                     }
                     withContext(Dispatchers.Main) {
-                        Toast.makeText(context, "成功导出错题本 TXT 文件！", Toast.LENGTH_LONG).show()
+                        showExportSheet = false
+                        Toast.makeText(context, "已导出错题文本 (.txt)", Toast.LENGTH_SHORT).show()
                     }
                 } catch (e: Exception) {
                     withContext(Dispatchers.Main) {
@@ -232,648 +574,1496 @@ fun ErrorNotebookScreen(
         }
     }
 
-    val pageBg = DarkBackground
-    val topBarBg = DarkBackground
-    val topBarTitleColor = TextPrimary
-    val topBarSubColor = TextSecondary
-
-    val cardBg = CardBackground
-    val cardBorderColor = CardBorder
-
-    val wordTextColor = TextPrimary
-    val posTextColor = AccentOrange
-    val posBgColor = AccentOrangeTransparent
-    val meaningTextColor = if (isDark) Color(0xFFCBD5E1) else Color(0xFF4B5563)
-
-    val badgeBg = if (isDark) Color(0xFFEF4444).copy(alpha = 0.15f) else Color(0xFFFEE2E2)
-    val badgeTextColor = if (isDark) Color(0xFFF87171) else Color(0xFFDC2626)
+    val latestBatchId = todayBatches.firstOrNull()?.id
+    val isOnlyLatestSelected = latestBatchId != null && selectedBatchIds.size == 1 && selectedBatchIds.contains(latestBatchId)
+    val isAllSelected = todayBatches.isNotEmpty() && selectedBatchIds.size == todayBatches.size
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(pageBg)
+            .background(palette.bg)
             .statusBarsPadding()
-            .navigationBarsPadding()
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // 1. 顶部标题栏 + 搜索与排序按钮
-            Row(
+            // ==================== 1. 顶部导航栏 (52.dp) ====================
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(topBarBg)
-                    .padding(horizontal = 8.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    .height(52.dp)
+                    .padding(horizontal = 14.dp)
             ) {
-                IconButton(onClick = onBack) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = "返回",
-                        tint = topBarTitleColor
-                    )
-                }
-                Spacer(modifier = Modifier.width(4.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "错题集合",
-                        color = topBarTitleColor,
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = "今日多批次错题与历史易错词库",
-                        color = topBarSubColor,
-                        fontSize = 11.5.sp
-                    )
-                }
-
-                IconButton(onClick = { isSearchActive = !isSearchActive }) {
-                    Icon(
-                        imageVector = Icons.Default.Search,
-                        contentDescription = "搜索",
-                        tint = if (isSearchActive) AccentOrange else topBarSubColor
-                    )
-                }
-
-                Box {
-                    IconButton(onClick = { showSortMenu = true }) {
-                        Icon(
-                            painter = painterResource(id = R.drawable.ic_filter),
-                            contentDescription = "排序",
-                            tint = AccentOrange
+                Row(
+                    modifier = Modifier.fillMaxSize(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        CircleOutlineIconBtn(
+                            palette = palette,
+                            isActive = false,
+                            hasBadgeDot = false,
+                            onClick = onBack
+                        ) { iconColor ->
+                            BackChevronVector(color = iconColor)
+                        }
+                        Text(
+                            text = "错题集合",
+                            color = palette.ink,
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.2.sp
                         )
                     }
 
-                    DropdownMenu(
-                        expanded = showSortMenu,
-                        onDismissRequest = { showSortMenu = false },
-                        modifier = Modifier.background(cardBg)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    "错频从高到低 (推荐)",
-                                    color = if (sortMode == 0) AccentOrange else wordTextColor,
-                                    fontWeight = if (sortMode == 0) FontWeight.Bold else FontWeight.Normal
-                                )
-                            },
-                            onClick = {
-                                sortMode = 0
-                                showSortMenu = false
+                        CircleOutlineIconBtn(
+                            palette = palette,
+                            isActive = isSearchOpen,
+                            hasBadgeDot = false,
+                            onClick = { isSearchOpen = !isSearchOpen }
+                        ) { iconColor ->
+                            SearchGlassVector(color = iconColor)
+                        }
+
+                        Box {
+                            CircleOutlineIconBtn(
+                                palette = palette,
+                                isActive = showFilterMenu,
+                                hasBadgeDot = filterType != ErrorFilterType.ALL,
+                                onClick = { showFilterMenu = !showFilterMenu }
+                            ) { iconColor ->
+                                FilterLinesVector(color = iconColor)
                             }
-                        )
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    "A 到 Z 正序",
-                                    color = if (sortMode == 1) AccentOrange else wordTextColor,
-                                    fontWeight = if (sortMode == 1) FontWeight.Bold else FontWeight.Normal
-                                )
-                            },
-                            onClick = {
-                                sortMode = 1
-                                showSortMenu = false
+
+                            if (showFilterMenu) {
+                                val offsetY = with(LocalDensity.current) { 40.dp.roundToPx() }
+                                Popup(
+                                    alignment = Alignment.TopEnd,
+                                    offset = IntOffset(0, offsetY),
+                                    onDismissRequest = { showFilterMenu = false },
+                                    properties = PopupProperties(focusable = true)
+                                ) {
+                                    Surface(
+                                        modifier = Modifier.width(168.dp),
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = palette.surface,
+                                        border = BorderStroke(1.dp, palette.popoverBorder),
+                                        shadowElevation = 0.dp
+                                    ) {
+                                        Column(modifier = Modifier.padding(4.dp)) {
+                                            ErrorFilterType.entries.forEach { option ->
+                                                val selected = filterType == option
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .clip(RoundedCornerShape(8.dp))
+                                                        .background(if (selected) palette.goldSoft else Color.Transparent)
+                                                        .clickable {
+                                                            filterType = option
+                                                            showFilterMenu = false
+                                                        }
+                                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.SpaceBetween
+                                                ) {
+                                                    Text(
+                                                        text = option.label,
+                                                        color = if (selected) palette.gold else palette.inkSec,
+                                                        fontSize = 12.5.sp,
+                                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                                                    )
+                                                    if (selected) {
+                                                        CheckVector(color = palette.gold, sizeDp = 13.dp, strokeDp = 2.dp)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
-                        )
+                        }
                     }
                 }
             }
 
-            // 搜索框（若激活）
-            if (isSearchActive) {
-                OutlinedTextField(
-                    value = searchQuery,
-                    onValueChange = { searchQuery = it },
-                    placeholder = { Text("搜索错词或释义...", color = if (isDark) TextMuted else Color(0xFF94A3B8)) },
+            // ==================== 内联可折叠搜索框 ====================
+            AnimatedVisibility(
+                visible = isSearchOpen,
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut()
+            ) {
+                InlineFlatSearchBar(
+                    query = searchQuery,
+                    onQueryChange = { searchQuery = it },
+                    palette = palette,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 4.dp),
-                    singleLine = true,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = AccentOrange,
-                        unfocusedBorderColor = cardBorderColor,
-                        focusedTextColor = wordTextColor,
-                        unfocusedTextColor = wordTextColor
-                    )
+                        .padding(start = 14.dp, end = 14.dp, bottom = 8.dp)
                 )
             }
 
-            // 2. 核心双栏 Tabs：[ 今日错题 (按批次分组) ] vs [ 历史累计错词总榜 ]
-            val tabUnselectedBg = CardHighlight
-            val tabUnselectedBorder = CardBorder
-            val tabUnselectedText = if (isDark) Color(0xFF94A3B8) else Color(0xFF334155)
-
-            Row(
+            // ==================== 2. 主视图切换胶囊 (36.dp) ====================
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    .padding(start = 14.dp, end = 14.dp, bottom = 8.dp)
             ) {
-                val tab0Selected = (selectedTab == 0)
-                Box(
+                Row(
                     modifier = Modifier
-                        .weight(1f)
-                        .height(40.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(if (tab0Selected) AccentOrange else tabUnselectedBg)
-                        .border(1.dp, if (tab0Selected) AccentOrange else tabUnselectedBorder, RoundedCornerShape(12.dp))
-                        .clickable { selectedTab = 0 },
-                    contentAlignment = Alignment.Center
+                        .fillMaxWidth()
+                        .height(36.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(palette.elevated)
+                        .border(1.dp, palette.border, RoundedCornerShape(10.dp))
+                        .padding(2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
-                    Text(
-                        text = "今日错题 (${todaySelectedWordTexts.size}词)",
-                        color = if (tab0Selected) Color.White else tabUnselectedText,
-                        fontSize = 13.5.sp,
-                        fontWeight = if (tab0Selected) FontWeight.Bold else FontWeight.Medium
+                    SegmentedViewTab(
+                        title = "今日错题",
+                        countText = "(${todayUniqueTotalCount})",
+                        selected = selectedTab == 0,
+                        palette = palette,
+                        modifier = Modifier.weight(1f),
+                        onClick = { selectedTab = 0 }
                     )
-                }
-
-                val tab1Selected = (selectedTab == 1)
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(40.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(if (tab1Selected) AccentOrange else tabUnselectedBg)
-                        .border(1.dp, if (tab1Selected) AccentOrange else tabUnselectedBorder, RoundedCornerShape(12.dp))
-                        .clickable { selectedTab = 1 },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = "历史累计总榜 (${historicalErrorWords.size}词)",
-                        color = if (tab1Selected) Color.White else tabUnselectedText,
-                        fontSize = 13.5.sp,
-                        fontWeight = if (tab1Selected) FontWeight.Bold else FontWeight.Medium
+                    SegmentedViewTab(
+                        title = "历史累计",
+                        countText = "(${resolvedHistoryEntries.size})",
+                        selected = selectedTab == 1,
+                        palette = palette,
+                        modifier = Modifier.weight(1f),
+                        onClick = { selectedTab = 1 }
                     )
                 }
             }
 
-            Spacer(modifier = Modifier.height(4.dp))
-
-            // 3. 视图内容分发
+            // ==================== 3. 今日视图工具条 (32.dp) ====================
             if (selectedTab == 0) {
-                // ==================== 视图一：今日错题 (按听写批次分组) ====================
-                if (todayBatches.isEmpty()) {
-                    Box(
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(palette.border))
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .weight(1f)
-                            .padding(24.dp),
-                        contentAlignment = Alignment.Center
+                            .height(32.dp)
+                            .background(palette.bg)
+                            .padding(horizontal = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Center
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Text(text = "🎉", fontSize = 36.sp)
-                            Spacer(modifier = Modifier.height(12.dp))
-                            Text(
-                                text = "今日暂无错题批次记录",
-                                color = TextPrimary,
-                                fontSize = 16.sp,
-                                fontWeight = FontWeight.Bold
+                            UtilityPillButton(
+                                label = "仅最新批次",
+                                active = isOnlyLatestSelected,
+                                palette = palette,
+                                onClick = {
+                                    if (latestBatchId != null) {
+                                        selectedBatchIds = setOf(latestBatchId)
+                                        collapsedBatchIds = todayBatches.drop(1).map { it.id }.toSet()
+                                    }
+                                }
                             )
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                text = "在听写后上传批改 TXT 文件，错词将在此按批次自动归档！",
-                                color = TextSecondary,
-                                fontSize = 12.sp,
-                                textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                            UtilityPillButton(
+                                label = "全选批次",
+                                active = isAllSelected,
+                                palette = palette,
+                                onClick = {
+                                    selectedBatchIds = todayBatches.map { it.id }.toSet()
+                                }
                             )
                         }
+
+                        Text(
+                            text = "已选 ${activeEntries.size} 词",
+                            color = palette.inkSec,
+                            fontSize = 11.5.sp,
+                            style = TextStyle(fontFeatureSettings = "tnum")
+                        )
                     }
-                } else {
-                    LazyColumn(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f)
-                            .padding(horizontal = 16.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        item {
-                            // 快捷操作栏
-                            val quickBtnBg = CardHighlight
-                            val quickBtnBorder = CardBorder
-                            val quickBtnText = if (isDark) Color.White else Color(0xFF334155)
-
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 4.dp),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(quickBtnBg)
-                                        .border(1.dp, quickBtnBorder, RoundedCornerShape(10.dp))
-                                        .clickable {
-                                            val latest = todayBatches.firstOrNull()
-                                            if (latest != null) {
-                                                selectedBatchIds = setOf(latest.id)
-                                                Toast.makeText(context, "已勾选最新第 ${latest.batchIndexToday} 批", Toast.LENGTH_SHORT).show()
-                                            }
-                                        }
-                                        .padding(vertical = 6.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(text = "⚡ 仅最新一次", color = quickBtnText, fontSize = 12.sp)
-                                }
-
-                                Box(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(quickBtnBg)
-                                        .border(1.dp, quickBtnBorder, RoundedCornerShape(10.dp))
-                                        .clickable {
-                                            selectedBatchIds = todayBatches.map { it.id }.toSet()
-                                            Toast.makeText(context, "已全选今日所有批次", Toast.LENGTH_SHORT).show()
-                                        }
-                                        .padding(vertical = 6.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(text = "☑️ 全选所有批次", color = Color(0xFFF59E0B), fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                                }
-                            }
-                        }
-
-                        // 批次列表
-                        items(todayBatches, key = { it.id }, contentType = { "today_batch" }) { batch ->
-                            val isSelected = selectedBatchIds.contains(batch.id)
-                            val timeStr = remember(batch.timestamp) { timeFormat.format(Date(batch.timestamp)) }
-
-                            val batchCardBg = if (isSelected) {
-                                if (isDark) Color(0xFF20263A) else Color(0xFFFFFBEB)
-                            } else {
-                                cardBg
-                            }
-                            val batchCardBorder = if (isSelected) {
-                                Color(0xFFF59E0B)
-                            } else {
-                                cardBorderColor
-                            }
-
-                            Card(
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(16.dp),
-                                colors = CardDefaults.cardColors(containerColor = batchCardBg),
-                                border = CardDefaults.outlinedCardBorder().copy(
-                                    brush = androidx.compose.ui.graphics.SolidColor(batchCardBorder)
-                                )
-                            ) {
-                                Column(modifier = Modifier.padding(14.dp)) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween
-                                    ) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            modifier = Modifier.clickable {
-                                                selectedBatchIds = if (isSelected) selectedBatchIds - batch.id else selectedBatchIds + batch.id
-                                            }
-                                        ) {
-                                            Checkbox(
-                                                checked = isSelected,
-                                                onCheckedChange = { chk ->
-                                                    selectedBatchIds = if (chk) selectedBatchIds + batch.id else selectedBatchIds - batch.id
-                                                },
-                                                colors = CheckboxDefaults.colors(
-                                                    checkedColor = Color(0xFFF59E0B),
-                                                    checkmarkColor = Color.White,
-                                                    uncheckedColor = if (isDark) Color(0xFF94A3B8) else Color(0xFF94A3B8)
-                                                ),
-                                                modifier = Modifier.size(24.dp)
-                                            )
-                                            Spacer(modifier = Modifier.width(8.dp))
-                                            Column {
-                                                Text(
-                                                    text = "第 ${batch.batchIndexToday} 次听写批改 (${timeStr})",
-                                                    color = if (isSelected) Color(0xFFD97706) else wordTextColor,
-                                                    fontSize = 15.sp,
-                                                    fontWeight = FontWeight.Bold
-                                                )
-                                                Text(
-                                                    text = "包含 ${batch.errorWords.size} 个错误单词",
-                                                    color = if (isDark) Color(0xFF94A3B8) else Color(0xFF64748B),
-                                                    fontSize = 11.sp
-                                                )
-                                            }
-                                        }
-
-                                        Surface(
-                                            shape = RoundedCornerShape(6.dp),
-                                            color = badgeBg
-                                        ) {
-                                            Text(
-                                                text = "错 ${batch.errorWords.size} 词",
-                                                color = badgeTextColor,
-                                                fontSize = 11.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.5.dp)
-                                            )
-                                        }
-                                    }
-
-                                    Spacer(modifier = Modifier.height(10.dp))
-                                    HorizontalDivider(color = cardBorderColor.copy(alpha = 0.5f), thickness = 0.6.dp)
-                                    Spacer(modifier = Modifier.height(8.dp))
-
-                                    // 单词条目 (左正右错红色对比 + 错拼字母局部加粗)
-                                    val batchErrorItems: Map<String, ErrorBatchItemRecord> = remember(batch.id) {
-                                        LexiconSqliteEngine.getErrorBatchItemsMap(batch.id)
-                                    }
-                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        batch.errorWords.forEachIndexed { idx, wordText ->
-                                            val wordDetail = remember(wordText, historicalErrorWords, batchErrorItems) {
-                                                val key = wordText.trim().lowercase()
-                                                val historyItem = historicalErrorWords.firstOrNull { it.word.equals(wordText, ignoreCase = true) }
-                                                val snapshot = batchErrorItems[key]
-                                                val dbLookup = try { LexiconSqliteEngine.lookupSync(wordText) } catch (_: Exception) { null }
-
-                                                val resolvedPos = historyItem?.pos?.ifBlank { dbLookup?.pos ?: "" } ?: (dbLookup?.pos ?: "")
-                                                val resolvedMeaning = historyItem?.meaning?.ifBlank { dbLookup?.meaningZh ?: "" } ?: (dbLookup?.meaningZh ?: "")
-
-                                                val snapshotSpelling = snapshot?.wrongSpelling ?: ""
-                                                val historySpelling = historyItem?.lastWrongSpelling ?: ""
-                                                val dbSpelling = dbLookup?.lastWrongSpelling ?: ""
-                                                val resolvedWrongSpelling = if (snapshotSpelling.isNotBlank()) snapshotSpelling else if (historySpelling.isNotBlank()) historySpelling else dbSpelling
-
-                                                val snapshotHighlight = snapshot?.highlightBoldPart ?: ""
-                                                val historyHighlight = historyItem?.highlightBoldPart ?: ""
-                                                val dbHighlight = dbLookup?.highlightBoldPart ?: ""
-                                                val resolvedHighlight = if (snapshotHighlight.isNotBlank()) snapshotHighlight else if (historyHighlight.isNotBlank()) historyHighlight else dbHighlight
-
-                                                val snapshotWrongPos = snapshot?.wrongPos ?: ""
-                                                val historyWrongPos = historyItem?.lastWrongPos ?: ""
-                                                val dbWrongPos = dbLookup?.lastWrongPos ?: ""
-                                                val resolvedWrongPos = if (snapshotWrongPos.isNotBlank()) snapshotWrongPos else if (historyWrongPos.isNotBlank()) historyWrongPos else dbWrongPos
-
-                                                val snapshotWrongMeaning = snapshot?.wrongMeaning ?: ""
-                                                val historyWrongMeaning = historyItem?.lastWrongMeaning ?: ""
-                                                val dbWrongMeaning = dbLookup?.lastWrongMeaning ?: ""
-                                                val resolvedWrongMeaning = if (snapshotWrongMeaning.isNotBlank()) snapshotWrongMeaning else if (historyWrongMeaning.isNotBlank()) historyWrongMeaning else dbWrongMeaning
-
-                                                val snapshotExplanation = snapshot?.explanation ?: ""
-                                                val historyExplanation = historyItem?.lastErrorExplanation ?: ""
-                                                val dbExplanation = dbLookup?.lastErrorExplanation ?: ""
-                                                val resolvedExplanation = if (snapshotExplanation.isNotBlank()) snapshotExplanation else if (historyExplanation.isNotBlank()) historyExplanation else dbExplanation
-
-                                                (historyItem ?: WordItem(word = wordText)).copy(
-                                                    pos = resolvedPos,
-                                                    partOfSpeech = resolvedPos,
-                                                    meaning = resolvedMeaning,
-                                                    lastWrongSpelling = resolvedWrongSpelling,
-                                                    highlightBoldPart = resolvedHighlight,
-                                                    lastWrongPos = resolvedWrongPos,
-                                                    lastWrongMeaning = resolvedWrongMeaning,
-                                                    lastErrorExplanation = resolvedExplanation,
-                                                    wordErrorCount = if ((historyItem?.wordErrorCount ?: 0) > 0) historyItem!!.wordErrorCount else 1
-                                                )
-                                            }
-
-                                            ErrorWordItemCard(
-                                                index = idx,
-                                                item = wordDetail,
-                                                isDark = isDark,
-                                                onSpeak = {
-                                                    scope.launch {
-                                                        try {
-                                                            SherpaTtsEngineManager.speakWithFallback(context, wordText)
-                                                        } catch (_: Exception) {}
-                                                    }
-                                                }
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        item {
-                            Spacer(modifier = Modifier.height(88.dp))
-                        }
-                    }
+                    Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(palette.border))
                 }
             } else {
-                // ==================== 视图二：历史累计错词总榜 ====================
-                val filteredHistory = remember(historicalErrorWords, searchQuery, sortMode) {
-                    val filtered = if (searchQuery.isBlank()) {
-                        historicalErrorWords
-                    } else {
-                        val q = searchQuery.trim().lowercase()
-                        historicalErrorWords.filter {
-                            it.word.lowercase().contains(q) || it.meaning.lowercase().contains(q)
+                Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(palette.border))
+            }
+
+            // ==================== 4. 错题双列列表 (06 虚线双列) ====================
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .background(palette.bg)
+            ) {
+                when {
+                    isLoading && resolvedTodayGroups.isEmpty() && resolvedHistoryEntries.isEmpty() -> {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator(
+                                color = palette.gold,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(26.dp)
+                            )
                         }
                     }
-                    if (sortMode == 1) {
-                        filtered.sortedBy { it.word.lowercase() }
-                    } else {
-                        filtered.sortedByDescending {
-                            (if (it.wordErrorCount > 0) it.wordErrorCount else it.errorCount) +
-                                    it.meaningErrorCount + it.posErrorCount
+
+                    selectedTab == 0 -> {
+                        if (todayBatches.isEmpty()) {
+                            EmptyErrorState(
+                                title = "今日暂无错题批次",
+                                subtitle = "听写后上传批改 TXT，错词将按批次归档于此",
+                                palette = palette
+                            )
+                        } else if (filteredTodayGroups.isEmpty()) {
+                            EmptyErrorState(
+                                title = "当前筛选条件下暂无错题",
+                                subtitle = null,
+                                palette = palette
+                            )
+                        } else {
+                            LazyColumn(
+                                modifier = Modifier.fillMaxSize(),
+                                contentPadding = PaddingValues(bottom = 12.dp)
+                            ) {
+                                filteredTodayGroups.forEachIndexed { groupIdx, group ->
+                                    val batchId = group.batch.id
+                                    val isChecked = selectedBatchIds.contains(batchId)
+                                    val isCollapsed = collapsedBatchIds.contains(batchId)
+
+                                    item(key = "rail_$batchId", contentType = "batch_rail") {
+                                        SwissBatchHeaderRail(
+                                            batchTitle = "第 ${group.batch.batchIndexToday} 次听写",
+                                            timeLabel = group.timeLabel,
+                                            wordCount = group.entries.size,
+                                            checked = isChecked,
+                                            collapsed = isCollapsed,
+                                            palette = palette,
+                                            onToggleCheck = {
+                                                selectedBatchIds = if (isChecked) {
+                                                    selectedBatchIds - batchId
+                                                } else {
+                                                    selectedBatchIds + batchId
+                                                }
+                                            },
+                                            onToggleCollapse = {
+                                                collapsedBatchIds = if (isCollapsed) {
+                                                    collapsedBatchIds - batchId
+                                                } else {
+                                                    collapsedBatchIds + batchId
+                                                }
+                                            }
+                                        )
+                                    }
+
+                                    if (!isCollapsed) {
+                                        items(
+                                            items = group.entries,
+                                            key = { it.key },
+                                            contentType = { "style06_card" }
+                                        ) { entry ->
+                                            val isFirstInGroup = group.entries.firstOrNull()?.key == entry.key
+                                            val isLastInGroup = group.entries.lastOrNull()?.key == entry.key
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(
+                                                        start = 12.dp,
+                                                        end = 12.dp,
+                                                        top = if (isFirstInGroup) 8.dp else 4.dp,
+                                                        bottom = if (isLastInGroup) {
+                                                            if (groupIdx == filteredTodayGroups.lastIndex) 4.dp else 8.dp
+                                                        } else 4.dp
+                                                    )
+                                            ) {
+                                                DashedTwoColErrorCard(
+                                                    entry = entry,
+                                                    palette = palette,
+                                                    showHistFreq = false,
+                                                    isSpeaking = speakingKey == entry.key,
+                                                    onSpeak = { triggerSpeak(entry.key, entry.item.word) }
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    else -> {
+                        if (resolvedHistoryEntries.isEmpty()) {
+                            EmptyErrorState(
+                                title = "词书中暂无历史错词记录",
+                                subtitle = null,
+                                palette = palette
+                            )
+                        } else if (filteredHistoryEntries.isEmpty()) {
+                            EmptyErrorState(
+                                title = "当前筛选条件下暂无历史错题",
+                                subtitle = null,
+                                palette = palette
+                            )
+                        } else {
+                            LazyColumn(
+                                modifier = Modifier.fillMaxSize(),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                items(
+                                    items = filteredHistoryEntries,
+                                    key = { it.key },
+                                    contentType = { "style06_hist_card" }
+                                ) { entry ->
+                                    DashedTwoColErrorCard(
+                                        entry = entry,
+                                        palette = palette,
+                                        showHistFreq = true,
+                                        isSpeaking = speakingKey == entry.key,
+                                        onSpeak = { triggerSpeak(entry.key, entry.item.word) }
+                                    )
+                                }
+                            }
                         }
                     }
                 }
+            }
 
-                if (isLoadingHistory) {
-                    Box(modifier = Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
-                        androidx.compose.material3.CircularProgressIndicator(color = AccentOrange)
-                    }
-                } else if (filteredHistory.isEmpty()) {
-                    Box(modifier = Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text(text = "🎉", fontSize = 36.sp)
-                            Spacer(modifier = Modifier.height(10.dp))
-                            Text(text = "词书中暂无错词记录", color = TextSecondary, fontSize = 14.sp)
+            // ==================== 5. 底部纯平操作栏 (56.dp) ====================
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(palette.bg)
+                    .navigationBarsPadding()
+            ) {
+                Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(palette.border))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(56.dp)
+                        .padding(horizontal = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    val hasActive = activeEntries.isNotEmpty()
+                    FlatPillActionButton(
+                        text = "听写错词 (${activeEntries.size})",
+                        enabled = hasActive,
+                        isPrimary = true,
+                        palette = palette,
+                        modifier = Modifier.weight(1.3f),
+                        onClick = {
+                            showFilterMenu = false
+                            showDictationSheet = true
                         }
+                    ) { iconColor ->
+                        PlayTriangleVector(color = iconColor)
                     }
-                } else {
-                    LazyColumn(
+
+                    FlatPillActionButton(
+                        text = "导出 TXT",
+                        enabled = hasActive,
+                        isPrimary = false,
+                        palette = palette,
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            showFilterMenu = false
+                            pendingExportText = exportTextPreview
+                            showExportSheet = true
+                        }
+                    ) { iconColor ->
+                        DownloadArrowVector(color = iconColor)
+                    }
+                }
+            }
+        }
+
+        // ==================== 纯英文听写设置抽屉（无“听释义”） ====================
+        if (showDictationSheet) {
+            val payloadItems = activeEntries.map { it.item }
+            val filteredDictItems = when (dictContentFilter) {
+                DictationConfig.FILTER_WORDS_ONLY -> payloadItems.filter { !it.word.trim().contains(" ") }
+                DictationConfig.FILTER_PHRASES_ONLY -> payloadItems.filter { it.word.trim().contains(" ") }
+                else -> payloadItems
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(palette.scrim)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) { showDictationSheet = false }
+            ) {
+                Surface(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) {},
+                    shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp),
+                    color = palette.surface,
+                    border = BorderStroke(1.dp, palette.border),
+                    shadowElevation = 0.dp
+                ) {
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .weight(1f)
-                            .padding(horizontal = 16.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                            .navigationBarsPadding()
+                            .padding(start = 18.dp, end = 18.dp, top = 16.dp, bottom = 20.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
-                        itemsIndexed(
-                            items = filteredHistory,
-                            key = { _, item -> item.id },
-                            contentType = { _, _ -> "error_word_card" }
-                        ) { idx, item ->
-                            Card(
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "听写设置",
+                                color = palette.ink,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            SheetCloseCircleBtn(palette = palette, onClick = { showDictationSheet = false })
+                        }
+
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = "英文听写范围",
+                                color = palette.inkSec,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(12.dp),
-                                colors = CardDefaults.cardColors(containerColor = cardBg),
-                                border = CardDefaults.outlinedCardBorder().copy(
-                                    brush = androidx.compose.ui.graphics.SolidColor(cardBorderColor)
-                                )
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                Box(modifier = Modifier.padding(4.dp)) {
-                                    ErrorWordItemCard(
-                                        index = idx,
-                                        item = item,
-                                        isDark = isDark,
-                                        onSpeak = {
-                                            playingWordId = item.id
-                                            scope.launch {
-                                                try {
-                                                    SherpaTtsEngineManager.speakWithFallback(context, item.word)
-                                                } catch (_: Exception) {}
-                                                finally {
-                                                    playingWordId = null
-                                                }
-                                            }
-                                        }
+                                val scopes = listOf(
+                                    DictationConfig.FILTER_ALL to "全部错词",
+                                    DictationConfig.FILTER_WORDS_ONLY to "仅单词",
+                                    DictationConfig.FILTER_PHRASES_ONLY to "仅短语"
+                                )
+                                scopes.forEach { (valCode, label) ->
+                                    SheetOptionChip(
+                                        label = label,
+                                        selected = dictContentFilter == valCode,
+                                        palette = palette,
+                                        modifier = Modifier.weight(1f),
+                                        onClick = { dictContentFilter = valCode }
                                     )
                                 }
                             }
                         }
 
-                        item {
-                            Spacer(modifier = Modifier.height(88.dp))
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = "播放间隔",
+                                color = palette.inkSec,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                listOf(2, 4, 6, 8).forEach { sec ->
+                                    SheetOptionChip(
+                                        label = "${sec}秒",
+                                        selected = dictIntervalSec == sec,
+                                        palette = palette,
+                                        modifier = Modifier.weight(1f),
+                                        onClick = { dictIntervalSec = sec }
+                                    )
+                                }
+                            }
+                        }
+
+                        val canStart = filteredDictItems.isNotEmpty()
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(42.dp)
+                                .alpha(if (canStart) 1f else 0.34f)
+                                .clip(CircleShape)
+                                .background(palette.primaryBg)
+                                .border(1.dp, palette.primaryBg, CircleShape)
+                                .clickable(enabled = canStart) {
+                                    showDictationSheet = false
+                                    val config = DictationConfig(
+                                        mode = 0,
+                                        repeatCount = 2,
+                                        intervalSeconds = dictIntervalSec,
+                                        autoPlayNext = true,
+                                        adaptiveInterval = true,
+                                        contentFilter = dictContentFilter
+                                    )
+                                    val title = if (selectedTab == 0) "今日错题复习" else "错与记错词重默"
+                                    onStartDictation(config, filteredDictItems, title)
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "开始听写 (${filteredDictItems.size} 词)",
+                                color = palette.primaryInk,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
                         }
                     }
                 }
             }
         }
 
-        // 4. 底部悬浮固定操作栏：[✍️ 听写当前错词] + [📥 导出 TXT]
-        val activeWordsCount = if (selectedTab == 0) todaySelectedWordTexts.size else historicalErrorWords.size
-        val bottomBarBg = if (isDark) Color(0xFF1E2235) else Color.White
-        val bottomBarBorder = if (isDark) Color(0xFF2E334D) else Color(0xFFE2E8F0)
-        val exportBtnBg = if (isDark) Color(0xFF262B40) else Color(0xFFF1F5F9)
-        val exportBtnBorder = if (isDark) Color(0xFF3B4263) else Color(0xFFE2E8F0)
-        val exportBtnText = if (isDark) Color.White else Color(0xFF181A20)
+        // ==================== 导出 TXT 纯平抽屉 ====================
+        if (showExportSheet) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(palette.scrim)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) { showExportSheet = false }
+            ) {
+                Surface(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) {},
+                    shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp),
+                    color = palette.surface,
+                    border = BorderStroke(1.dp, palette.border),
+                    shadowElevation = 0.dp
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .navigationBarsPadding()
+                            .padding(start = 18.dp, end = 18.dp, top = 16.dp, bottom = 20.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "导出错词 TXT (${activeEntries.size} 词)",
+                                color = palette.ink,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            SheetCloseCircleBtn(palette = palette, onClick = { showExportSheet = false })
+                        }
 
-        Surface(
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(200.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(palette.bg)
+                                .border(1.dp, palette.border, RoundedCornerShape(10.dp))
+                                .verticalScroll(rememberScrollState())
+                                .padding(horizontal = 12.dp, vertical = 10.dp)
+                        ) {
+                            Text(
+                                text = pendingExportText,
+                                color = palette.ink,
+                                fontSize = 11.5.sp,
+                                lineHeight = 18.sp,
+                                fontFamily = FontFamily.Monospace
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(40.dp)
+                                    .clip(CircleShape)
+                                    .background(palette.primaryBg)
+                                    .border(1.dp, palette.primaryBg, CircleShape)
+                                    .clickable {
+                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                        cm?.setPrimaryClip(ClipData.newPlainText("error_words", pendingExportText))
+                                        Toast.makeText(context, "已复制错词文本", Toast.LENGTH_SHORT).show()
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "一键复制",
+                                    color = palette.primaryInk,
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(40.dp)
+                                    .clip(CircleShape)
+                                    .background(palette.surface)
+                                    .border(1.dp, palette.border, CircleShape)
+                                    .clickable {
+                                        val prefix = if (selectedTab == 0) "今日错题" else "历史错词"
+                                        exportTxtLauncher.launch("${prefix}_${activeEntries.size}词.txt")
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "下载 .txt",
+                                    color = palette.ink,
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ============================================================================
+// STYLE 06 (虚线双列) CARD & SWISS FLAT COMPONENTS
+// ============================================================================
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun DashedTwoColErrorCard(
+    entry: ResolvedErrorEntry,
+    palette: ErrorNotebookPalette,
+    showHistFreq: Boolean,
+    isSpeaking: Boolean,
+    onSpeak: () -> Unit
+) {
+    val cardShape = RoundedCornerShape(10.dp)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(IntrinsicSize.Min)
+            .clip(cardShape)
+            .background(palette.surface)
+            .border(1.dp, palette.border, cardShape)
+    ) {
+        // 左列 54%: 英文 + 14.dp 迷你喇叭 + 低饱和 5 色词性标签 + 中文释义
+        Column(
             modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth(),
-            color = bottomBarBg,
-            shadowElevation = if (isDark) 4.dp else 10.dp,
-            border = BorderStroke(1.dp, bottomBarBorder)
+                .weight(0.54f)
+                .fillMaxHeight()
+                .clickable { onSpeak() }
+                .padding(start = 12.dp, top = 10.dp, end = 10.dp, bottom = 10.dp)
         ) {
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalAlignment = Alignment.CenterVertically
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                // 听写按钮
-                Button(
-                    onClick = {
-                        if (activeWordsCount == 0) {
-                            Toast.makeText(context, "当前视图下暂无错词可听写", Toast.LENGTH_SHORT).show()
-                            return@Button
-                        }
-                        scope.launch {
-                            val words = if (selectedTab == 0) {
-                                var found = repository.getWordsByText(currentWbId, todaySelectedWordTexts)
-                                if (found.size < todaySelectedWordTexts.size) {
-                                    val missing = todaySelectedWordTexts.filter { t -> found.none { it.word.equals(t, ignoreCase = true) } }
-                                        .map { WordItem(word = it, meaning = "错词重默", chapterId = "") }
-                                    found = found + missing
-                                }
-                                found
-                            } else {
-                                historicalErrorWords
-                            }
-                            wordsToDictatePayload = words
-                            showConfigSheet = true
-                        }
-                    },
-                    modifier = Modifier
-                        .weight(1.4f)
-                        .height(48.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFF59E0B)),
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    Icon(
-                        painter = painterResource(id = R.drawable.ic_dictation_pen),
-                        contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.size(17.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = "✍️ 听写错词 ($activeWordsCount)",
-                        color = Color.White,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
+                Text(
+                    text = entry.item.word,
+                    color = if (isSpeaking) palette.gold else palette.ink,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                    lineHeight = 19.5.sp,
+                    modifier = Modifier.weight(1f)
+                )
 
-                // 导出按钮
-                Button(
-                    onClick = {
-                        if (activeWordsCount == 0) {
-                            Toast.makeText(context, "当前暂无可导出的错词", Toast.LENGTH_SHORT).show()
-                            return@Button
-                        }
-                        val prefix = if (selectedTab == 0) "今日错题" else "历史错词"
-                        exportTxtLauncher.launch("${prefix}_${activeWordsCount}词.txt")
-                    },
+                Box(
                     modifier = Modifier
-                        .weight(1f)
-                        .height(48.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = exportBtnBg),
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, exportBtnBorder)
+                        .size(22.dp)
+                        .clip(CircleShape)
+                        .clickable { onSpeak() },
+                    contentAlignment = Alignment.Center
                 ) {
-                    Icon(
-                        painter = painterResource(id = R.drawable.ic_export_doc),
-                        contentDescription = null,
-                        tint = exportBtnText,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = "导出 TXT",
-                        color = exportBtnText,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium
-                    )
+                    if (isSpeaking) {
+                        AnimatedThreeBarWave(color = palette.gold)
+                    } else {
+                        MiniSpeakerVector(color = palette.inkMuted)
+                    }
+                }
+            }
+
+            if (entry.normPos.isNotBlank() || entry.normMeaning.isNotBlank()) {
+                Spacer(modifier = Modifier.height(4.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    if (entry.normPos.isNotBlank()) {
+                        PosSemanticPill(pos = entry.normPos, palette = palette)
+                    }
+                    if (entry.normMeaning.isNotBlank()) {
+                        Text(
+                            text = entry.normMeaning,
+                            color = palette.inkSec,
+                            fontSize = 12.5.sp,
+                            lineHeight = 17.5.sp
+                        )
+                    }
                 }
             }
         }
 
-        // 听写配置参数弹窗
-        if (showConfigSheet && wordsToDictatePayload.isNotEmpty()) {
-            DictationConfigBottomSheet(
-                planSummaryText = "🎯 错与记专项复习：将对当前选取的 ${wordsToDictatePayload.size} 个薄弱错词进行针对性强化听写",
-                onDismiss = { showConfigSheet = false },
-                onStartDictation = { config ->
-                    showConfigSheet = false
-                    val filtered = when (config.contentFilter) {
-                        DictationConfig.FILTER_WORDS_ONLY -> wordsToDictatePayload.filter { !it.word.trim().contains(" ") }
-                        DictationConfig.FILTER_PHRASES_ONLY -> wordsToDictatePayload.filter { it.word.trim().contains(" ") }
-                        else -> wordsToDictatePayload
+        // 中缝 1.dp 垂直虚线
+        Canvas(
+            modifier = Modifier
+                .width(1.dp)
+                .fillMaxHeight()
+        ) {
+            drawLine(
+                color = palette.border,
+                start = Offset(size.width / 2f, 0f),
+                end = Offset(size.width / 2f, size.height),
+                strokeWidth = 1.dp.toPx(),
+                pathEffect = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 3.dp.toPx()), 0f)
+            )
+        }
+
+        // 右列 46%: 错迹直陈（零前缀、零粉条、零累计字样）
+        Box(
+            modifier = Modifier
+                .weight(0.46f)
+                .fillMaxHeight()
+        ) {
+            if (showHistFreq) {
+                Text(
+                    text = "×${entry.histCount}",
+                    color = palette.inkMuted,
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    fontFamily = FontFamily.Monospace,
+                    style = TextStyle(fontFeatureSettings = "tnum"),
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(top = 7.dp, end = 9.dp)
+                )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(top = 7.dp, end = 7.dp)
+                        .size(4.dp)
+                        .clip(CircleShape)
+                        .background(palette.err.copy(alpha = 0.60f))
+                )
+            }
+
+            Column(
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .fillMaxWidth()
+                    .padding(
+                        start = 10.dp,
+                        top = 10.dp,
+                        end = if (showHistFreq) 28.dp else 14.dp,
+                        bottom = 10.dp
+                    ),
+                verticalArrangement = Arrangement.Center
+            ) {
+                if (entry.isBlank) {
+                    UnwrittenDashedBadge(palette = palette)
+                } else {
+                    if (entry.hasSpellError) {
+                        val spellStyled = remember(entry.item.word, entry.rawWrongSpell, entry.highlightTarget, palette.err) {
+                            buildHighlightedWrongSpellingWithTarget(
+                                correct = entry.item.word,
+                                wrong = entry.rawWrongSpell,
+                                highlightTarget = entry.highlightTarget,
+                                normalColor = palette.err,
+                                boldColor = palette.err
+                            )
+                        }
+                        Text(
+                            text = spellStyled,
+                            fontSize = 13.5.sp,
+                            fontFamily = FontFamily.Monospace,
+                            lineHeight = 18.sp
+                        )
                     }
-                    if (filtered.isEmpty()) {
-                        Toast.makeText(context, "当前过滤下无符合条件的词条", Toast.LENGTH_SHORT).show()
-                        return@DictationConfigBottomSheet
+                    if (entry.hasMeaningOrPosError) {
+                        if (entry.hasSpellError) {
+                            Spacer(modifier = Modifier.height(3.dp))
+                        }
+                        val subText = remember(entry.rawWrongPos, entry.rawWrongMeaning) {
+                            listOf(entry.rawWrongPos, entry.rawWrongMeaning)
+                                .filter { it.isNotBlank() }
+                                .joinToString(" ")
+                        }
+                        Text(
+                            text = subText,
+                            color = palette.err,
+                            fontSize = 12.5.sp,
+                            lineHeight = 17.5.sp
+                        )
                     }
-                    val title = if (selectedTab == 0) "今日错题复习" else "错与记错词重默"
-                    onStartDictation(config, filtered, title)
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PosSemanticPill(pos: String, palette: ErrorNotebookPalette) {
+    val lower = pos.lowercase()
+    val (bg, fg) = when {
+        lower.contains("/") -> palette.posMixBg to palette.posMixFg
+        lower.contains("phr") -> palette.posPhrBg to palette.posPhrFg
+        lower.contains("adj") -> palette.posAdjBg to palette.posAdjFg
+        lower.contains("adv") -> palette.posAdvBg to palette.posAdvFg
+        lower.contains("v") -> palette.posVBg to palette.posVFg
+        else -> palette.posNBg to palette.posNFg
+    }
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(3.dp))
+            .background(bg)
+            .padding(horizontal = 4.dp, vertical = 1.dp)
+    ) {
+        Text(
+            text = pos,
+            color = fg,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold,
+            fontFamily = FontFamily.Monospace,
+            lineHeight = 15.sp
+        )
+    }
+}
+
+@Composable
+private fun UnwrittenDashedBadge(palette: ErrorNotebookPalette) {
+    Box(modifier = Modifier.padding(vertical = 1.dp)) {
+        Canvas(modifier = Modifier.matchParentSize()) {
+            drawRoundRect(
+                color = palette.errBorder,
+                topLeft = Offset(0.5.dp.toPx(), 0.5.dp.toPx()),
+                size = Size(size.width - 1.dp.toPx(), size.height - 1.dp.toPx()),
+                cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx()),
+                style = Stroke(
+                    width = 1.dp.toPx(),
+                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(3.dp.toPx(), 2.dp.toPx()), 0f)
+                )
+            )
+        }
+        Text(
+            text = "未写出",
+            color = palette.err.copy(alpha = 0.80f),
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.Medium,
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+        )
+    }
+}
+
+@Composable
+private fun SwissBatchHeaderRail(
+    batchTitle: String,
+    timeLabel: String,
+    wordCount: Int,
+    checked: Boolean,
+    collapsed: Boolean,
+    palette: ErrorNotebookPalette,
+    onToggleCheck: () -> Unit,
+    onToggleCollapse: () -> Unit
+) {
+    val chevRotation by animateFloatAsState(
+        targetValue = if (collapsed) -90f else 0f,
+        animationSpec = tween(durationMillis = 150),
+        label = "batchChevron"
+    )
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(40.dp)
+                .background(palette.elevated)
+                .clickable { onToggleCollapse() }
+                .padding(horizontal = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(9.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(18.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(if (checked) palette.gold else palette.surface)
+                        .border(
+                            width = 1.5.dp,
+                            color = if (checked) palette.gold else palette.inkMuted,
+                            shape = RoundedCornerShape(4.dp)
+                        )
+                        .clickable { onToggleCheck() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (checked) {
+                        CheckVector(color = Color.White, sizeDp = 11.dp, strokeDp = 2.4.dp)
+                    }
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp)
+                ) {
+                    Text(
+                        text = batchTitle,
+                        color = palette.ink,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = timeLabel,
+                        color = palette.inkMuted,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        fontFamily = FontFamily.Monospace,
+                        style = TextStyle(fontFeatureSettings = "tnum")
+                    )
+                }
+            }
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = "$wordCount 词",
+                    color = palette.inkSec,
+                    fontSize = 11.5.sp,
+                    fontFamily = FontFamily.Monospace,
+                    style = TextStyle(fontFeatureSettings = "tnum")
+                )
+                Box(modifier = Modifier.rotate(chevRotation)) {
+                    ChevronDownVector(color = palette.inkMuted)
+                }
+            }
+        }
+        Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(palette.border))
+    }
+}
+
+@Composable
+private fun CircleOutlineIconBtn(
+    palette: ErrorNotebookPalette,
+    isActive: Boolean,
+    hasBadgeDot: Boolean,
+    onClick: () -> Unit,
+    icon: @Composable (Color) -> Unit
+) {
+    val bgColor = if (isActive) palette.goldSoft else palette.surface
+    val borderColor = if (isActive) palette.gold else palette.border
+    val fgColor = if (isActive) palette.gold else palette.ink
+
+    Box(
+        modifier = Modifier
+            .size(34.dp)
+            .clip(CircleShape)
+            .background(bgColor)
+            .border(1.dp, borderColor, CircleShape)
+            .clickable { onClick() },
+        contentAlignment = Alignment.Center
+    ) {
+        icon(fgColor)
+        if (hasBadgeDot) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 5.dp, end = 5.dp)
+                    .size(6.dp)
+                    .clip(CircleShape)
+                    .background(palette.err)
             )
         }
     }
 }
 
-/**
- * 字符级拼写比对加粗算法：
- * 找出 wrong 字符串中与 correct 不一致的错误字母区间：
- * - 相同字母：普通粗细警示红 (Color(0xFFD32F2F), FontWeight.Normal)
- * - 错写/颠倒/多写字母 (如 pervade 写成 prevade 的 "re")：
- *   特粗深红 + 下划线 + 浅红底色高亮 (Color(0xFFB71C1C), FontWeight.Black, TextDecoration.Underline, Color(0xFFFFCDD2))
- */
+@Composable
+private fun InlineFlatSearchBar(
+    query: String,
+    onQueryChange: (String) -> Unit,
+    palette: ErrorNotebookPalette,
+    modifier: Modifier = Modifier
+) {
+    var focused by remember { mutableStateOf(false) }
+    val focusRequester = remember { FocusRequester() }
+
+    LaunchedEffect(Unit) {
+        delay(80)
+        try {
+            focusRequester.requestFocus()
+        } catch (_: Exception) {
+        }
+    }
+
+    Row(
+        modifier = modifier
+            .height(36.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(palette.surface)
+            .border(1.dp, if (focused) palette.gold else palette.border, RoundedCornerShape(10.dp))
+            .padding(horizontal = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(7.dp)
+    ) {
+        SearchGlassVector(color = palette.inkMuted, sizeDp = 13.dp)
+        Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+            if (query.isEmpty()) {
+                Text(
+                    text = "搜索英文、中文或误写内容...",
+                    color = palette.inkMuted,
+                    fontSize = 12.5.sp
+                )
+            }
+            BasicTextField(
+                value = query,
+                onValueChange = onQueryChange,
+                singleLine = true,
+                textStyle = TextStyle(
+                    color = palette.ink,
+                    fontSize = 12.5.sp
+                ),
+                cursorBrush = SolidColor(palette.gold),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .focusRequester(focusRequester)
+                    .onFocusChanged { focused = it.isFocused }
+            )
+        }
+        if (query.isNotEmpty()) {
+            Box(
+                modifier = Modifier
+                    .size(20.dp)
+                    .clip(CircleShape)
+                    .clickable { onQueryChange("") },
+                contentAlignment = Alignment.Center
+            ) {
+                CloseXVector(color = palette.inkMuted, sizeDp = 12.dp)
+            }
+        }
+    }
+}
+
+@Composable
+private fun SegmentedViewTab(
+    title: String,
+    countText: String,
+    selected: Boolean,
+    palette: ErrorNotebookPalette,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    val shape = RoundedCornerShape(8.dp)
+    Row(
+        modifier = modifier
+            .fillMaxHeight()
+            .clip(shape)
+            .background(if (selected) palette.surface else Color.Transparent)
+            .then(
+                if (selected) Modifier.border(1.dp, palette.border, shape) else Modifier
+            )
+            .clickable { onClick() },
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally)
+    ) {
+        Text(
+            text = title,
+            color = if (selected) palette.ink else palette.inkSec,
+            fontSize = 12.5.sp,
+            fontWeight = FontWeight.SemiBold
+        )
+        Text(
+            text = countText,
+            color = palette.gold,
+            fontSize = 11.5.sp,
+            fontFamily = FontFamily.Monospace,
+            fontWeight = FontWeight.SemiBold,
+            style = TextStyle(fontFeatureSettings = "tnum")
+        )
+    }
+}
+
+@Composable
+private fun UtilityPillButton(
+    label: String,
+    active: Boolean,
+    palette: ErrorNotebookPalette,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .height(22.dp)
+            .clip(CircleShape)
+            .background(if (active) palette.primaryBg else palette.surface)
+            .border(1.dp, if (active) palette.primaryBg else palette.border, CircleShape)
+            .clickable { onClick() }
+            .padding(horizontal = 9.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            color = if (active) palette.primaryInk else palette.inkSec,
+            fontSize = 11.sp,
+            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium
+        )
+    }
+}
+
+@Composable
+private fun FlatPillActionButton(
+    text: String,
+    enabled: Boolean,
+    isPrimary: Boolean,
+    palette: ErrorNotebookPalette,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+    icon: @Composable (Color) -> Unit
+) {
+    val bg = if (isPrimary) palette.primaryBg else palette.surface
+    val borderColor = if (isPrimary) palette.primaryBg else palette.border
+    val fg = if (isPrimary) palette.primaryInk else palette.ink
+
+    Row(
+        modifier = modifier
+            .height(40.dp)
+            .alpha(if (enabled) 1f else 0.34f)
+            .clip(CircleShape)
+            .background(bg)
+            .border(1.dp, borderColor, CircleShape)
+            .clickable(enabled = enabled) { onClick() },
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)
+    ) {
+        icon(fg)
+        Text(
+            text = text,
+            color = fg,
+            fontSize = 13.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1
+        )
+    }
+}
+
+@Composable
+private fun SheetOptionChip(
+    label: String,
+    selected: Boolean,
+    palette: ErrorNotebookPalette,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    val shape = RoundedCornerShape(9.dp)
+    Box(
+        modifier = modifier
+            .height(36.dp)
+            .clip(shape)
+            .background(if (selected) palette.primaryBg else palette.bg)
+            .border(1.dp, if (selected) palette.primaryBg else palette.border, shape)
+            .clickable { onClick() },
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            color = if (selected) palette.primaryInk else palette.inkSec,
+            fontSize = 12.5.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+        )
+    }
+}
+
+@Composable
+private fun SheetCloseCircleBtn(palette: ErrorNotebookPalette, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .size(28.dp)
+            .clip(CircleShape)
+            .background(palette.bg)
+            .border(1.dp, palette.border, CircleShape)
+            .clickable { onClick() },
+        contentAlignment = Alignment.Center
+    ) {
+        CloseXVector(color = palette.inkSec, sizeDp = 12.dp)
+    }
+}
+
+@Composable
+private fun EmptyErrorState(
+    title: String,
+    subtitle: String?,
+    palette: ErrorNotebookPalette
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 24.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text(
+            text = title,
+            color = palette.inkMuted,
+            fontSize = 13.5.sp,
+            fontWeight = FontWeight.Medium,
+            textAlign = TextAlign.Center
+        )
+        if (!subtitle.isNullOrBlank()) {
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = subtitle,
+                color = palette.inkMuted,
+                fontSize = 12.sp,
+                textAlign = TextAlign.Center
+            )
+        }
+    }
+}
+
+// ============================================================================
+// 1.75.dp VECTOR STROKE ICONS & 3-BAR VOICE WAVE (ZERO EMOJI)
+// ============================================================================
+
+@Composable
+private fun AnimatedThreeBarWave(color: Color) {
+    val transition = rememberInfiniteTransition(label = "voiceWave")
+    val bar1 by transition.animateFloat(
+        initialValue = 0.30f,
+        targetValue = 0.72f,
+        animationSpec = infiniteRepeatable(tween(270, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+        label = "b1"
+    )
+    val bar2 by transition.animateFloat(
+        initialValue = 0.35f,
+        targetValue = 1.0f,
+        animationSpec = infiniteRepeatable(tween(270, delayMillis = 90, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+        label = "b2"
+    )
+    val bar3 by transition.animateFloat(
+        initialValue = 0.30f,
+        targetValue = 0.80f,
+        animationSpec = infiniteRepeatable(tween(270, delayMillis = 180, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+        label = "b3"
+    )
+
+    Canvas(modifier = Modifier.size(12.dp, 11.dp)) {
+        val barW = 2.dp.toPx()
+        val gap = (size.width - barW * 3f) / 2f
+        val heights = listOf(bar1, bar2, bar3)
+        heights.forEachIndexed { idx, frac ->
+            val h = size.height * frac
+            val x = idx * (barW + gap)
+            drawRoundRect(
+                color = color,
+                topLeft = Offset(x, size.height - h),
+                size = Size(barW, h),
+                cornerRadius = CornerRadius(1.dp.toPx(), 1.dp.toPx())
+            )
+        }
+    }
+}
+
+@Composable
+private fun BackChevronVector(color: Color) {
+    Canvas(modifier = Modifier.size(16.dp)) {
+        val w = size.width
+        val h = size.height
+        val path = Path().apply {
+            moveTo(w * 0.625f, h * 0.75f)
+            lineTo(w * 0.375f, h * 0.50f)
+            lineTo(w * 0.625f, h * 0.25f)
+        }
+        drawPath(
+            path = path,
+            color = color,
+            style = Stroke(width = 1.75.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+        )
+    }
+}
+
+@Composable
+private fun SearchGlassVector(color: Color, sizeDp: androidx.compose.ui.unit.Dp = 15.dp) {
+    Canvas(modifier = Modifier.size(sizeDp)) {
+        val w = size.width
+        val h = size.height
+        val stroke = Stroke(width = 1.75.dp.toPx(), cap = StrokeCap.Round)
+        drawCircle(
+            color = color,
+            radius = w * 0.3125f,
+            center = Offset(w * 0.458f, h * 0.458f),
+            style = stroke
+        )
+        drawLine(
+            color = color,
+            start = Offset(w * 0.833f, h * 0.833f),
+            end = Offset(w * 0.683f, h * 0.683f),
+            strokeWidth = 1.75.dp.toPx(),
+            cap = StrokeCap.Round
+        )
+    }
+}
+
+@Composable
+private fun FilterLinesVector(color: Color) {
+    Canvas(modifier = Modifier.size(15.dp)) {
+        val w = size.width
+        val h = size.height
+        val sw = 1.75.dp.toPx()
+        drawLine(color, Offset(w * 0.167f, h * 0.25f), Offset(w * 0.833f, h * 0.25f), sw, StrokeCap.Round)
+        drawLine(color, Offset(w * 0.292f, h * 0.50f), Offset(w * 0.708f, h * 0.50f), sw, StrokeCap.Round)
+        drawLine(color, Offset(w * 0.417f, h * 0.75f), Offset(w * 0.583f, h * 0.75f), sw, StrokeCap.Round)
+    }
+}
+
+@Composable
+private fun CloseXVector(color: Color, sizeDp: androidx.compose.ui.unit.Dp = 13.dp) {
+    Canvas(modifier = Modifier.size(sizeDp)) {
+        val w = size.width
+        val h = size.height
+        val sw = 1.75.dp.toPx()
+        drawLine(color, Offset(w * 0.25f, h * 0.25f), Offset(w * 0.75f, h * 0.75f), sw, StrokeCap.Round)
+        drawLine(color, Offset(w * 0.25f, h * 0.75f), Offset(w * 0.75f, h * 0.25f), sw, StrokeCap.Round)
+    }
+}
+
+@Composable
+private fun CheckVector(
+    color: Color,
+    sizeDp: androidx.compose.ui.unit.Dp = 12.dp,
+    strokeDp: androidx.compose.ui.unit.Dp = 2.dp
+) {
+    Canvas(modifier = Modifier.size(sizeDp)) {
+        val w = size.width
+        val h = size.height
+        val path = Path().apply {
+            moveTo(w * 0.167f, h * 0.50f)
+            lineTo(w * 0.40f, h * 0.74f)
+            lineTo(w * 0.833f, h * 0.26f)
+        }
+        drawPath(
+            path = path,
+            color = color,
+            style = Stroke(width = strokeDp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+        )
+    }
+}
+
+@Composable
+private fun ChevronDownVector(color: Color) {
+    Canvas(modifier = Modifier.size(13.dp)) {
+        val w = size.width
+        val h = size.height
+        val path = Path().apply {
+            moveTo(w * 0.25f, h * 0.375f)
+            lineTo(w * 0.50f, h * 0.625f)
+            lineTo(w * 0.75f, h * 0.375f)
+        }
+        drawPath(
+            path = path,
+            color = color,
+            style = Stroke(width = 1.8.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+        )
+    }
+}
+
+@Composable
+private fun MiniSpeakerVector(color: Color) {
+    Canvas(modifier = Modifier.size(14.dp)) {
+        val w = size.width
+        val h = size.height
+        val sw = 1.75.dp.toPx()
+        val body = Path().apply {
+            moveTo(w * 0.46f, h * 0.21f)
+            lineTo(w * 0.25f, h * 0.375f)
+            lineTo(w * 0.085f, h * 0.375f)
+            lineTo(w * 0.085f, h * 0.625f)
+            lineTo(w * 0.25f, h * 0.625f)
+            lineTo(w * 0.46f, h * 0.79f)
+            close()
+        }
+        drawPath(
+            path = body,
+            color = color,
+            style = Stroke(width = sw, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        )
+        drawArc(
+            color = color,
+            startAngle = -45f,
+            sweepAngle = 90f,
+            useCenter = false,
+            topLeft = Offset(w * 0.46f, h * 0.31f),
+            size = Size(w * 0.36f, h * 0.38f),
+            style = Stroke(width = sw, cap = StrokeCap.Round)
+        )
+    }
+}
+
+@Composable
+private fun PlayTriangleVector(color: Color) {
+    Canvas(modifier = Modifier.size(14.dp)) {
+        val w = size.width
+        val h = size.height
+        val path = Path().apply {
+            moveTo(w * 0.21f, h * 0.125f)
+            lineTo(w * 0.79f, h * 0.50f)
+            lineTo(w * 0.21f, h * 0.875f)
+            close()
+        }
+        drawPath(
+            path = path,
+            color = color,
+            style = Stroke(width = 1.75.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+        )
+    }
+}
+
+@Composable
+private fun DownloadArrowVector(color: Color) {
+    Canvas(modifier = Modifier.size(14.dp)) {
+        val w = size.width
+        val h = size.height
+        val sw = 1.75.dp.toPx()
+        val tray = Path().apply {
+            moveTo(w * 0.125f, h * 0.625f)
+            lineTo(w * 0.125f, h * 0.79f)
+            lineTo(w * 0.875f, h * 0.79f)
+            lineTo(w * 0.875f, h * 0.625f)
+        }
+        drawPath(tray, color = color, style = Stroke(width = sw, cap = StrokeCap.Round, join = StrokeJoin.Round))
+        drawLine(color, Offset(w * 0.50f, h * 0.125f), Offset(w * 0.50f, h * 0.625f), sw, StrokeCap.Round)
+        val head = Path().apply {
+            moveTo(w * 0.29f, h * 0.42f)
+            lineTo(w * 0.50f, h * 0.625f)
+            lineTo(w * 0.71f, h * 0.42f)
+        }
+        drawPath(head, color = color, style = Stroke(width = sw, cap = StrokeCap.Round, join = StrokeJoin.Round))
+    }
+}
+
+// ============================================================================
+// SPELLING DIFF HIGHLIGHT HELPERS (RETAINED COMPATIBLE SIGNATURES)
+// ============================================================================
+
 fun isUnwrittenToken(text: String): Boolean {
     val t = text.trim().lowercase()
-    return t.isEmpty() || t == "未写" || t == "未写出" || t == "(未写)" || t == "（未写）" || t == "(未写出)" || t == "（未写出）" || t == "none" || t == "null" || t == "空白" || t == "没写"
+    return t.isEmpty() || t == "未写" || t == "未写出" || t == "(未写)" || t == "（未写）" ||
+        t == "(未写出)" || t == "（未写出）" || t == "none" || t == "null" || t == "空白" || t == "没写"
 }
 
 fun buildHighlightedWrongSpelling(correct: String, wrong: String): AnnotatedString {
@@ -883,19 +2073,18 @@ fun buildHighlightedWrongSpelling(correct: String, wrong: String): AnnotatedStri
 fun buildHighlightedWrongSpellingWithTarget(
     correct: String,
     wrong: String,
-    highlightTarget: String = ""
+    highlightTarget: String = "",
+    normalColor: Color = Color(0xFFB4382C),
+    boldColor: Color = Color(0xFFB4382C)
 ): AnnotatedString {
     val cleanWrong = wrong.trim()
     if (isUnwrittenToken(cleanWrong)) {
         return buildAnnotatedString {
-            withStyle(SpanStyle(color = Color(0xFFE53935), fontWeight = FontWeight.Bold)) {
+            withStyle(SpanStyle(color = normalColor, fontWeight = FontWeight.Medium)) {
                 append("未写出")
             }
         }
     }
-
-    val normalColor = Color(0xFFE53935)
-    val boldColor = Color(0xFFD50000)
 
     if (highlightTarget.isNotBlank()) {
         val idx = cleanWrong.indexOf(highlightTarget, ignoreCase = true)
@@ -912,7 +2101,7 @@ fun buildHighlightedWrongSpellingWithTarget(
                 withStyle(
                     SpanStyle(
                         color = boldColor,
-                        fontWeight = FontWeight.Black,
+                        fontWeight = FontWeight.Bold,
                         textDecoration = TextDecoration.Underline
                     )
                 ) {
@@ -958,7 +2147,7 @@ fun buildHighlightedWrongSpellingWithTarget(
             withStyle(
                 SpanStyle(
                     color = boldColor,
-                    fontWeight = FontWeight.Black,
+                    fontWeight = FontWeight.Bold,
                     textDecoration = TextDecoration.Underline
                 )
             ) {
@@ -968,7 +2157,7 @@ fun buildHighlightedWrongSpellingWithTarget(
             withStyle(
                 SpanStyle(
                     color = boldColor,
-                    fontWeight = FontWeight.Black,
+                    fontWeight = FontWeight.Bold,
                     textDecoration = TextDecoration.Underline
                 )
             ) {
@@ -978,416 +2167,6 @@ fun buildHighlightedWrongSpellingWithTarget(
         if (suffixStart < cleanWrong.length && suffixStart >= prefixEnd) {
             withStyle(SpanStyle(color = normalColor, fontWeight = FontWeight.Normal)) {
                 append(cleanWrong.substring(suffixStart))
-            }
-        }
-    }
-}
-
-/**
- * 错题卡片统一渲染组件：
- * 左侧正确标准答案 (序号 + 粗体单词 + 词性黄色胶囊 + 中文释义)
- * 右侧错误警示列 (误拼局部加粗对比 AnnotatedString + 词性误写 + 意思误写 + 发音喇叭)
- * 下部错因诊断条 (浅粉色背景 #FFF3F3 + 错因解析 + 累计统计)
- */
-@Composable
-fun ErrorWordItemCard(
-    index: Int,
-    item: WordItem,
-    isDark: Boolean,
-    onSpeak: () -> Unit
-) {
-    val norm = remember(item.word, item.pos, item.meaning) {
-        DatabasePosNormalizer.normalizeWordItem(item, dbLookupFallback = false)
-    }
-    val wordErr = if (item.wordErrorCount > 0) item.wordErrorCount else item.errorCount
-    val totalErr = wordErr + item.meaningErrorCount + item.posErrorCount
-
-    val itemCardBg = if (isDark) Color(0xFF161928) else Color(0xFFF8FAFC)
-    val itemBorderColor = if (isDark) Color(0xFF25293E) else Color(0xFFE2E8F0)
-    val wordTextColor = if (isDark) Color.White else Color(0xFF111827)
-    val meaningTextColor = if (isDark) Color(0xFF94A3B8) else Color(0xFF475569)
-    val posBgColor = if (isDark) Color(0xFF2C2416) else Color(0xFFFEF3C7)
-    val posTextColor = if (isDark) Color(0xFFFBBF24) else Color(0xFFB45309)
-
-    val isPhrase = item.word.trim().contains(" ")
-    val rawWrongWord = item.lastWrongSpelling.trim()
-    val rawWrongPos = item.lastWrongPos.trim()
-    val rawWrongMeaning = item.lastWrongMeaning.trim()
-    val isLongErrorText = rawWrongWord.length > 14 || rawWrongMeaning.length > 10
-    val useVerticalPhraseLayout = isPhrase || isLongErrorText
-
-    val isSpellingUnwritten = isUnwrittenToken(rawWrongWord)
-    val hasSpecificWrongPos = rawWrongPos.isNotBlank() && !isUnwrittenToken(rawWrongPos)
-    val hasSpecificWrongMeaning = rawWrongMeaning.isNotBlank() && !isUnwrittenToken(rawWrongMeaning)
-
-    // 规则 A（单词本身未写出）：用户拼写未写出，且未单独提供具体的错误词性或释义。直接居中显示红色大字【未写出】
-    val isRuleA = (isSpellingUnwritten || rawWrongWord == "未写出") && !hasSpecificWrongPos && !hasSpecificWrongMeaning
-
-    // 规则 B（具体误拼，如 prevade）：用户有具体的拼写错误，展示误拼词（局部加粗下划线）。若词性/意思也错了，同行或下行紧凑展示错项
-    val isRuleB = !isSpellingUnwritten && rawWrongWord != "未写出"
-
-    // 规则 C（单词拼写正确，仅词性或意思错）：直接展示具体错项
-    val isRuleC = (isSpellingUnwritten || rawWrongWord == "未写出") && (hasSpecificWrongPos || hasSpecificWrongMeaning)
-
-    val highlightedWrongSpelling = remember(item.word, rawWrongWord, item.highlightBoldPart) {
-        if (isRuleB) {
-            buildHighlightedWrongSpellingWithTarget(
-                correct = item.word,
-                wrong = rawWrongWord,
-                highlightTarget = item.highlightBoldPart
-            )
-        } else null
-    }
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
-            .background(itemCardBg)
-            .border(0.8.dp, itemBorderColor, RoundedCornerShape(10.dp))
-            .padding(horizontal = 12.dp, vertical = 10.dp)
-    ) {
-        if (useVerticalPhraseLayout) {
-            // 1. 上下清晰排布（所有短语 + 长错误词条）
-            // 第一行：标准短语 + 右侧固定小喇叭 (32.dp)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Row(verticalAlignment = Alignment.Top) {
-                        Text(
-                            text = "${index + 1}.",
-                            color = if (isDark) Color(0xFF64748B) else Color(0xFF94A3B8),
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier.padding(top = 1.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = item.word,
-                            color = wordTextColor,
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    if (norm.pos.isNotBlank() || norm.meaning.isNotBlank()) {
-                        Spacer(modifier = Modifier.height(3.dp))
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            if (norm.pos.isNotBlank()) {
-                                Surface(
-                                    shape = RoundedCornerShape(4.dp),
-                                    color = posBgColor,
-                                    modifier = Modifier.padding(end = 6.dp)
-                                ) {
-                                    Text(
-                                        text = norm.pos,
-                                        color = posTextColor,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
-                                    )
-                                }
-                            }
-                            if (norm.meaning.isNotBlank()) {
-                                Text(
-                                    text = norm.meaning,
-                                    color = meaningTextColor,
-                                    fontSize = 12.5.sp,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-                    }
-                }
-
-                // 右侧固定放发音小喇叭 (32.dp)，保证永远固定在右上角、绝对不会被挤掉
-                IconButton(
-                    onClick = onSpeak,
-                    modifier = Modifier.size(32.dp)
-                ) {
-                    Icon(
-                        painter = painterResource(id = R.drawable.ic_sound),
-                        contentDescription = "朗读",
-                        tint = if (isDark) Color(0xFF94A3B8) else Color(0xFF64748B),
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-            }
-
-            // 第二行：红色错误警示区 (独立占一行，绝不和标准答案抢宽度)
-            Spacer(modifier = Modifier.height(6.dp))
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalAlignment = Alignment.Start
-            ) {
-                when {
-                    isRuleA -> {
-                        Text(
-                            text = "未写出",
-                            color = Color(0xFFE53935),
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                    isRuleB -> {
-                        Text(
-                            text = highlightedWrongSpelling ?: buildAnnotatedString {
-                                withStyle(SpanStyle(color = Color(0xFFE53935))) {
-                                    append(rawWrongWord)
-                                }
-                            },
-                            fontSize = 15.sp,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        if (hasSpecificWrongPos || hasSpecificWrongMeaning) {
-                            Spacer(modifier = Modifier.height(2.dp))
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                if (hasSpecificWrongPos) {
-                                    Text(
-                                        text = "$rawWrongPos ",
-                                        color = Color(0xFFE53935),
-                                        fontSize = 14.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }
-                                if (hasSpecificWrongMeaning) {
-                                    Text(
-                                        text = rawWrongMeaning,
-                                        color = Color(0xFFE53935),
-                                        fontSize = 14.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
-                        }
-                    }
-                    isRuleC -> {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            if (hasSpecificWrongPos) {
-                                Text(
-                                    text = "$rawWrongPos ",
-                                    color = Color(0xFFE53935),
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                            if (hasSpecificWrongMeaning) {
-                                Text(
-                                    text = rawWrongMeaning,
-                                    color = Color(0xFFE53935),
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        } else {
-            // 普通单词且错误内容较短：保持左右对照，加入严格防挤压保护
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                // 左侧标准答案列 (weight 1.1f, padding end 6.dp)
-                Column(
-                    modifier = Modifier
-                        .weight(1.1f)
-                        .padding(end = 6.dp)
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            text = "${index + 1}.",
-                            color = if (isDark) Color(0xFF64748B) else Color(0xFF94A3B8),
-                            fontSize = 13.sp
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = item.word,
-                            color = wordTextColor,
-                            fontSize = 17.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    if (norm.pos.isNotBlank() || norm.meaning.isNotBlank()) {
-                        Spacer(modifier = Modifier.height(3.dp))
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            if (norm.pos.isNotBlank()) {
-                                Surface(
-                                    shape = RoundedCornerShape(4.dp),
-                                    color = posBgColor,
-                                    modifier = Modifier.padding(end = 6.dp)
-                                ) {
-                                    Text(
-                                        text = norm.pos,
-                                        color = posTextColor,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
-                                    )
-                                }
-                            }
-                            Text(
-                                text = norm.meaning,
-                                color = meaningTextColor,
-                                fontSize = 12.5.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                }
-
-                // 右侧红色错误警示列 (weight 0.9f, fill = false, padding horizontal 4.dp)
-                Column(
-                    horizontalAlignment = Alignment.End,
-                    verticalArrangement = Arrangement.Center,
-                    modifier = Modifier
-                        .weight(0.9f, fill = false)
-                        .padding(horizontal = 4.dp)
-                ) {
-                    when {
-                        isRuleA -> {
-                            Text(
-                                text = "未写出",
-                                color = Color(0xFFE53935),
-                                fontSize = 22.sp,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        isRuleB -> {
-                            Text(
-                                text = highlightedWrongSpelling ?: buildAnnotatedString {
-                                    withStyle(SpanStyle(color = Color(0xFFE53935))) {
-                                        append(rawWrongWord)
-                                    }
-                                },
-                                fontSize = 18.sp,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            if (hasSpecificWrongPos || hasSpecificWrongMeaning) {
-                                Spacer(modifier = Modifier.height(2.dp))
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.End
-                                ) {
-                                    if (hasSpecificWrongPos) {
-                                        Text(
-                                            text = "$rawWrongPos ",
-                                            color = Color(0xFFE53935),
-                                            fontSize = 16.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            maxLines = 1
-                                        )
-                                    }
-                                    if (hasSpecificWrongMeaning) {
-                                        Text(
-                                            text = rawWrongMeaning,
-                                            color = Color(0xFFE53935),
-                                            fontSize = 16.sp,
-                                            fontWeight = FontWeight.Medium,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                        isRuleC -> {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.End
-                            ) {
-                                if (hasSpecificWrongPos) {
-                                    Text(
-                                        text = "$rawWrongPos ",
-                                        color = Color(0xFFE53935),
-                                        fontSize = 21.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 1
-                                    )
-                                }
-                                if (hasSpecificWrongMeaning) {
-                                    Text(
-                                        text = rawWrongMeaning,
-                                        color = Color(0xFFE53935),
-                                        fontSize = 21.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // 最右侧发音小喇叭按钮 (固定 28.dp)
-                IconButton(
-                    onClick = onSpeak,
-                    modifier = Modifier.size(28.dp)
-                ) {
-                    Icon(
-                        painter = painterResource(id = R.drawable.ic_sound),
-                        contentDescription = "朗读",
-                        tint = if (isDark) Color(0xFF94A3B8) else Color(0xFF64748B),
-                        modifier = Modifier.size(16.dp)
-                    )
-                }
-            }
-        }
-
-        // 2. 下半部错因诊断条 (若 lastErrorExplanation 非空或有历史错误统计)
-        if (item.lastErrorExplanation.isNotBlank() || totalErr > 0) {
-            Spacer(modifier = Modifier.height(7.dp))
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(if (isDark) Color(0xFF281C1E) else Color(0xFFFFF3F3))
-                    .padding(horizontal = 8.dp, vertical = 5.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    if (item.lastErrorExplanation.isNotBlank()) {
-                        Text(
-                            text = "💡 错因：${item.lastErrorExplanation}",
-                            color = if (isDark) Color(0xFFF87171) else Color(0xFFDC2626),
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier.weight(1f),
-                            lineHeight = 15.sp
-                        )
-                    } else {
-                        Spacer(modifier = Modifier.weight(1f))
-                    }
-                    if (totalErr > 0) {
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = "累计: 词错${wordErr}·意错${item.meaningErrorCount}·性错${item.posErrorCount}",
-                            color = if (isDark) Color(0xFFFCA5A5) else Color(0xFFEF4444),
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Medium
-                        )
-                    }
-                }
             }
         }
     }
