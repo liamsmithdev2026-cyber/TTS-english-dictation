@@ -250,7 +250,10 @@ fun AiErrorImportScreen(
     val candidateWords = remember(allWordbookWords, effectiveTargetStreak) {
         allWordbookWords.filter {
             val streak = maxOf(it.consecutiveCorrectCount, it.seqCorrectStreak)
-            it.studyStatus != 3 && (it.studyStatus == 2 || it.isInFinalCheck || streak >= effectiveTargetStreak)
+            it.studyStatus != 3 &&
+                com.k2fsa.sherpa.onnx.dictation.engine.DualTrackQuizEngine.effectiveTrack(it) ==
+                com.k2fsa.sherpa.onnx.dictation.engine.DualTrackQuizEngine.TRACK_WRITE &&
+                (it.studyStatus == 2 || it.isInFinalCheck || streak >= effectiveTargetStreak)
         }
     }
     val pendingFinalCheckCount = candidateWords.size

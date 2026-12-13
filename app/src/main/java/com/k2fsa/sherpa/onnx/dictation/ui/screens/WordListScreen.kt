@@ -1475,13 +1475,27 @@ fun WordListScreen(
                                 val nextTrack = if (isReadTrack) "WRITE" else "READ"
                                 scope.launch {
                                     val updated = repository.updateWordDualTrack(wordbook.id, target.id) { old ->
-                                        old.copy(
-                                            trackType = nextTrack,
-                                            stage1Done = false,
-                                            stage2Done = false,
-                                            finalStreak = 0,
-                                            unlockAt = 0L
-                                        )
+                                        if (nextTrack == DualTrackQuizEngine.TRACK_READ) {
+                                            old.copy(
+                                                trackType = nextTrack,
+                                                studyStatus = if (old.studyStatus == 3) 3 else old.studyStatus.coerceIn(0, 1),
+                                                isInFinalCheck = false,
+                                                isInheritedMasteryCheck = false,
+                                                wProxyStage1Done = false,
+                                                stage1Done = false,
+                                                stage2Done = false,
+                                                finalStreak = 0,
+                                                unlockAt = 0L
+                                            )
+                                        } else {
+                                            old.copy(
+                                                trackType = nextTrack,
+                                                stage1Done = false,
+                                                stage2Done = false,
+                                                finalStreak = 0,
+                                                unlockAt = 0L
+                                            )
+                                        }
                                     }
                                     if (updated.isNotEmpty()) {
                                         allWords = if (trackFilter != null) {
@@ -1492,6 +1506,7 @@ fun WordListScreen(
                                     } else {
                                         reloadWords()
                                     }
+                                    WordbookHubSnapshotCache.warmUp(context, repository)
                                     Toast.makeText(
                                         context,
                                         "已将 ${target.word} 切换为${if (nextTrack == "READ") "阅读轨 (R)" else "听写轨 (W)"}",

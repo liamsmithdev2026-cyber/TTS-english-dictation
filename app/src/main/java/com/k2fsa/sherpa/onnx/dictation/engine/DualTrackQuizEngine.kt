@@ -185,7 +185,8 @@ object DualTrackQuizEngine {
     }
 
     fun todayDateKey(nowMs: Long = System.currentTimeMillis()): String {
-        return SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(nowMs))
+        val shifted = (nowMs - 4L * 3600L * 1000L).coerceAtLeast(0L)
+        return SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(shifted))
     }
 
     fun getTodayFinalCompletedIds(
@@ -228,8 +229,39 @@ object DualTrackQuizEngine {
         return if (item.trackType.equals(TRACK_READ, ignoreCase = true)) TRACK_READ else TRACK_WRITE
     }
 
+    /**
+     * 每日凌晨 4:00 重置点（08:00/22:00 学的次日 04:00 解锁；凌晨 01:00 熬夜学的当日 04:00 解锁）
+     */
+    fun next4AmResetMillis(nowMs: Long = System.currentTimeMillis()): Long {
+        val cal = Calendar.getInstance().apply {
+            timeInMillis = nowMs
+            set(Calendar.HOUR_OF_DAY, 4)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+            if (timeInMillis <= nowMs) {
+                add(Calendar.DAY_OF_MONTH, 1)
+            }
+        }
+        return cal.timeInMillis
+    }
+
+    /**
+     * 兼容历史用「严格 24 小时」锁定的存量词：取原 unlockAt 与当日/次日凌晨 4:00 重置点中的更早者
+     */
+    fun effectiveUnlockAt(item: WordItem): Long {
+        val raw = item.unlockAt
+        if (raw <= 0L) return 0L
+        val anchorStudied = if (item.lastStudiedTime in 1L until raw) {
+            item.lastStudiedTime
+        } else {
+            (raw - 24L * 3600L * 1000L).coerceAtLeast(1L)
+        }
+        return minOf(raw, next4AmResetMillis(anchorStudied))
+    }
+
     fun lock24HoursMillis(nowMs: Long = System.currentTimeMillis()): Long {
-        return nowMs + 24L * 3600L * 1000L
+        return next4AmResetMillis(nowMs)
     }
 
     fun formatRemainingUnlock(unlockAt: Long, nowMs: Long = System.currentTimeMillis()): String {
@@ -972,10 +1004,10 @@ object DualTrackQuizEngine {
                 it.stage1Done &&
                 it.stage2Done &&
                 effectiveTrack(it) == TRACK_READ &&
-                it.unlockAt <= nowMs &&
+                effectiveUnlockAt(it) <= nowMs &&
                 it.finalStreak == 0
         }.sortedWith(
-            compareBy<WordItem> { it.unlockAt }
+            compareBy<WordItem> { effectiveUnlockAt(it) }
                 .thenBy { it.lastStudiedTime }
                 .thenBy { it.id }
         )
@@ -987,10 +1019,10 @@ object DualTrackQuizEngine {
                 it.stage1Done &&
                 it.stage2Done &&
                 effectiveTrack(it) == TRACK_READ &&
-                it.unlockAt <= nowMs &&
+                effectiveUnlockAt(it) <= nowMs &&
                 it.finalStreak >= 1
         }.sortedWith(
-            compareBy<WordItem> { it.unlockAt }
+            compareBy<WordItem> { effectiveUnlockAt(it) }
                 .thenBy { it.lastStudiedTime }
                 .thenBy { it.id }
         )
@@ -1002,10 +1034,10 @@ object DualTrackQuizEngine {
                 it.stage1Done &&
                 it.stage2Done &&
                 effectiveTrack(it) == TRACK_READ &&
-                it.unlockAt <= nowMs
+                effectiveUnlockAt(it) <= nowMs
         }.sortedWith(
             compareByDescending<WordItem> { it.finalStreak }
-                .thenBy { it.unlockAt }
+                .thenBy { effectiveUnlockAt(it) }
                 .thenBy { it.lastStudiedTime }
                 .thenBy { it.id }
         )
@@ -1017,9 +1049,9 @@ object DualTrackQuizEngine {
                 it.stage1Done &&
                 it.stage2Done &&
                 effectiveTrack(it) == TRACK_READ &&
-                it.unlockAt > nowMs
+                effectiveUnlockAt(it) > nowMs
         }.sortedWith(
-            compareBy<WordItem> { it.unlockAt }
+            compareBy<WordItem> { effectiveUnlockAt(it) }
                 .thenByDescending { it.finalStreak }
                 .thenBy { it.id }
         )

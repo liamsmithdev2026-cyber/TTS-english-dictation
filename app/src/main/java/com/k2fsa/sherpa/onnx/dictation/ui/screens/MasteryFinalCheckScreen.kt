@@ -9,9 +9,11 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -30,6 +32,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -39,6 +42,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -150,7 +154,7 @@ private fun rememberMasteryPalette(): MasteryPalette {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun MasteryFinalCheckScreen(
     repository: WordbookRepository,
@@ -183,9 +187,11 @@ fun MasteryFinalCheckScreen(
 
     var showConfigSheet by remember { mutableStateOf(false) }
     var showExportSheet by remember { mutableStateOf(false) }
+    var activeActionWord by remember { mutableStateOf<WordItem?>(null) }
 
     BackHandler {
         when {
+            activeActionWord != null -> activeActionWord = null
             showConfigSheet -> showConfigSheet = false
             showExportSheet -> showExportSheet = false
             else -> onBack()
@@ -383,18 +389,17 @@ fun MasteryFinalCheckScreen(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .then(
-                                        if (maskMode) {
-                                            Modifier.clickable {
+                                    .combinedClickable(
+                                        onClick = {
+                                            if (maskMode) {
                                                 peekedWordIds = if (item.id in peekedWordIds) {
                                                     peekedWordIds - item.id
                                                 } else {
                                                     peekedWordIds + item.id
                                                 }
                                             }
-                                        } else {
-                                            Modifier
-                                        }
+                                        },
+                                        onLongClick = { activeActionWord = item }
                                     )
                                     .padding(horizontal = 20.dp, vertical = 14.dp),
                                 verticalAlignment = Alignment.Top,
@@ -514,69 +519,69 @@ fun MasteryFinalCheckScreen(
                     }
                 }
             }
+        }
 
-            // 3. 底部吸底双胶囊操作栏 (严格单行、1.dp 顶分割线)
-            HorizontalDivider(thickness = 1.dp, color = palette.hairline)
-            val hasWords = poolWords.isNotEmpty()
+        // 3. 底部吸底双胶囊操作栏 (严格单行、1.dp 顶分割线，必须在列表 Box 外部才能真正吸底不遮挡第 1 行)
+        HorizontalDivider(thickness = 1.dp, color = palette.hairline)
+        val hasWords = poolWords.isNotEmpty()
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(palette.canvas)
+                .padding(start = 20.dp, top = 14.dp, end = 20.dp, bottom = 22.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            // 左侧主按钮：开始终检听写 (N)
             Row(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .background(palette.canvas)
-                    .padding(start = 20.dp, top = 14.dp, end = 20.dp, bottom = 22.dp),
+                    .weight(1f)
+                    .height(44.dp)
+                    .alpha(if (hasWords) 1f else 0.34f)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(palette.gold)
+                    .border(1.dp, palette.gold, RoundedCornerShape(999.dp))
+                    .clickable(enabled = hasWords) { showConfigSheet = true }
+                    .padding(horizontal = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.Center
             ) {
-                // 左侧主按钮：开始终检听写 (N)
-                Row(
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(44.dp)
-                        .alpha(if (hasWords) 1f else 0.34f)
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(palette.gold)
-                        .border(1.dp, palette.gold, RoundedCornerShape(999.dp))
-                        .clickable(enabled = hasWords) { showConfigSheet = true }
-                        .padding(horizontal = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center
-                ) {
-                    MasteryShuffleIcon(color = palette.goldInk)
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = "开始终检听写 (${poolWords.size})",
-                        style = TextStyle(fontFeatureSettings = "tnum"),
-                        color = palette.goldInk,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        softWrap = false
-                    )
-                }
+                MasteryShuffleIcon(color = palette.goldInk)
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = "开始终检听写 (${poolWords.size})",
+                    style = TextStyle(fontFeatureSettings = "tnum"),
+                    color = palette.goldInk,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
 
-                // 右侧次按钮：导出 TXT
-                Row(
-                    modifier = Modifier
-                        .height(44.dp)
-                        .alpha(if (hasWords) 1f else 0.34f)
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(palette.surface)
-                        .border(1.dp, palette.btnBorder, RoundedCornerShape(999.dp))
-                        .clickable(enabled = hasWords) { showExportSheet = true }
-                        .padding(horizontal = 18.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center
-                ) {
-                    MasteryDownloadIcon(color = palette.inkPrimary)
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = "导出 TXT",
-                        color = palette.inkPrimary,
-                        fontSize = 13.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        softWrap = false
-                    )
-                }
+            // 右侧次按钮：导出 TXT
+            Row(
+                modifier = Modifier
+                    .height(44.dp)
+                    .alpha(if (hasWords) 1f else 0.34f)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(palette.surface)
+                    .border(1.dp, palette.btnBorder, RoundedCornerShape(999.dp))
+                    .clickable(enabled = hasWords) { showExportSheet = true }
+                    .padding(horizontal = 18.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center
+            ) {
+                MasteryDownloadIcon(color = palette.inkPrimary)
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = "导出 TXT",
+                    color = palette.inkPrimary,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    softWrap = false
+                )
             }
         }
     }
@@ -875,6 +880,107 @@ fun MasteryFinalCheckScreen(
                 }
             }
         }
+    }
+
+    // ==================== 长按词条移轨 / 移出终检弹窗 ====================
+    val actionWord = activeActionWord
+    if (actionWord != null) {
+        AlertDialog(
+            onDismissRequest = { activeActionWord = null },
+            containerColor = palette.surface,
+            tonalElevation = 0.dp,
+            shape = RoundedCornerShape(16.dp),
+            title = {
+                Text(
+                    text = actionWord.word,
+                    color = palette.inkPrimary,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(palette.goldSoft)
+                            .border(1.dp, palette.goldBorder, RoundedCornerShape(10.dp))
+                            .clickable {
+                                val target = actionWord
+                                activeActionWord = null
+                                poolWords = poolWords.filter { it.id != target.id }
+                                scope.launch {
+                                    repository.updateWordDualTrack(currentWbId, target.id) { old ->
+                                        old.copy(
+                                            trackType = DualTrackQuizEngine.TRACK_READ,
+                                            studyStatus = if (old.studyStatus == 3) 3 else old.studyStatus.coerceIn(0, 1),
+                                            isInFinalCheck = false,
+                                            isInheritedMasteryCheck = false,
+                                            wProxyStage1Done = false,
+                                            stage1Done = false,
+                                            stage2Done = false,
+                                            finalStreak = 0,
+                                            unlockAt = 0L
+                                        )
+                                    }
+                                    WordbookHubSnapshotCache.warmUp(context, repository)
+                                    Toast.makeText(context, "已将 ${target.word} 移至阅读轨 (R) 并移出熟词终检", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                            .padding(horizontal = 14.dp, vertical = 12.dp)
+                    ) {
+                        Text(
+                            text = "移至阅读轨 (R)（移出熟词终检）",
+                            color = palette.gold,
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(palette.canvas)
+                            .border(1.dp, palette.hairline, RoundedCornerShape(10.dp))
+                            .clickable {
+                                val target = actionWord
+                                activeActionWord = null
+                                poolWords = poolWords.filter { it.id != target.id }
+                                scope.launch {
+                                    repository.updateWordDualTrack(currentWbId, target.id) { old ->
+                                        old.copy(
+                                            studyStatus = 1,
+                                            isInFinalCheck = false,
+                                            isInheritedMasteryCheck = false,
+                                            seqCorrectStreak = 0,
+                                            consecutiveCorrectCount = 0,
+                                            wProxyStage1Done = false
+                                        )
+                                    }
+                                    WordbookHubSnapshotCache.warmUp(context, repository)
+                                    Toast.makeText(context, "已将 ${target.word} 打回听写复习（顺序次数已清零）", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                            .padding(horizontal = 14.dp, vertical = 12.dp)
+                    ) {
+                        Text(
+                            text = "打回听写复习（清零顺序次数）",
+                            color = palette.inkPrimary,
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { activeActionWord = null }) {
+                    Text("关闭", color = palette.inkSecondary)
+                }
+            }
+        )
     }
 }
 

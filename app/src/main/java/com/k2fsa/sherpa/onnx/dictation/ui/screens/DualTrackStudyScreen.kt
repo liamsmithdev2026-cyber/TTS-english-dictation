@@ -441,12 +441,16 @@ fun DualTrackStudyScreen(
             .count()
     }
 
-    val todayStartMs = remember {
+    val todayStartMs = remember(nowMs) {
         Calendar.getInstance().apply {
-            set(Calendar.HOUR_OF_DAY, 0)
+            timeInMillis = nowMs
+            set(Calendar.HOUR_OF_DAY, 4)
             set(Calendar.MINUTE, 0)
             set(Calendar.SECOND, 0)
             set(Calendar.MILLISECOND, 0)
+            if (timeInMillis > nowMs) {
+                add(Calendar.DAY_OF_MONTH, -1)
+            }
         }.timeInMillis
     }
     val todayStudiedRWords = remember(allReadingWords, todayStartMs) {
@@ -494,7 +498,7 @@ fun DualTrackStudyScreen(
             "今日 $todayFinalDoneCount 词到期终检已全部完成"
         }
         frozenFinalWords.isNotEmpty() -> {
-            "${frozenFinalWords.size} 词冷冻中 · 最早 ${DualTrackQuizEngine.formatRemainingUnlock(frozenFinalWords.first().unlockAt, nowMs)}"
+            "${frozenFinalWords.size} 词待凌晨 4:00 解锁 · 最早 ${DualTrackQuizEngine.formatRemainingUnlock(DualTrackQuizEngine.effectiveUnlockAt(frozenFinalWords.first()), nowMs)}"
         }
         else -> "暂无到期复测词 · 请先在在学词书学新词"
     }
@@ -558,7 +562,7 @@ fun DualTrackStudyScreen(
                 activePage = ReadingTabPage.FINAL_CHECK
             }
             latestFrozen.isNotEmpty() -> {
-                Toast.makeText(context, "今日暂无到期复测词，${latestFrozen.size} 词正在 24h 冷冻中", Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, "今日暂无到期复测词，${latestFrozen.size} 词将于凌晨 4:00 解锁", Toast.LENGTH_SHORT).show()
                 finalCheckAutoStart = false
                 finalCheckSessionKey = System.nanoTime()
                 activePage = ReadingTabPage.FINAL_CHECK
@@ -567,7 +571,7 @@ fun DualTrackStudyScreen(
                 Toast.makeText(context, "今日 ${todayCompletedFinalIds.size} 词到期终检已全部完成！", Toast.LENGTH_SHORT).show()
             }
             else -> {
-                Toast.makeText(context, "暂无到期复测词，请先在下方「在学词书」学习新词（锁 24h 后明天在此测）", Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, "暂无到期复测词，请先在下方「在学词书」学习新词（凌晨 4:00 解锁终检）", Toast.LENGTH_SHORT).show()
             }
         }
     }
@@ -2532,10 +2536,10 @@ private fun Step2CnToEnScreen(
                     shuffledQueue.isEmpty() ->
                         "请先在 ①「在学词书」完成一组英译汉，通过后会自动流入此池。"
                     mode == DrillTrackMode.PROXY_MIXED ->
-                        "听写词(W) 顺序+1：$wPassedCount 词（满 ${targetWriteStreak}/${targetWriteStreak} 进听写熟词终检：$reachedFinalCount 词）· 阅读词(R) 已锁 24h：$rLockedCount 词 · 未通过：$failedCount 词" +
+                        "听写词(W) 顺序+1：$wPassedCount 词（满 ${targetWriteStreak}/${targetWriteStreak} 进听写熟词终检：$reachedFinalCount 词）· 阅读词(R) 凌晨 4:00 解锁：$rLockedCount 词 · 未通过：$failedCount 词" +
                             if (hasNextBatch) "（还有 $remainingBatchCount 词待开下一组）" else ""
                     else ->
-                        "已锁定 24h 进入「阅读终检」：$passedCount 词 · 答错打回重学：$failedCount 词"
+                        "已锁至凌晨 4:00 解锁「阅读终检」：$passedCount 词 · 答错打回重学：$failedCount 词"
                 },
                 primaryButtonText = if (hasNextBatch) "继续下一组代刷（剩余 $remainingBatchCount 词）" else null,
                 primaryButtonIsGreen = false,
@@ -2646,7 +2650,7 @@ private fun Step2CnToEnScreen(
                                         "答错 · 已清除待清标记（顺序次数保持 $curStreak/$targetWriteStreak）· 正解：${currentWord.word}"
                                 }
                                 else -> if (choice.isCorrect) {
-                                    "已锁定 24h · 明天解锁 Day 2 阅读终检"
+                                    "已锁至凌晨 4:00 · 睡醒解锁 Day 2 阅读终检"
                                 } else {
                                     "答错 · 已打回「在学词书」重学并记入错题集合 · 正解：${currentWord.word}"
                                 }
@@ -2831,7 +2835,7 @@ private fun Step2CnToEnScreen(
                     val baseFeedback = if (!lastHistoryFeedback.isNullOrBlank()) {
                         lastHistoryFeedback
                     } else if (isCurrentCorrect) {
-                        "已锁定 24h · 明天解锁 Day 2 阅读终检"
+                        "已锁至凌晨 4:00 · 睡醒解锁 Day 2 阅读终检"
                     } else {
                         "答错 · 已打回「在学词书」重学并记入错题集合 · 正解：${currentWord.word}"
                     }
@@ -3367,11 +3371,11 @@ private fun FinalCheckTwoPhaseScreen(
                         ) {
                             OverviewMetricPill("Day 2 待检", dueD2Count, palette.green, palette, Modifier.weight(1f))
                             OverviewMetricPill("Day 3 毕业关", dueD3Count, palette.gold, palette, Modifier.weight(1f))
-                            OverviewMetricPill("24h 冷冻中", frozenWords.size, palette.ink, palette, Modifier.weight(1f))
+                            OverviewMetricPill("待 4:00 解锁", frozenWords.size, palette.ink, palette, Modifier.weight(1f))
                         }
 
                         Text(
-                            text = "规则：解锁后每词须连过「英译汉 5选1 → 汉译英 4选1」。Day 2 全对再锁 24h，Day 3 全对正式记为「已标熟 (R)」；任一步答错或超时，进度清零打回「在学词书」并记入「错题集合」。",
+                            text = "规则：解锁后每词须连过「英译汉 5选1 → 汉译英 4选1」。Day 2 全对次日凌晨 4:00 解锁 Day 3，Day 3 全对正式记为「已标熟 (R)」；任一步答错或超时，进度清零打回「在学词书」并记入「错题集合」。",
                             color = palette.inkSec,
                             fontSize = 12.sp,
                             lineHeight = 18.sp
@@ -3417,7 +3421,7 @@ private fun FinalCheckTwoPhaseScreen(
                 if (frozenWords.isNotEmpty()) {
                     item {
                         Text(
-                            text = "24h 冷冻等待队列 (${frozenWords.size})",
+                            text = "凌晨 4:00 待解锁队列 (${frozenWords.size})",
                             color = palette.inkSec,
                             fontSize = 12.5.sp,
                             fontWeight = FontWeight.SemiBold,
@@ -3469,7 +3473,7 @@ private fun FinalCheckTwoPhaseScreen(
                             }
                             Spacer(modifier = Modifier.width(10.dp))
                             Text(
-                                text = DualTrackQuizEngine.formatRemainingUnlock(item.unlockAt),
+                                text = DualTrackQuizEngine.formatRemainingUnlock(DualTrackQuizEngine.effectiveUnlockAt(item)),
                                 color = palette.inkMuted,
                                 fontSize = 11.5.sp,
                                 fontFamily = FontFamily.Monospace,
@@ -3595,7 +3599,7 @@ private fun FinalCheckTwoPhaseScreen(
                 badgeBorder = palette.greenBorder,
                 badgeFg = palette.green,
                 title = "终检队列已清空 (${sessionWords.size} 词)",
-                subtitle = "Day 2 再锁 24h：$day2LockedCount 词 · Day 3 正式标熟：$graduatedCount 词 · 答错/超时打回重学：$resetCount 词",
+                subtitle = "Day 2 锁至 4:00：$day2LockedCount 词 · Day 3 正式标熟：$graduatedCount 词 · 答错/超时打回重学：$resetCount 词",
                 primaryButtonText = "查看终检与冷冻队列",
                 primaryButtonIsGreen = false,
                 onPrimaryClick = { inSession = false },
@@ -3764,7 +3768,7 @@ private fun FinalCheckTwoPhaseScreen(
                                 val okFeedback = when {
                                     isPhase1 -> "1/2 英译汉通过 · 进入 2/2 汉译英"
                                     isDay3 -> "Day 3 毕业关全对 · 正式记为「已标熟 (R)」"
-                                    else -> "Day 2 终检全对 · 已再次锁定 24h，等待 Day 3 毕业关"
+                                    else -> "Day 2 终检全对 · 次日凌晨 4:00 解锁 Day 3 毕业关"
                                 }
                                 history = history + QuizHistoryItem(
                                     word = currentWord,
@@ -3865,7 +3869,7 @@ private fun FinalCheckTwoPhaseScreen(
                         isPhaseSuccess && !isPhase1 && isDay3 ->
                             "Day 3 毕业关全对 · 正式记为「已标熟 (R)」"
                         isPhaseSuccess && !isPhase1 ->
-                            "Day 2 终检全对 · 已再次锁定 24h，等待 Day 3 毕业关"
+                            "Day 2 终检全对 · 次日凌晨 4:00 解锁 Day 3 毕业关"
                         else ->
                             "$failReason · 终检进度清零，已打回「在学词书」并记入「错题集合」（正解：$answerText）"
                     }
@@ -4358,7 +4362,7 @@ private fun ReadingProgressDetailPage(
         ) {
             listOf(
                 Triple(0, "今日已阅", todayWords.size),
-                Triple(1, "24h 冷冻", frozenWords.size),
+                Triple(1, "待 4:00 解锁", frozenWords.size),
                 Triple(2, "已标熟 (R)", masteredWords.size)
             ).forEach { (idx, label, cnt) ->
                 val selected = selectedTab == idx
@@ -4394,7 +4398,7 @@ private fun ReadingProgressDetailPage(
                 Text(
                     text = when (selectedTab) {
                         0 -> "今日暂未练习 R 轨词汇"
-                        1 -> "当前没有处于 24h 冷冻等待中的词汇"
+                        1 -> "当前没有等待凌晨 4:00 解锁的词汇"
                         else -> "暂无已标熟的 R 轨词汇"
                     },
                     color = palette.inkMuted,
@@ -4413,9 +4417,10 @@ private fun ReadingProgressDetailPage(
                     val tagText = when {
                         item.studyStatus == 3 -> "已标熟"
                         item.stage1Done && item.stage2Done -> {
-                            val remain = DualTrackQuizEngine.formatRemainingUnlock(item.unlockAt, nowMs)
+                            val effUnlock = DualTrackQuizEngine.effectiveUnlockAt(item)
+                            val remain = DualTrackQuizEngine.formatRemainingUnlock(effUnlock, nowMs)
                             val dayTag = if (item.finalStreak >= 1) "D3" else "D2"
-                            if (item.unlockAt > nowMs) "$dayTag · $remain" else "$dayTag 已解锁"
+                            if (effUnlock > nowMs) "$dayTag · $remain" else "$dayTag 已解锁"
                         }
                         item.stage1Done -> "待汉译英"
                         else -> "待英译汉"
