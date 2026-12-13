@@ -91,6 +91,7 @@ import com.k2fsa.sherpa.onnx.dictation.model.Wordbook
 import com.k2fsa.sherpa.onnx.dictation.repository.ReadingMistakeRepository
 import com.k2fsa.sherpa.onnx.dictation.repository.WordbookRepository
 import com.k2fsa.sherpa.onnx.dictation.ui.theme.LocalAppColors
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -261,12 +262,15 @@ fun DualTrackStudyScreen(
     var step2SessionKey by remember { mutableLongStateOf(1L) }
     var wProxyStage1Session by remember { mutableStateOf<Step1SessionSpec?>(null) }
     var wProxyStage2Session by remember { mutableStateOf<Pair<Long, List<WordItem>>?>(null) }
+    var proxyRemainingQueue by remember(currentWordbook?.id) { mutableStateOf<List<WordItem>>(emptyList()) }
+    var proxyBatchTitleBase by remember(currentWordbook?.id) { mutableStateOf("阅读代刷") }
     var finalCheckSessionKey by remember { mutableLongStateOf(1L) }
     var finalCheckAutoStart by remember { mutableStateOf(false) }
     var progressDetailInitialTab by remember { mutableIntStateOf(0) }
 
     var playingWordId by remember { mutableStateOf<String?>(null) }
     var playJob by remember { mutableStateOf<Job?>(null) }
+    var prefetchJob by remember { mutableStateOf<Job?>(null) }
     var todayCompletedFinalIds by remember(currentWordbook?.id) {
         val id = currentWordbook?.id.orEmpty()
         mutableStateOf(DualTrackQuizEngine.getTodayFinalCompletedIds(context, id))
@@ -283,6 +287,7 @@ fun DualTrackStudyScreen(
         onDispose {
             onFullScreenSubPageChange(false)
             playJob?.cancel()
+            prefetchJob?.cancel()
             SherpaTtsEngineManager.stopPlayback()
         }
     }
@@ -508,6 +513,7 @@ fun DualTrackStudyScreen(
         val text = item.word.trim()
         if (text.isBlank()) return
         playJob?.cancel()
+        SherpaTtsEngineManager.stopAudioImmediately()
         playingWordId = item.id
         playJob = scope.launch {
             try {
@@ -515,6 +521,26 @@ fun DualTrackStudyScreen(
             } catch (_: Exception) {
             } finally {
                 if (playingWordId == item.id) playingWordId = null
+            }
+        }
+    }
+
+    fun prebufferWords(words: List<WordItem>) {
+        val candidates = words
+            .asSequence()
+            .filter { it.word.isNotBlank() }
+            .distinctBy { it.word.trim().lowercase(Locale.US) }
+            .take(5)
+            .toList()
+        if (candidates.isEmpty()) return
+        prefetchJob?.cancel()
+        prefetchJob = scope.launch(Dispatchers.IO) {
+            // 错开 120ms，确保当前单词前景秒播永远优先获取 ttsMutex
+            delay(120L)
+            for (w in candidates) {
+                runCatching {
+                    SherpaTtsEngineManager.preSynthesizeToMemory(w.word)
+                }
             }
         }
     }
@@ -558,10 +584,12 @@ fun DualTrackStudyScreen(
                 activePage = ReadingTabPage.W_PROXY_WORDBOOK
             }
             ReadingTabPage.W_PROXY_WORDBOOK -> {
+                proxyRemainingQueue = emptyList()
                 activePage = ReadingTabPage.HOME
             }
             else -> {
                 step1Session = null
+                proxyRemainingQueue = emptyList()
                 activePage = ReadingTabPage.HOME
             }
         }
@@ -1162,6 +1190,7 @@ fun DualTrackStudyScreen(
                     confusionHistory = confusionMap,
                     playingWordId = playingWordId,
                     onSpeak = { speakWord(it) },
+                    onPrebuffer = { prebufferWords(it) },
                     palette = palette,
                     repository = repository,
                     onWordsUpdated = { allWords = it },
@@ -1200,6 +1229,7 @@ fun DualTrackStudyScreen(
                 confusionHistory = confusionMap,
                 playingWordId = playingWordId,
                 onSpeak = { speakWord(it) },
+                onPrebuffer = { prebufferWords(it) },
                 palette = palette,
                 repository = repository,
                 onWordsUpdated = { allWords = it },
@@ -1246,6 +1276,7 @@ fun DualTrackStudyScreen(
                 confusionHistory = confusionMap,
                 playingWordId = playingWordId,
                 onSpeak = { speakWord(it) },
+                onPrebuffer = { prebufferWords(it) },
                 palette = palette,
                 repository = repository,
                 onWordsUpdated = {
@@ -1310,15 +1341,29 @@ fun DualTrackStudyScreen(
                 WordListScreen(
                     wordbook = wb,
                     repository = repository,
-                    onBack = { activePage = ReadingTabPage.HOME },
+                    onBack = {
+                        proxyRemainingQueue = emptyList()
+                        activePage = ReadingTabPage.HOME
+                    },
                     onStartDictationSession = { _, _, _, _, _ -> },
                     trackFilter = null,
                     isReadingProxyMode = true,
                     onStartReadingProxyQuiz = { title, words ->
+                        val cleanTitle = title.ifBlank { "阅读代刷" }
+                        proxyBatchTitleBase = cleanTitle
+                        val chunkSize = 20
+                        val firstBatch = if (words.size > chunkSize) words.take(chunkSize) else words
+                        val remaining = if (words.size > chunkSize) words.drop(chunkSize) else emptyList()
+                        proxyRemainingQueue = remaining
+                        val batchTitle = if (remaining.isNotEmpty()) {
+                            "$cleanTitle · 本组 ${firstBatch.size} 词（余 ${remaining.size}）"
+                        } else {
+                            cleanTitle
+                        }
                         wProxyStage1Session = Step1SessionSpec(
                             key = System.nanoTime(),
-                            title = title,
-                            words = words,
+                            title = batchTitle,
+                            words = firstBatch,
                             isMistakeReview = false
                         )
                         activePage = ReadingTabPage.W_PROXY_STEP1
@@ -1327,6 +1372,7 @@ fun DualTrackStudyScreen(
                     onResumeProxyStage2 = {
                         val pending = DualTrackQuizEngine.getWriteProxyPendingStage2Words(allWords, effectiveWriteM)
                         if (pending.isNotEmpty()) {
+                            proxyRemainingQueue = emptyList()
                             wProxyStage2Session = System.nanoTime() to pending
                             activePage = ReadingTabPage.W_PROXY_STEP2
                         }
@@ -1350,11 +1396,13 @@ fun DualTrackStudyScreen(
                     confusionHistory = confusionMap,
                     playingWordId = playingWordId,
                     onSpeak = { speakWord(it) },
+                    onPrebuffer = { prebufferWords(it) },
                     palette = palette,
                     repository = repository,
                     onWordsUpdated = { allWords = it },
                     onBack = {
                         wProxyStage1Session = null
+                        proxyRemainingQueue = emptyList()
                         activePage = ReadingTabPage.W_PROXY_WORDBOOK
                     },
                     onContinueStep2 = { nextStage2Words ->
@@ -1386,18 +1434,43 @@ fun DualTrackStudyScreen(
                     confusionHistory = confusionMap,
                     playingWordId = playingWordId,
                     onSpeak = { speakWord(it) },
+                    onPrebuffer = { prebufferWords(it) },
                     palette = palette,
                     repository = repository,
                     onWordsUpdated = { allWords = it },
                     onBack = {
                         wProxyStage2Session = null
+                        proxyRemainingQueue = emptyList()
                         activePage = ReadingTabPage.W_PROXY_WORDBOOK
                     },
                     onStageFinished = { latestWords ->
                         allWords = latestWords
                     },
                     mode = DrillTrackMode.PROXY_MIXED,
-                    targetWriteStreak = effectiveWriteM
+                    targetWriteStreak = effectiveWriteM,
+                    remainingBatchCount = proxyRemainingQueue.size,
+                    onStartNextBatch = {
+                        val nextRaw = proxyRemainingQueue
+                        if (nextRaw.isNotEmpty()) {
+                            val chunkSize = 20
+                            val nextBatch = nextRaw.take(chunkSize)
+                            val rest = nextRaw.drop(chunkSize)
+                            proxyRemainingQueue = rest
+                            val nextTitle = if (rest.isNotEmpty()) {
+                                "$proxyBatchTitleBase · 本组 ${nextBatch.size} 词（余 ${rest.size}）"
+                            } else {
+                                "$proxyBatchTitleBase · 末组 ${nextBatch.size} 词"
+                            }
+                            wProxyStage2Session = null
+                            wProxyStage1Session = Step1SessionSpec(
+                                key = System.nanoTime(),
+                                title = nextTitle,
+                                words = nextBatch,
+                                isMistakeReview = false
+                            )
+                            activePage = ReadingTabPage.W_PROXY_STEP1
+                        }
+                    }
                 )
             }
         }
@@ -1549,6 +1622,7 @@ private fun Step1EnToCnScreen(
     confusionHistory: Map<String, Set<String>>,
     playingWordId: String?,
     onSpeak: (WordItem) -> Unit,
+    onPrebuffer: (List<WordItem>) -> Unit = {},
     palette: ReadingHubPalette,
     repository: WordbookRepository,
     onWordsUpdated: (List<WordItem>) -> Unit,
@@ -1600,6 +1674,15 @@ private fun Step1EnToCnScreen(
     LaunchedEffect(sessionKey, queue.size) {
         if (initialWords.isEmpty()) {
             onStageFinished(latestSnapshot)
+        }
+    }
+
+    // 切到新词自动秒发音 + 后台预合成缓冲下 3 词
+    LaunchedEffect(currentWord?.id, cursor, sessionKey, reviewIndex) {
+        if (currentWord != null && reviewIndex == null) {
+            onSpeak(currentWord)
+            val upcoming = (1..3).mapNotNull { queue.getOrNull(cursor + it) }
+            onPrebuffer(upcoming)
         }
     }
 
@@ -1853,14 +1936,7 @@ private fun Step1EnToCnScreen(
                             fontWeight = FontWeight.Bold,
                             lineHeight = 26.sp
                         )
-                        val meta = buildString {
-                            if (currentWord.phonetic.isNotBlank()) append(currentWord.phonetic.trim())
-                            val p = currentWord.pos.ifBlank { currentWord.partOfSpeech }.trim()
-                            if (p.isNotBlank()) {
-                                if (isNotEmpty()) append(" · ")
-                                append(p)
-                            }
-                        }
+                        val meta = currentWord.phonetic.trim()
                         if (meta.isNotBlank()) {
                             Text(
                                 text = meta,
@@ -2152,13 +2228,16 @@ private fun Step2CnToEnScreen(
     confusionHistory: Map<String, Set<String>>,
     playingWordId: String?,
     onSpeak: (WordItem) -> Unit,
+    onPrebuffer: (List<WordItem>) -> Unit = {},
     palette: ReadingHubPalette,
     repository: WordbookRepository,
     onWordsUpdated: (List<WordItem>) -> Unit,
     onBack: () -> Unit,
     onStageFinished: (List<WordItem>) -> Unit,
     mode: DrillTrackMode = DrillTrackMode.R_TRACK,
-    targetWriteStreak: Int = 2
+    targetWriteStreak: Int = 2,
+    remainingBatchCount: Int = 0,
+    onStartNextBatch: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -2197,12 +2276,24 @@ private fun Step2CnToEnScreen(
         }
     }
 
-    // 选对自动进入下一词（可点“暂停细看”或任意选项中断自动跳转）
+    // 预缓冲当前正解 + 4 个英文选项 + 下 2 词（汉译英不出题前自动播答案，保持考记忆）
+    LaunchedEffect(currentWord?.id, cursor, sessionKey, reviewIndex) {
+        if (currentWord != null && reviewIndex == null) {
+            val targets = buildList {
+                add(currentWord)
+                question?.choices.orEmpty().mapNotNull { it.wordItem }.forEach { add(it) }
+                (1..2).mapNotNull { shuffledQueue.getOrNull(cursor + it) }.forEach { add(it) }
+            }
+            onPrebuffer(targets)
+        }
+    }
+
+    // 选对自动进入下一词（预留 900ms 读完单词发音再跳，可点“暂停细看”或任意选项中断自动跳转）
     LaunchedEffect(cursor, isAnswered, isCurrentCorrect, autoAdvancePaused, reviewIndex) {
         if (!isAnswered || !isCurrentCorrect || autoAdvancePaused || reviewIndex != null) {
             return@LaunchedEffect
         }
-        delay(650L)
+        delay(900L)
         if (cursor + 1 >= shuffledQueue.size) {
             pendingPersistJob?.join()
             val fresh = repository.getWords(wordbookId)
@@ -2352,6 +2443,7 @@ private fun Step2CnToEnScreen(
                 }
             }
         } else if (currentWord == null || question == null) {
+            val hasNextBatch = mode == DrillTrackMode.PROXY_MIXED && remainingBatchCount > 0 && onStartNextBatch != null
             CompletionFlatState(
                 badgeText = if (mode == DrillTrackMode.PROXY_MIXED) "阅读代刷 · 汉译英完成" else "第二步 · 汉译英完成",
                 badgeBg = palette.greenSoft,
@@ -2360,7 +2452,7 @@ private fun Step2CnToEnScreen(
                 title = when {
                     shuffledQueue.isEmpty() && mode == DrillTrackMode.PROXY_MIXED -> "暂无待清汉译英词条"
                     shuffledQueue.isEmpty() -> "暂无待清汉译英词汇"
-                    mode == DrillTrackMode.PROXY_MIXED -> "本轮阅读代刷完成"
+                    mode == DrillTrackMode.PROXY_MIXED -> "本组阅读代刷完成"
                     else -> "汉译英本轮处理完毕"
                 },
                 subtitle = when {
@@ -2369,24 +2461,21 @@ private fun Step2CnToEnScreen(
                     shuffledQueue.isEmpty() ->
                         "请先在 ①「在学词书」完成一组英译汉，通过后会自动流入此池。"
                     mode == DrillTrackMode.PROXY_MIXED ->
-                        "听写词(W) 顺序+1：$wPassedCount 词（满 ${targetWriteStreak}/${targetWriteStreak} 进听写熟词终检：$reachedFinalCount 词）· 阅读词(R) 已锁 24h：$rLockedCount 词 · 未通过：$failedCount 词"
+                        "听写词(W) 顺序+1：$wPassedCount 词（满 ${targetWriteStreak}/${targetWriteStreak} 进听写熟词终检：$reachedFinalCount 词）· 阅读词(R) 已锁 24h：$rLockedCount 词 · 未通过：$failedCount 词" +
+                            if (hasNextBatch) "（还有 $remainingBatchCount 词待开下一组）" else ""
                     else ->
                         "已锁定 24h 进入「阅读终检」：$passedCount 词 · 答错打回重学：$failedCount 词"
                 },
-                primaryButtonText = null,
+                primaryButtonText = if (hasNextBatch) "继续下一组代刷（剩余 $remainingBatchCount 词）" else null,
                 primaryButtonIsGreen = false,
-                onPrimaryClick = {},
+                onPrimaryClick = { onStartNextBatch?.invoke() },
                 secondaryButtonText = if (mode == DrillTrackMode.PROXY_MIXED) "返回阅读代刷词书" else "返回词书",
                 onSecondaryClick = onBack,
                 palette = palette
             )
         } else {
             val optionKeys = listOf("A", "B", "C", "D")
-            val norm = remember(currentWord.id) {
-                DatabasePosNormalizer.normalizeWordItem(currentWord, dbLookupFallback = false)
-            }
-            val posText = norm.pos.ifBlank { currentWord.pos.ifBlank { currentWord.partOfSpeech } }.trim()
-            val cnText = norm.meaning.ifBlank { currentWord.meaning }.ifBlank { question.promptText }
+            val cnText = question.promptText.ifBlank { DualTrackQuizEngine.formatQuizMeaning(currentWord) }
             val isSpeaking = playingWordId == currentWord.id
 
             Column(
@@ -2403,8 +2492,8 @@ private fun Step2CnToEnScreen(
                     fillColor = palette.gold
                 )
 
-                // 题干卡片
-                Column(
+                // 题干卡片（严禁显示词性；右侧提供手点听音提示按钮）
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
@@ -2412,23 +2501,45 @@ private fun Step2CnToEnScreen(
                         .border(1.dp, palette.border, RoundedCornerShape(12.dp))
                         .clickable { if (isAnswered) autoAdvancePaused = true }
                         .padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    if (posText.isNotBlank()) {
-                        HubSmallTag(
-                            text = posText,
-                            bg = palette.subtle,
-                            border = palette.border,
-                            fg = palette.inkSec
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = cnText,
+                            color = palette.ink,
+                            fontSize = 19.sp,
+                            fontWeight = FontWeight.Bold,
+                            lineHeight = 25.sp
+                        )
+                        Text(
+                            text = "点击右侧喇叭可听音提示拼写",
+                            color = palette.inkMuted,
+                            fontSize = 11.sp
                         )
                     }
-                    Text(
-                        text = cnText,
-                        color = palette.ink,
-                        fontSize = 19.sp,
-                        fontWeight = FontWeight.Bold,
-                        lineHeight = 25.sp
-                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(if (isSpeaking) palette.goldSoft else palette.pageBg)
+                            .border(1.dp, if (isSpeaking) palette.gold else palette.border, CircleShape)
+                            .clickable {
+                                if (isAnswered) autoAdvancePaused = true
+                                onSpeak(currentWord)
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (isSpeaking) {
+                            HubAnimatedVoiceWave(color = palette.gold)
+                        } else {
+                            HubSpeakerIcon(color = palette.ink, size = 15.dp)
+                        }
+                    }
                 }
 
                 // 4 选 1 英文选项（答后可点击任意选项查看对应真实词条中文释义、音标与发音）
@@ -2443,6 +2554,7 @@ private fun Step2CnToEnScreen(
                     onSpeak = onSpeak,
                     onOptionClick = { idx ->
                         if (!isAnswered) {
+                            onSpeak(currentWord)
                             val choice = question.choices[idx]
                             selectedIdx = idx
                             isAnswered = true
@@ -2691,6 +2803,7 @@ private fun FinalCheckTwoPhaseScreen(
     confusionHistory: Map<String, Set<String>>,
     playingWordId: String?,
     onSpeak: (WordItem) -> Unit,
+    onPrebuffer: (List<WordItem>) -> Unit = {},
     palette: ReadingHubPalette,
     repository: WordbookRepository,
     onWordsUpdated: (List<WordItem>) -> Unit,
@@ -2761,6 +2874,9 @@ private fun FinalCheckTwoPhaseScreen(
 
     fun commitFinalFail(target: WordItem, q: DualTrackQuestion, selIdx: Int, wrongOption: String, timeout: Boolean) {
         if (isAnswered) return
+        if (q.stage == 2) {
+            onSpeak(target)
+        }
         isAnswered = true
         isPhaseSuccess = false
         isTimeout = timeout
@@ -2832,12 +2948,29 @@ private fun FinalCheckTwoPhaseScreen(
         }
     }
 
+    // 终检：1/2 英译汉自动秒发音；2/2 汉译英预缓冲所有选项
+    LaunchedEffect(inSession, currentWord?.id, cursor, phase, sessionKey, reviewIndex) {
+        if (!inSession || currentWord == null || reviewIndex != null) return@LaunchedEffect
+        if (phase == 1) {
+            onSpeak(currentWord)
+            val upcoming = (1..2).mapNotNull { sessionWords.getOrNull(cursor + it) }
+            onPrebuffer(upcoming)
+        } else {
+            val targets = buildList {
+                add(currentWord)
+                activeQuestion?.choices.orEmpty().mapNotNull { it.wordItem }.forEach { add(it) }
+                sessionWords.getOrNull(cursor + 1)?.let { add(it) }
+            }
+            onPrebuffer(targets)
+        }
+    }
+
     // 选对自动推进（1/2 通过 -> 2/2；2/2 通过 -> 下一词）
     LaunchedEffect(cursor, phase, isAnswered, isPhaseSuccess, autoAdvancePaused, reviewIndex, inSession) {
         if (!inSession || !isAnswered || !isPhaseSuccess || autoAdvancePaused || reviewIndex != null) {
             return@LaunchedEffect
         }
-        delay(if (phase == 1) 550L else 700L)
+        delay(if (phase == 1) 550L else 900L)
         if (phase == 1) {
             phase = 2
         } else if (cursor + 1 >= sessionWords.size) {
@@ -3322,11 +3455,7 @@ private fun FinalCheckTwoPhaseScreen(
         } else {
             val isDay3 = currentWord.finalStreak >= 1
             val isPhase1 = phase == 1
-            val norm = remember(currentWord.id) {
-                DatabasePosNormalizer.normalizeWordItem(currentWord, dbLookupFallback = false)
-            }
-            val posText = norm.pos.ifBlank { currentWord.pos.ifBlank { currentWord.partOfSpeech } }.trim()
-            val cnText = norm.meaning.ifBlank { currentWord.meaning }.ifBlank { activeQuestion.promptText }
+            val cnText = activeQuestion.promptText.ifBlank { DualTrackQuizEngine.formatQuizMeaning(currentWord) }
             val optionKeys = if (isPhase1) listOf("A", "B", "C", "D", "E") else listOf("A", "B", "C", "D")
             val isSpeaking = playingWordId == currentWord.id
 
@@ -3406,14 +3535,6 @@ private fun FinalCheckTwoPhaseScreen(
                         modifier = Modifier.weight(1f),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        if (!isPhase1 && posText.isNotBlank()) {
-                            HubSmallTag(
-                                text = posText,
-                                bg = palette.subtle,
-                                border = palette.border,
-                                fg = palette.inkSec
-                            )
-                        }
                         Text(
                             text = if (isPhase1) activeQuestion.promptText else cnText,
                             color = palette.ink,
@@ -3424,17 +3545,13 @@ private fun FinalCheckTwoPhaseScreen(
                         val subMeta = if (isPhase1) {
                             buildString {
                                 if (currentWord.phonetic.isNotBlank()) append(currentWord.phonetic.trim())
-                                if (posText.isNotBlank()) {
-                                    if (isNotEmpty()) append(" · ")
-                                    append(posText)
-                                }
                                 if (activeQuestion.isInflected && activeQuestion.promptText != currentWord.word) {
                                     if (isNotEmpty()) append(" · ")
                                     append("原形: ${currentWord.word}")
                                 }
                             }
                         } else {
-                            "请选择对应英文词汇（拼写/形近辨析）"
+                            "请选择对应英文词汇（点击右侧喇叭可听音提示）"
                         }
                         if (subMeta.isNotBlank()) {
                             Text(
@@ -3446,25 +3563,23 @@ private fun FinalCheckTwoPhaseScreen(
                         }
                     }
 
-                    if (isPhase1) {
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Box(
-                            modifier = Modifier
-                                .size(36.dp)
-                                .clip(CircleShape)
-                                .background(if (isSpeaking) palette.goldSoft else palette.pageBg)
-                                .border(1.dp, if (isSpeaking) palette.gold else palette.border, CircleShape)
-                                .clickable {
-                                    if (isAnswered) autoAdvancePaused = true
-                                    onSpeak(currentWord)
-                                },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            if (isSpeaking) {
-                                HubAnimatedVoiceWave(color = palette.gold)
-                            } else {
-                                HubSpeakerIcon(color = palette.ink, size = 15.dp)
-                            }
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(if (isSpeaking) palette.goldSoft else palette.pageBg)
+                            .border(1.dp, if (isSpeaking) palette.gold else palette.border, CircleShape)
+                            .clickable {
+                                if (isAnswered) autoAdvancePaused = true
+                                onSpeak(currentWord)
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (isSpeaking) {
+                            HubAnimatedVoiceWave(color = palette.gold)
+                        } else {
+                            HubSpeakerIcon(color = palette.ink, size = 15.dp)
                         }
                     }
                 }
@@ -3481,6 +3596,9 @@ private fun FinalCheckTwoPhaseScreen(
                     onSpeak = onSpeak,
                     onOptionClick = { idx ->
                         if (!isAnswered) {
+                            if (!isPhase1) {
+                                onSpeak(currentWord)
+                            }
                             val choice = activeQuestion.choices[idx]
                             selectedIdx = idx
                             if (isPhase1) {
@@ -3738,7 +3856,12 @@ private fun DrillChoicesInspectionList(
                         .clip(RoundedCornerShape(10.dp))
                         .background(rowBg)
                         .border(1.dp, rowBorder, RoundedCornerShape(10.dp))
-                        .clickable { onOptionClick(idx) }
+                        .clickable {
+                            if (isAnswered && inspectedIdx != idx) {
+                                choice.wordItem?.let { onSpeak(it) }
+                            }
+                            onOptionClick(idx)
+                        }
                         .padding(horizontal = 12.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)

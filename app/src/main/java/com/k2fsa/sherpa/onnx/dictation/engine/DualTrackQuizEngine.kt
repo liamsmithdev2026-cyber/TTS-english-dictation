@@ -391,6 +391,61 @@ object DualTrackQuizEngine {
         }
     }
 
+    private const val POS_TOKEN = "(?:phr|adj|adv|vt|vi|prep|conj|pron|num|art|interj|int|aux|abbr|v|n|a|ad)\\."
+    private val POS_ANYWHERE_REGEX = Regex(
+        "(?<![A-Za-z])$POS_TOKEN(?:\\s*[/&,]\\s*$POS_TOKEN)*\\s*",
+        RegexOption.IGNORE_CASE
+    )
+
+    /**
+     * 去掉释义中的全部词性标记（vt./v./n./adj. 等）并合并重复义项，防止「看词性秒选」
+     */
+    fun stripPosLabels(raw: String): String {
+        val noPos = raw.replace(POS_ANYWHERE_REGEX, "")
+        val seenItems = LinkedHashSet<String>()
+        val segs = noPos.split(Regex("[；;]")).mapNotNull { seg ->
+            val items = seg.split(Regex("[，,]"))
+                .map { it.trim().trim('/', ':', '：', '.', ' ', '　') }
+                .filter { it.isNotBlank() }
+            val fresh = items.filter { seenItems.add(it) }
+            if (fresh.isEmpty()) null else fresh.joinToString("，")
+        }
+        return segs.joinToString("；").ifBlank { noPos.trim() }.ifBlank { raw.trim() }
+    }
+
+    /**
+     * 答题专用释义：不带任何词性提示
+     */
+    fun formatQuizMeaning(item: WordItem): String {
+        val (_, m) = resolveWordMeaningParts(item)
+        return stripPosLabels(m.ifBlank { item.meaning }).ifBlank { item.word }
+    }
+
+    private fun meaningTerms(text: String): Set<String> {
+        return stripPosLabels(text)
+            .split(Regex("[，,、；;（）()\\s/…·]+"))
+            .map { it.trim().removeSuffix("的").removeSuffix("地").trim() }
+            .filter { it.isNotBlank() }
+            .toSet()
+    }
+
+    /**
+     * 中文义项重叠判定（alive「活着的，活跃的」 vs active「活跃的，积极的」→ 重叠），
+     * 重叠的词绝不能作为干扰项，否则会出现两个都「对」的歧义题。
+     */
+    fun areMeaningsOverlapping(a: String, b: String): Boolean {
+        val ta = meaningTerms(a)
+        val tb = meaningTerms(b)
+        if (ta.isEmpty() || tb.isEmpty()) return false
+        for (x in ta) {
+            for (y in tb) {
+                if (x == y) return true
+                if (x.length >= 2 && y.length >= 2 && (x.contains(y) || y.contains(x))) return true
+            }
+        }
+        return false
+    }
+
     /**
      * 第 2 关乱序形近词（支持短语独立同核词陷阱 + 3层梯度单字干扰）
      */
@@ -403,6 +458,7 @@ object DualTrackQuizEngine {
         val targetLower = target.word.trim().lowercase(Locale.US)
         val isPhrase = targetLower.contains(" ")
         val confusedSet = confusionHistory[targetLower].orEmpty()
+        val targetQuizMeaning = formatQuizMeaning(target)
 
         val uniqueCandidates = pool.asSequence()
             .filter { it.id != target.id && it.word.trim().isNotBlank() && it.word.trim().lowercase(Locale.US) != targetLower }
@@ -415,7 +471,10 @@ object DualTrackQuizEngine {
                 .sortedByDescending { cand ->
                     scorePhrasePair(targetLower, cand.word.trim().lowercase(Locale.US), confusedSet)
                 }
+                .asSequence()
+                .filter { !areMeaningsOverlapping(formatQuizMeaning(it), targetQuizMeaning) }
                 .take(count)
+                .toList()
         }
 
         val singleWordCandidates = uniqueCandidates.filter { !it.word.trim().contains(" ") }
@@ -423,10 +482,16 @@ object DualTrackQuizEngine {
         val pickedWords = mutableSetOf<String>()
 
         fun addFrom(list: List<WordItem>, maxAdd: Int = count) {
+            var added = 0
             for (c in list) {
-                if (picked.size >= count || picked.size >= maxAdd) break
+                if (picked.size >= count || added >= maxAdd) break
                 val wl = c.word.trim().lowercase(Locale.US)
-                if (pickedWords.add(wl)) picked.add(c)
+                if (wl in pickedWords) continue
+                // 同义/近义释义的词不能当干扰项，否则出现两个答案都说得通
+                if (areMeaningsOverlapping(formatQuizMeaning(c), targetQuizMeaning)) continue
+                pickedWords.add(wl)
+                picked.add(c)
+                added++
             }
         }
 
@@ -477,8 +542,9 @@ object DualTrackQuizEngine {
         val targetLower = target.word.trim().lowercase(Locale.US)
         val isPhrase = targetLower.contains(" ")
         val confusedSet = confusionHistory[targetLower].orEmpty()
+        val targetFullQuizMeaning = formatQuizMeaning(target)
 
-        val candidates = pool.asSequence()
+        val allMappedCandidates = pool.asSequence()
             .filter {
                 val cw = it.word.trim().lowercase(Locale.US)
                 it.id != target.id && cw.isNotEmpty() && cw != targetLower && (cw.contains(" ") == isPhrase)
@@ -486,11 +552,16 @@ object DualTrackQuizEngine {
             .map { cand ->
                 val fullDisp = formatDisplayMeaning(cand)
                 val candBucket = extractPosBucket(fullDisp, cand.word)
-                Triple(cand, fullDisp, candBucket)
+                Triple(cand, formatQuizMeaning(cand), candBucket)
             }
             .filter { (_, disp, _) -> disp.isNotBlank() && disp != targetMeaningDisplay }
             .distinctBy { (_, disp, _) -> disp }
             .toList()
+
+        val candidates = allMappedCandidates.filter { (_, disp, _) ->
+            !areMeaningsOverlapping(disp, targetMeaningDisplay) &&
+                !areMeaningsOverlapping(disp, targetFullQuizMeaning)
+        }
 
         if (isPhrase) {
             val picked = candidates
@@ -498,13 +569,34 @@ object DualTrackQuizEngine {
                     scorePhrasePair(targetLower, cand.word.trim().lowercase(Locale.US), confusedSet)
                 }
                 .map { it.second to (it.first as WordItem?) }
-                .take(count)
                 .toMutableList()
+                .let { sorted ->
+                    val deduped = mutableListOf<Pair<String, WordItem?>>()
+                    for (entry in sorted) {
+                        if (deduped.size >= count) break
+                        if (deduped.none { areMeaningsOverlapping(it.first, entry.first) }) {
+                            deduped.add(entry)
+                        }
+                    }
+                    deduped
+                }
             if (picked.size < count) {
-                for ((_, fallbackMean) in CURATED_PHRASE_FALLBACKS) {
+                for ((_, rawFallbackMean) in CURATED_PHRASE_FALLBACKS) {
                     if (picked.size >= count) break
-                    if (fallbackMean != targetMeaningDisplay && picked.none { it.first == fallbackMean }) {
+                    val fallbackMean = stripPosLabels(rawFallbackMean)
+                    if (fallbackMean != targetMeaningDisplay &&
+                        !areMeaningsOverlapping(fallbackMean, targetMeaningDisplay) &&
+                        picked.none { it.first == fallbackMean || areMeaningsOverlapping(it.first, fallbackMean) }
+                    ) {
                         picked.add(fallbackMean to null)
+                    }
+                }
+            }
+            if (picked.size < count) {
+                for ((cand, disp, _) in allMappedCandidates) {
+                    if (picked.size >= count) break
+                    if (picked.none { it.first == disp }) {
+                        picked.add(disp to cand)
                     }
                 }
             }
@@ -532,10 +624,22 @@ object DualTrackQuizEngine {
             candidates.sortedByDescending { (cand, _, _) -> scoreWordCand(cand.word) }
         }
 
-        return (samePosList + otherPosList)
-            .map { it.second to (it.first as WordItem?) }
-            .distinctBy { it.first }
-            .take(count)
+        val picked = mutableListOf<Pair<String, WordItem?>>()
+        for ((cand, disp, _) in (samePosList + otherPosList)) {
+            if (picked.size >= count) break
+            if (picked.none { it.first == disp || areMeaningsOverlapping(it.first, disp) }) {
+                picked.add(disp to cand)
+            }
+        }
+        if (picked.size < count) {
+            for ((cand, disp, _) in allMappedCandidates) {
+                if (picked.size >= count) break
+                if (picked.none { it.first == disp }) {
+                    picked.add(disp to cand)
+                }
+            }
+        }
+        return picked
     }
 
     fun inflectWordOffline(word: String, pos: String): Pair<String, Boolean> {
@@ -610,7 +714,7 @@ object DualTrackQuizEngine {
         return DualTrackQuestion(
             stage = 2,
             target = target,
-            promptText = formatDisplayMeaning(target),
+            promptText = formatQuizMeaning(target),
             isInflected = false,
             choices = rawChoices.shuffled()
         )
@@ -646,7 +750,7 @@ object DualTrackQuizEngine {
         val (basePos, baseMeaning) = resolveWordMeaningParts(target)
         val segments = splitPolysemyMeanings(baseMeaning)
         var isRare = false
-        val targetMeaningDisplay = if (splitRareMeaning && segments.size >= 2) {
+        val rawTargetMeaning = if (splitRareMeaning && segments.size >= 2) {
             isRare = true
             val rareCandidates = segments.drop(1)
             val chosenSeg = if (target.finalStreak <= 0) {
@@ -662,9 +766,11 @@ object DualTrackQuizEngine {
         } else {
             formatDisplayMeaning(target)
         }
+        // 选项与题干一律不显示词性，堵死「看 vt./n. 就能选」的漏洞
+        val targetMeaningDisplay = stripPosLabels(rawTargetMeaning).ifBlank { formatQuizMeaning(target) }
 
         val targetPosBucket = extractPosBucket(
-            if (LEADING_POS_REGEX.containsMatchIn(targetMeaningDisplay)) targetMeaningDisplay else basePos,
+            if (LEADING_POS_REGEX.containsMatchIn(rawTargetMeaning)) rawTargetMeaning else basePos,
             target.word
         )
 

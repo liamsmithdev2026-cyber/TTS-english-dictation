@@ -884,9 +884,16 @@ object ExternalTtsEngineManager : ISherpaTtsEngine {
      * 100% 同步阻塞式物理发音播放器
      * 支持用户手动联网记录的原声优先 + 单词/短语双通道自适应 + 内存极速秒播 + OOV 联网保底
      */
-    suspend fun synthesizeAndPlayBlocking(text: String, speedOverride: Float? = null) = withContext(Dispatchers.IO) {
+    suspend fun synthesizeAndPlayBlocking(
+        text: String,
+        speedOverride: Float? = null,
+        contextOverride: Context? = null
+    ) = withContext(Dispatchers.IO) {
         if (text.isBlank()) return@withContext
-        val ctx = appContext
+        val ctx = contextOverride?.applicationContext ?: appContext
+        if (appContext == null && ctx != null) {
+            appContext = ctx
+        }
         val isUk = _currentAccent.value == AccentType.UK
         if (ctx != null && DictionaryAudioFallback.shouldPreferCachedOnlineAudio(ctx, text)) {
             if (DictionaryAudioFallback.playCachedAudioIfExists(ctx, text, isUk)) {
