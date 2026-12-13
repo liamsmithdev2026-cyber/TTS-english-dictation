@@ -220,7 +220,11 @@ fun WordListScreen(
     onBack: () -> Unit,
     onStartDictationSession: (DictationConfig, List<WordItem>, Int, List<WordItem>, String) -> Unit,
     trackFilter: String? = null,
-    onStartReadingQuiz: ((String, List<WordItem>) -> Unit)? = null
+    onStartReadingQuiz: ((String, List<WordItem>) -> Unit)? = null,
+    isReadingProxyMode: Boolean = false,
+    onStartReadingProxyQuiz: ((String, List<WordItem>) -> Unit)? = null,
+    pendingProxyStage2Count: Int = 0,
+    onResumeProxyStage2: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -229,8 +233,12 @@ fun WordListScreen(
 
     val safeChapters = remember(wordbook.chapters) { wordbook.chapters }
     val safeWordbookTitle = wordbook.title.ifBlank { "在学词书" }
-    val filterStateKey = remember(wordbook.id, trackFilter) {
-        if (trackFilter.isNullOrBlank()) wordbook.id else "${wordbook.id}_$trackFilter"
+    val filterStateKey = remember(wordbook.id, trackFilter, isReadingProxyMode) {
+        when {
+            isReadingProxyMode -> "${wordbook.id}_READING_PROXY"
+            trackFilter.isNullOrBlank() -> wordbook.id
+            else -> "${wordbook.id}_$trackFilter"
+        }
     }
 
     val savedFilterState = remember(filterStateKey) {
@@ -371,7 +379,7 @@ fun WordListScreen(
 
     var hasScrolledToInitialAnchor by remember(filterStateKey) { mutableStateOf(false) }
 
-    LaunchedEffect(wordbook.id, wordbook.chapters.size, wordbook.totalWords, trackFilter) {
+    LaunchedEffect(wordbook.id, wordbook.chapters.size, wordbook.totalWords, trackFilter, isReadingProxyMode) {
         val latestState = WordListFilterStateStore.getFilterState(context, filterStateKey)
         selectedChapterIds = latestState.selectedChapterIds
         isUnitsClearedEmpty = false
@@ -625,7 +633,23 @@ fun WordListScreen(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false)
                 )
-                if (trackFilter != null) {
+                if (isReadingProxyMode) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(palette.goldTint)
+                            .border(1.dp, palette.goldBorder, RoundedCornerShape(6.dp))
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            text = "阅读代刷",
+                            color = palette.gold,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
+                        )
+                    }
+                } else if (trackFilter != null) {
                     val isReadTrackBadge = trackFilter == DualTrackQuizEngine.TRACK_READ
                     Box(
                         modifier = Modifier
@@ -1187,8 +1211,9 @@ fun WordListScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            // 开始听写 / 开始英译汉 (Primary)
-            val isReadQuizAction = trackFilter == DualTrackQuizEngine.TRACK_READ && onStartReadingQuiz != null
+            // 开始听写 / 开始英译汉 / 开始阅读代刷 (Primary)
+            val isProxyQuizAction = isReadingProxyMode && onStartReadingProxyQuiz != null
+            val isReadQuizAction = !isProxyQuizAction && trackFilter == DualTrackQuizEngine.TRACK_READ && onStartReadingQuiz != null
             Row(
                 modifier = Modifier
                     .weight(1.25f)
@@ -1199,27 +1224,62 @@ fun WordListScreen(
                     .clickable {
                         openPopover = null
                         val baseList = if (filteredWords.isNotEmpty()) filteredWords else allWords
-                        val targetWords = if (isReadQuizAction) {
-                            val unmastered = baseList.filter { it.studyStatus != 3 }
-                            unmastered.filter { !it.stage1Done }.ifEmpty { unmastered }.ifEmpty { baseList }
-                        } else {
-                            baseList
-                        }
-                        if (targetWords.isEmpty()) {
-                            Toast.makeText(
-                                context,
-                                if (isReadQuizAction) "当前列表暂无阅读单词" else "当前列表暂无单词可听写",
-                                Toast.LENGTH_SHORT
-                            ).show()
-                        } else if (isReadQuizAction) {
-                            val selectedChapterTitle = if (selectedChapterIds.size == 1) {
-                                mergedChapters.firstOrNull { selectedChapterIds.contains(it.id) }?.name ?: "阅读英译汉"
-                            } else {
-                                "阅读英译汉 (${targetWords.size} 词)"
+                        when {
+                            isProxyQuizAction -> {
+                                val unmastered = baseList.filter { it.studyStatus != 3 }
+                                val strictEligible = unmastered.filter { item ->
+                                    if (DualTrackQuizEngine.effectiveTrack(item) == DualTrackQuizEngine.TRACK_READ) {
+                                        !item.stage1Done
+                                    } else {
+                                        !DualTrackQuizEngine.isWriteReadyForFinalCheck(item, effectiveTargetStreak) && !item.wProxyStage1Done
+                                    }
+                                }
+                                val fallbackEligible = unmastered.filter { item ->
+                                    DualTrackQuizEngine.effectiveTrack(item) == DualTrackQuizEngine.TRACK_READ ||
+                                        (!DualTrackQuizEngine.isWriteReadyForFinalCheck(item, effectiveTargetStreak) && !item.wProxyStage1Done)
+                                }
+                                val pool = strictEligible.ifEmpty { fallbackEligible }
+                                val anchorIdx = selectedAnchorWordId?.let { anchorId ->
+                                    pool.indexOfFirst { it.id == anchorId }
+                                } ?: -1
+                                val targetWords = if (anchorIdx > 0) pool.drop(anchorIdx) else pool
+                                if (targetWords.isEmpty()) {
+                                    val tip = if (pendingProxyStage2Count > 0) {
+                                        "当前范围均已过英译汉，请点击右侧「续刷汉译英」"
+                                    } else {
+                                        "当前筛选范围内暂无待代刷词条"
+                                    }
+                                    Toast.makeText(context, tip, Toast.LENGTH_SHORT).show()
+                                } else {
+                                    val selectedChapterTitle = if (selectedChapterIds.size == 1) {
+                                        mergedChapters.firstOrNull { selectedChapterIds.contains(it.id) }?.name ?: "阅读代刷"
+                                    } else {
+                                        "阅读代刷 (${targetWords.size} 词)"
+                                    }
+                                    onStartReadingProxyQuiz(selectedChapterTitle, targetWords)
+                                }
                             }
-                            onStartReadingQuiz(selectedChapterTitle, targetWords)
-                        } else {
-                            showDictationSheet = true
+                            isReadQuizAction -> {
+                                val unmastered = baseList.filter { it.studyStatus != 3 }
+                                val targetWords = unmastered.filter { !it.stage1Done }.ifEmpty { unmastered }.ifEmpty { baseList }
+                                if (targetWords.isEmpty()) {
+                                    Toast.makeText(context, "当前列表暂无阅读单词", Toast.LENGTH_SHORT).show()
+                                } else {
+                                    val selectedChapterTitle = if (selectedChapterIds.size == 1) {
+                                        mergedChapters.firstOrNull { selectedChapterIds.contains(it.id) }?.name ?: "阅读英译汉"
+                                    } else {
+                                        "阅读英译汉 (${targetWords.size} 词)"
+                                    }
+                                    onStartReadingQuiz(selectedChapterTitle, targetWords)
+                                }
+                            }
+                            else -> {
+                                if (baseList.isEmpty()) {
+                                    Toast.makeText(context, "当前列表暂无单词可听写", Toast.LENGTH_SHORT).show()
+                                } else {
+                                    showDictationSheet = true
+                                }
+                            }
                         }
                     },
                 verticalAlignment = Alignment.CenterVertically,
@@ -1228,7 +1288,11 @@ fun WordListScreen(
                 DictPlayTriangleIcon(color = palette.primaryBtnInk)
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
-                    text = if (isReadQuizAction) "开始英译汉" else "开始听写",
+                    text = when {
+                        isProxyQuizAction -> "开始阅读代刷"
+                        isReadQuizAction -> "开始英译汉"
+                        else -> "开始听写"
+                    },
                     color = palette.primaryBtnInk,
                     fontSize = 13.5.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -1236,17 +1300,20 @@ fun WordListScreen(
                 )
             }
 
-            // 导出 TXT (Secondary)
+            // 续刷汉译英 / 导出 TXT (Secondary)
+            val showResumeProxyBtn = isProxyQuizAction && pendingProxyStage2Count > 0 && onResumeProxyStage2 != null
             Row(
                 modifier = Modifier
                     .weight(1f)
                     .height(42.dp)
                     .clip(RoundedCornerShape(999.dp))
-                    .background(palette.surface)
-                    .border(1.dp, palette.border, RoundedCornerShape(999.dp))
+                    .background(if (showResumeProxyBtn) palette.goldTint else palette.surface)
+                    .border(1.dp, if (showResumeProxyBtn) palette.goldBorder else palette.border, RoundedCornerShape(999.dp))
                     .clickable {
                         openPopover = null
-                        if (filteredWords.isEmpty()) {
+                        if (showResumeProxyBtn) {
+                            onResumeProxyStage2?.invoke()
+                        } else if (filteredWords.isEmpty()) {
                             Toast.makeText(context, "当前列表没有单词可导出", Toast.LENGTH_SHORT).show()
                         } else {
                             showExportSheet = true
@@ -1255,15 +1322,26 @@ fun WordListScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.Center
             ) {
-                DictDownloadIcon(color = palette.inkPrimary)
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                    text = "导出 TXT",
-                    color = palette.inkPrimary,
-                    fontSize = 13.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1
-                )
+                if (showResumeProxyBtn) {
+                    Text(
+                        text = "续刷汉译英 ($pendingProxyStage2Count)",
+                        color = palette.gold,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        style = TextStyle(fontFeatureSettings = "tnum"),
+                        maxLines = 1
+                    )
+                } else {
+                    DictDownloadIcon(color = palette.inkPrimary)
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "导出 TXT",
+                        color = palette.inkPrimary,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1
+                    )
+                }
             }
 
             // 38.dp 圆形定位当前词按钮

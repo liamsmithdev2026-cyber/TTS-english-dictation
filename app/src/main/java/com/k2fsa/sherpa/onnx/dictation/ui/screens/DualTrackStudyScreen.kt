@@ -207,7 +207,7 @@ private enum class ReadingTabPage {
 
 private enum class DrillTrackMode {
     R_TRACK,
-    W_PROXY
+    PROXY_MIXED
 }
 
 private data class Step1SessionSpec(
@@ -303,14 +303,19 @@ fun DualTrackStudyScreen(
         }
     }
 
-    LaunchedEffect(currentWordbook?.id, currentWordbook?.totalWords) {
+    var loadedWordbookId by remember { mutableStateOf("") }
+    LaunchedEffect(currentWordbook?.id, currentWordbook?.totalWords, activePage) {
         val wb = currentWordbook
         if (wb == null) {
+            loadedWordbookId = ""
             allWords = emptyList()
             isLoading = false
         } else {
-            isLoading = true
+            if (loadedWordbookId != wb.id || allWords.isEmpty()) {
+                isLoading = true
+            }
             allWords = repository.getWords(wb.id)
+            loadedWordbookId = wb.id
             nowMs = System.currentTimeMillis()
             isLoading = false
         }
@@ -359,18 +364,11 @@ fun DualTrackStudyScreen(
         if (wbId.isBlank()) emptySet() else WordListFilterStateStore.getFilterState(context, filterStateKey).selectedChapterIds
     }
 
-    val selectedReadingChapters = remember(readingChapters, savedChapterIds, allReadingWords) {
-        val explicit = readingChapters.filter { savedChapterIds.contains(it.id) }
-        if (explicit.isNotEmpty()) {
-            explicit
+    val selectedReadingChapters = remember(readingChapters, savedChapterIds) {
+        if (savedChapterIds.isEmpty()) {
+            emptyList()
         } else {
-            val firstUnfinished = readingChapters.firstOrNull { ch ->
-                allReadingWords.any { w ->
-                    (w.chapterId == ch.id || w.chapterName.trim() == ch.name.trim()) &&
-                        w.studyStatus != 3 && !w.stage1Done
-                }
-            } ?: readingChapters.firstOrNull()
-            if (firstUnfinished != null) listOf(firstUnfinished) else emptyList()
+            readingChapters.filter { savedChapterIds.contains(it.id) }
         }
     }
 
@@ -1091,7 +1089,7 @@ fun DualTrackStudyScreen(
                                     .padding(horizontal = 7.dp, vertical = 2.dp)
                             ) {
                                 Text(
-                                    text = "${currentWordbook?.title?.ifBlank { "当前词书" } ?: "当前词书"} · W 听写轨",
+                                    text = "${currentWordbook?.title?.ifBlank { "当前词书" } ?: "当前词书"} · 全词书 W/R",
                                     color = if (palette.isDark) Color(0xFFE9C37E) else Color(0xFF6E4D14),
                                     fontSize = 10.5.sp,
                                     fontWeight = FontWeight.Bold,
@@ -1119,7 +1117,7 @@ fun DualTrackStudyScreen(
                         }
 
                         Text(
-                            text = "同步听写库 ${writeUnmasteredWords.size} 词 · 刷 1 轮顺序次数 +1，满 $effectiveWriteM 次去手写终检",
+                            text = "同步听写 ${writeUnmasteredWords.size} 词 · W词通关顺序+1(满${effectiveWriteM}次进终检) · R词按阅读轨流转",
                             color = palette.inkSec,
                             fontSize = 11.5.sp,
                             style = TextStyle(fontFeatureSettings = "tnum"),
@@ -1172,7 +1170,7 @@ fun DualTrackStudyScreen(
                         step1Session = null
                         activePage = ReadingTabPage.HOME
                     },
-                    onContinueStep2 = {
+                    onContinueStep2 = { _ ->
                         step1Session = null
                         step2SessionKey = System.nanoTime()
                         activePage = ReadingTabPage.STEP2_DRILL
@@ -1309,14 +1307,14 @@ fun DualTrackStudyScreen(
         ReadingTabPage.W_PROXY_WORDBOOK -> {
             val wb = currentWordbook
             if (wb != null) {
-                WProxyWordbookScreen(
+                WordListScreen(
                     wordbook = wb,
-                    allWords = allWords,
-                    targetStreak = effectiveWriteM,
-                    playingWordId = playingWordId,
-                    onSpeak = { speakWord(it) },
+                    repository = repository,
                     onBack = { activePage = ReadingTabPage.HOME },
-                    onStartStage1Proxy = { title, words ->
+                    onStartDictationSession = { _, _, _, _, _ -> },
+                    trackFilter = null,
+                    isReadingProxyMode = true,
+                    onStartReadingProxyQuiz = { title, words ->
                         wProxyStage1Session = Step1SessionSpec(
                             key = System.nanoTime(),
                             title = title,
@@ -1325,9 +1323,13 @@ fun DualTrackStudyScreen(
                         )
                         activePage = ReadingTabPage.W_PROXY_STEP1
                     },
-                    onStartStage2Proxy = { words ->
-                        wProxyStage2Session = System.nanoTime() to words
-                        activePage = ReadingTabPage.W_PROXY_STEP2
+                    pendingProxyStage2Count = wProxyPendingStage2Words.size,
+                    onResumeProxyStage2 = {
+                        val pending = DualTrackQuizEngine.getWriteProxyPendingStage2Words(allWords, effectiveWriteM)
+                        if (pending.isNotEmpty()) {
+                            wProxyStage2Session = System.nanoTime() to pending
+                            activePage = ReadingTabPage.W_PROXY_STEP2
+                        }
                     }
                 )
             }
@@ -1355,16 +1357,17 @@ fun DualTrackStudyScreen(
                         wProxyStage1Session = null
                         activePage = ReadingTabPage.W_PROXY_WORDBOOK
                     },
-                    onContinueStep2 = {
-                        val pending = DualTrackQuizEngine.getWriteProxyPendingStage2Words(allWords, effectiveWriteM)
+                    onContinueStep2 = { nextStage2Words ->
+                        val fallbackPending = DualTrackQuizEngine.getWriteProxyPendingStage2Words(allWords, effectiveWriteM)
+                        val launchWords = nextStage2Words.ifEmpty { fallbackPending }
                         wProxyStage1Session = null
-                        wProxyStage2Session = System.nanoTime() to pending
+                        wProxyStage2Session = System.nanoTime() to launchWords
                         activePage = ReadingTabPage.W_PROXY_STEP2
                     },
                     onStageFinished = { latestWords ->
                         allWords = latestWords
                     },
-                    mode = DrillTrackMode.W_PROXY,
+                    mode = DrillTrackMode.PROXY_MIXED,
                     targetWriteStreak = effectiveWriteM
                 )
             }
@@ -1393,7 +1396,7 @@ fun DualTrackStudyScreen(
                     onStageFinished = { latestWords ->
                         allWords = latestWords
                     },
-                    mode = DrillTrackMode.W_PROXY,
+                    mode = DrillTrackMode.PROXY_MIXED,
                     targetWriteStreak = effectiveWriteM
                 )
             }
@@ -1550,7 +1553,7 @@ private fun Step1EnToCnScreen(
     repository: WordbookRepository,
     onWordsUpdated: (List<WordItem>) -> Unit,
     onBack: () -> Unit,
-    onContinueStep2: () -> Unit,
+    onContinueStep2: (List<WordItem>) -> Unit,
     onStageFinished: (List<WordItem>) -> Unit,
     mode: DrillTrackMode = DrillTrackMode.R_TRACK,
     targetWriteStreak: Int = 2
@@ -1563,6 +1566,7 @@ private fun Step1EnToCnScreen(
     var totalTarget by remember(sessionKey) { mutableIntStateOf(initialWords.size) }
     var clearedCount by remember(sessionKey) { mutableIntStateOf(0) }
     var wrongCount by remember(sessionKey) { mutableIntStateOf(0) }
+    var passedBatchIds by remember(sessionKey) { mutableStateOf<Set<String>>(emptySet()) }
     var lastWasNoneTrap by remember(sessionKey) { mutableStateOf(false) }
 
     var selectedIdx by remember(sessionKey, cursor) { mutableIntStateOf(-1) }
@@ -1755,18 +1759,27 @@ private fun Step1EnToCnScreen(
                 }
             }
         } else if (currentWord == null || question == null) {
-            val latestStep2Count = remember(latestSnapshot, mode, targetWriteStreak) {
-                if (mode == DrillTrackMode.W_PROXY) {
-                    DualTrackQuizEngine.getWriteProxyPendingStage2Words(latestSnapshot, targetWriteStreak).size
+            val nextStage2Words = remember(latestSnapshot, mode, targetWriteStreak, passedBatchIds) {
+                if (mode == DrillTrackMode.PROXY_MIXED) {
+                    val wPending = DualTrackQuizEngine.getWriteProxyPendingStage2Words(latestSnapshot, targetWriteStreak)
+                    val rPassed = latestSnapshot.filter {
+                        it.id in passedBatchIds &&
+                            DualTrackQuizEngine.effectiveTrack(it) == DualTrackQuizEngine.TRACK_READ &&
+                            it.studyStatus != 3 &&
+                            it.stage1Done &&
+                            !it.stage2Done
+                    }
+                    (wPending + rPassed).distinctBy { it.id }
                 } else {
                     DualTrackQuizEngine.getStep2ReadingWords(
                         latestSnapshot.filter { DualTrackQuizEngine.effectiveTrack(it) == DualTrackQuizEngine.TRACK_READ }
-                    ).size
+                    )
                 }
             }
+            val latestStep2Count = nextStage2Words.size
             CompletionFlatState(
                 badgeText = when {
-                    mode == DrillTrackMode.W_PROXY -> "W 轨代刷 · 阶段 1 完成"
+                    mode == DrillTrackMode.PROXY_MIXED -> "阅读代刷 · 阶段 1 完成"
                     isMistakeReview -> "错题重刷完成"
                     else -> "第一步 · 英译汉完成"
                 },
@@ -1774,14 +1787,14 @@ private fun Step1EnToCnScreen(
                 badgeBorder = palette.greenBorder,
                 badgeFg = palette.green,
                 title = when {
-                    totalTarget == 0 && mode == DrillTrackMode.W_PROXY -> "当前单元阶段 1 已无待刷词条"
+                    totalTarget == 0 && mode == DrillTrackMode.PROXY_MIXED -> "当前范围阶段 1 已无待刷词条"
                     totalTarget == 0 -> "当前单元英译汉已全部清空"
-                    mode == DrillTrackMode.W_PROXY -> "本批 ${totalTarget} 词英译汉处理完成"
+                    mode == DrillTrackMode.PROXY_MIXED -> "本批 ${totalTarget} 词英译汉处理完成"
                     else -> "本组 ${totalTarget} 词已全部通过英译汉"
                 },
                 subtitle = when {
-                    mode == DrillTrackMode.W_PROXY ->
-                        "答对词已进入「待清汉译英」（本轮通过 $clearedCount 词 · 答错留待下轮 $wrongCount 词）；继续通关汉译英即可让顺序次数 +1。"
+                    mode == DrillTrackMode.PROXY_MIXED ->
+                        "本轮通过 $clearedCount 词（W 词已挂入待清汉译英，R 词按阅读轨进入汉译英）· 答错 $wrongCount 词。"
                     totalTarget == 0 ->
                         "已过关词汇正在「汉译英」或「阅读终检」中流转，可点击下方按钮继续。"
                     isMistakeReview ->
@@ -1791,8 +1804,8 @@ private fun Step1EnToCnScreen(
                 },
                 primaryButtonText = if (latestStep2Count > 0) "立即进入汉译英 ($latestStep2Count 词)" else null,
                 primaryButtonIsGreen = false,
-                onPrimaryClick = { onContinueStep2() },
-                secondaryButtonText = if (mode == DrillTrackMode.W_PROXY) "返回 W 轨代刷词书" else "返回词书",
+                onPrimaryClick = { onContinueStep2(nextStage2Words) },
+                secondaryButtonText = if (mode == DrillTrackMode.PROXY_MIXED) "返回阅读代刷词书" else "返回词书",
                 onSecondaryClick = onBack,
                 palette = palette
             )
@@ -1899,17 +1912,18 @@ private fun Step1EnToCnScreen(
                             lastWasNoneTrap = question.isNoneTrap
                             val now = System.currentTimeMillis()
                             val realDisp = DualTrackQuizEngine.formatDisplayMeaning(currentWord)
-                            val feedbackText = if (mode == DrillTrackMode.W_PROXY) {
-                                when {
+                            val isReadWord = DualTrackQuizEngine.effectiveTrack(currentWord) == DualTrackQuizEngine.TRACK_READ
+                            val useRBehavior = mode == DrillTrackMode.R_TRACK || isReadWord
+                            val feedbackText = when {
+                                mode == DrillTrackMode.PROXY_MIXED && !isReadWord -> when {
                                     choice.isCorrect && question.isNoneTrap ->
-                                        "识破防蒙陷阱（正解：$realDisp）· 已挂入「待清汉译英」"
+                                        "识破防蒙陷阱（正解：$realDisp）· W词已挂入「待清汉译英」"
                                     choice.isCorrect ->
-                                        "回答正确 · 已挂入「待清汉译英」（汉译英通关后顺序次数 +1）"
+                                        "回答正确 · W词已挂入「待清汉译英」（汉译英通关后顺序次数 +1）"
                                     else ->
-                                        "回答错误（正解：$realDisp）· 本轮未通过，留在未满队列等待下轮代刷"
+                                        "回答错误（正解：$realDisp）· W词留待下轮代刷"
                                 }
-                            } else {
-                                when {
+                                else -> when {
                                     choice.isCorrect && question.isNoneTrap ->
                                         "识破防蒙陷阱（正解：$realDisp）· 已流入「汉译英」"
                                     choice.isCorrect ->
@@ -1928,11 +1942,13 @@ private fun Step1EnToCnScreen(
                             )
                             if (choice.isCorrect) {
                                 clearedCount += 1
-                                if (mode == DrillTrackMode.W_PROXY) {
+                                passedBatchIds = passedBatchIds + currentWord.id
+                                if (!useRBehavior) {
                                     pendingPersistJob = scope.launch {
                                         val updated = repository.updateWordDualTrack(wordbookId, currentWord.id) { item ->
                                             item.copy(
                                                 wProxyStage1Done = true,
+                                                studyStatus = if (item.studyStatus == 0) 1 else item.studyStatus,
                                                 lastStudiedTime = now
                                             )
                                         }
@@ -1949,7 +1965,7 @@ private fun Step1EnToCnScreen(
                                         val updated = repository.updateWordDualTrack(wordbookId, currentWord.id) { item ->
                                             if (item.studyStatus == 3) {
                                                 item.copy(lastStudiedTime = now)
-                                            } else if (!item.stage1Done) {
+                                            } else if (!item.stage1Done || mode == DrillTrackMode.PROXY_MIXED) {
                                                 item.copy(
                                                     stage1Done = true,
                                                     stage2Done = false,
@@ -1969,7 +1985,7 @@ private fun Step1EnToCnScreen(
                             } else {
                                 autoAdvancePaused = true
                                 wrongCount += 1
-                                if (mode == DrillTrackMode.W_PROXY) {
+                                if (!useRBehavior) {
                                     pendingPersistJob = scope.launch {
                                         val updated = repository.updateWordDualTrack(wordbookId, currentWord.id) { item ->
                                             item.copy(
@@ -2027,24 +2043,13 @@ private fun Step1EnToCnScreen(
                     val bannerBg = if (isCurrentCorrect) palette.greenSoft else palette.redSoft
                     val bannerBorder = if (isCurrentCorrect) palette.greenBorder else palette.redBorder
                     val bannerFg = if (isCurrentCorrect) palette.green else palette.red
-                    val feedbackText = if (mode == DrillTrackMode.W_PROXY) {
-                        when {
-                            isCurrentCorrect && question.isNoneTrap ->
-                                "识破防蒙陷阱（正解：$realDisp）· 已挂入「待清汉译英」"
-                            isCurrentCorrect ->
-                                "回答正确 · 已挂入「待清汉译英」"
-                            else ->
-                                "回答错误（正解：$realDisp）· 未进入汉译英，留在未满队列"
-                        }
-                    } else {
-                        when {
-                            isCurrentCorrect && question.isNoneTrap ->
-                                "识破防蒙陷阱（正解：$realDisp）· 已流入「汉译英」"
-                            isCurrentCorrect ->
-                                "回答正确 · 已流入「汉译英」"
-                            else ->
-                                "回答错误（正解：$realDisp）· 已放入队尾并记入「错题集合」"
-                        }
+                    val feedbackText = history.lastOrNull()?.feedbackText ?: when {
+                        isCurrentCorrect && question.isNoneTrap ->
+                            "识破防蒙陷阱（正解：$realDisp）· 已流入「汉译英」"
+                        isCurrentCorrect ->
+                            "回答正确 · 已流入「汉译英」"
+                        else ->
+                            "回答错误（正解：$realDisp）"
                     }
 
                     Row(
@@ -2161,6 +2166,8 @@ private fun Step2CnToEnScreen(
     val shuffledQueue = remember(sessionKey) { initialWords.shuffled() }
     var cursor by remember(sessionKey) { mutableIntStateOf(0) }
     var passedCount by remember(sessionKey) { mutableIntStateOf(0) }
+    var wPassedCount by remember(sessionKey) { mutableIntStateOf(0) }
+    var rLockedCount by remember(sessionKey) { mutableIntStateOf(0) }
     var reachedFinalCount by remember(sessionKey) { mutableIntStateOf(0) }
     var failedCount by remember(sessionKey) { mutableIntStateOf(0) }
     var selectedIdx by remember(sessionKey, cursor) { mutableIntStateOf(-1) }
@@ -2225,7 +2232,7 @@ private fun Step2CnToEnScreen(
             .navigationBarsPadding()
     ) {
         SubPageHeader(
-            title = if (mode == DrillTrackMode.W_PROXY) "W 轨代刷 · 汉译英" else "汉译英 · 乱序形近词",
+            title = if (mode == DrillTrackMode.PROXY_MIXED) "阅读代刷 · 汉译英" else "汉译英 · 乱序形近词",
             rightBadge = headerProgressBadge,
             rightBadgePalette = palette.goldSoft to palette.gold,
             rightBadgeBorder = palette.goldBorder,
@@ -2346,30 +2353,30 @@ private fun Step2CnToEnScreen(
             }
         } else if (currentWord == null || question == null) {
             CompletionFlatState(
-                badgeText = if (mode == DrillTrackMode.W_PROXY) "W 轨代刷 · 汉译英完成" else "第二步 · 汉译英完成",
+                badgeText = if (mode == DrillTrackMode.PROXY_MIXED) "阅读代刷 · 汉译英完成" else "第二步 · 汉译英完成",
                 badgeBg = palette.greenSoft,
                 badgeBorder = palette.greenBorder,
                 badgeFg = palette.green,
                 title = when {
-                    shuffledQueue.isEmpty() && mode == DrillTrackMode.W_PROXY -> "暂无待清 W 轨汉译英词条"
+                    shuffledQueue.isEmpty() && mode == DrillTrackMode.PROXY_MIXED -> "暂无待清汉译英词条"
                     shuffledQueue.isEmpty() -> "暂无待清汉译英词汇"
-                    mode == DrillTrackMode.W_PROXY -> "本轮 W 轨代刷完成"
+                    mode == DrillTrackMode.PROXY_MIXED -> "本轮阅读代刷完成"
                     else -> "汉译英本轮处理完毕"
                 },
                 subtitle = when {
-                    shuffledQueue.isEmpty() && mode == DrillTrackMode.W_PROXY ->
-                        "请先在「W 轨代刷词书」完成一轮英译汉，通过的词会自动进入此队列。"
+                    shuffledQueue.isEmpty() && mode == DrillTrackMode.PROXY_MIXED ->
+                        "请先在阅读代刷词书中点击「开始阅读代刷」完成一轮英译汉。"
                     shuffledQueue.isEmpty() ->
                         "请先在 ①「在学词书」完成一组英译汉，通过后会自动流入此池。"
-                    mode == DrillTrackMode.W_PROXY ->
-                        "本轮顺序正确次数 +1：$passedCount 词（其中满 ${targetWriteStreak}/${targetWriteStreak} 已进入听写「熟词终检」：$reachedFinalCount 词）· 未通过留待下轮：$failedCount 词"
+                    mode == DrillTrackMode.PROXY_MIXED ->
+                        "听写词(W) 顺序+1：$wPassedCount 词（满 ${targetWriteStreak}/${targetWriteStreak} 进听写熟词终检：$reachedFinalCount 词）· 阅读词(R) 已锁 24h：$rLockedCount 词 · 未通过：$failedCount 词"
                     else ->
                         "已锁定 24h 进入「阅读终检」：$passedCount 词 · 答错打回重学：$failedCount 词"
                 },
                 primaryButtonText = null,
                 primaryButtonIsGreen = false,
                 onPrimaryClick = {},
-                secondaryButtonText = if (mode == DrillTrackMode.W_PROXY) "返回 W 轨代刷词书" else "返回词书",
+                secondaryButtonText = if (mode == DrillTrackMode.PROXY_MIXED) "返回阅读代刷词书" else "返回词书",
                 onSecondaryClick = onBack,
                 palette = palette
             )
@@ -2441,20 +2448,21 @@ private fun Step2CnToEnScreen(
                             isAnswered = true
                             isCurrentCorrect = choice.isCorrect
                             val now = System.currentTimeMillis()
+                            val isReadWord = DualTrackQuizEngine.effectiveTrack(currentWord) == DualTrackQuizEngine.TRACK_READ
+                            val useRBehavior = mode == DrillTrackMode.R_TRACK || isReadWord
                             val curStreak = DualTrackQuizEngine.getEffectiveWriteStreak(currentWord)
                             val nextStreak = (curStreak + 1).coerceAtMost(targetWriteStreak)
                             val reachedTarget = nextStreak >= targetWriteStreak
-                            val feedbackText = if (mode == DrillTrackMode.W_PROXY) {
-                                when {
+                            val feedbackText = when {
+                                mode == DrillTrackMode.PROXY_MIXED && !isReadWord -> when {
                                     choice.isCorrect && reachedTarget ->
-                                        "顺序次数已达 $nextStreak/$targetWriteStreak · 已自动进入听写「熟词终检」"
+                                        "听写词(W) 顺序次数已达 $nextStreak/$targetWriteStreak · 已自动进入听写「熟词终检」"
                                     choice.isCorrect ->
-                                        "顺序次数 +1（当前 $nextStreak/$targetWriteStreak）· 再刷 ${targetWriteStreak - nextStreak} 轮去听写终检"
+                                        "听写词(W) 顺序次数 +1（当前 $nextStreak/$targetWriteStreak）· 再刷 ${targetWriteStreak - nextStreak} 轮去听写终检"
                                     else ->
                                         "答错 · 已清除待清标记（顺序次数保持 $curStreak/$targetWriteStreak）· 正解：${currentWord.word}"
                                 }
-                            } else {
-                                if (choice.isCorrect) {
+                                else -> if (choice.isCorrect) {
                                     "已锁定 24h · 明天解锁 Day 2 阅读终检"
                                 } else {
                                     "答错 · 已打回「在学词书」重学并记入错题集合 · 正解：${currentWord.word}"
@@ -2470,7 +2478,8 @@ private fun Step2CnToEnScreen(
                             )
                             if (choice.isCorrect) {
                                 passedCount += 1
-                                if (mode == DrillTrackMode.W_PROXY) {
+                                if (!useRBehavior) {
+                                    wPassedCount += 1
                                     if (reachedTarget) reachedFinalCount += 1
                                     pendingPersistJob = scope.launch {
                                         val updated = repository.updateWordDualTrack(wordbookId, currentWord.id) { item ->
@@ -2494,6 +2503,7 @@ private fun Step2CnToEnScreen(
                                         WordbookHubSnapshotCache.warmUp(context, repository)
                                     }
                                 } else {
+                                    rLockedCount += 1
                                     ReadingMistakeRepository.markWordResolved(context, wordbookId, currentWord.word)
                                     val lockUntil = DualTrackQuizEngine.lock24HoursMillis(now)
                                     pendingPersistJob = scope.launch {
@@ -2516,7 +2526,7 @@ private fun Step2CnToEnScreen(
                             } else {
                                 autoAdvancePaused = true
                                 failedCount += 1
-                                if (mode == DrillTrackMode.W_PROXY) {
+                                if (!useRBehavior) {
                                     pendingPersistJob = scope.launch {
                                         val updated = repository.updateWordDualTrack(wordbookId, currentWord.id) { item ->
                                             item.copy(
@@ -2569,7 +2579,7 @@ private fun Step2CnToEnScreen(
                     val bannerBorder = if (isCurrentCorrect) palette.greenBorder else palette.redBorder
                     val bannerFg = if (isCurrentCorrect) palette.green else palette.red
                     val lastHistoryFeedback = history.lastOrNull()?.feedbackText
-                    val baseFeedback = if (mode == DrillTrackMode.W_PROXY && !lastHistoryFeedback.isNullOrBlank()) {
+                    val baseFeedback = if (!lastHistoryFeedback.isNullOrBlank()) {
                         lastHistoryFeedback
                     } else if (isCurrentCorrect) {
                         "已锁定 24h · 明天解锁 Day 2 阅读终检"
