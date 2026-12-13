@@ -141,7 +141,9 @@ object ReadingMistakeRepository {
                 if (targetKey.isEmpty()) return@forEach
                 if (rec.stage == 2) {
                     val wrongEn = rec.wrongOptionText.trim().lowercase(Locale.US)
-                    if (wrongEn.isNotEmpty() && wrongEn != targetKey) {
+                    if (wrongEn.isNotEmpty() && wrongEn != targetKey &&
+                        wrongEn.any { it in 'a'..'z' } && !wrongEn.contains("不认识")
+                    ) {
                         result.getOrPut(targetKey) { mutableSetOf() }.add(wrongEn)
                     }
                 }

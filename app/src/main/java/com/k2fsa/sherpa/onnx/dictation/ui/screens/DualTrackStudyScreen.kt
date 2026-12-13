@@ -2111,6 +2111,77 @@ private fun Step1EnToCnScreen(
                             inspectedChoiceIdx = if (inspectedChoiceIdx == idx) null else idx
                         }
                     },
+                    onDontKnowClick = {
+                        if (!isAnswered) {
+                            val now = System.currentTimeMillis()
+                            val realDisp = DualTrackQuizEngine.formatDisplayMeaning(currentWord)
+                            val isReadWord = DualTrackQuizEngine.effectiveTrack(currentWord) == DualTrackQuizEngine.TRACK_READ
+                            val useRBehavior = mode == DrillTrackMode.R_TRACK || isReadWord
+                            val feedbackText = if (!useRBehavior) {
+                                "标记为不认识（正解：$realDisp）· 不蒙直接记牢，W词留待下轮代刷"
+                            } else {
+                                "标记为不认识（正解：$realDisp）· 已放入本组队尾巩固并记入「错题集合」"
+                            }
+                            selectedIdx = -1
+                            isAnswered = true
+                            isCurrentCorrect = false
+                            autoAdvancePaused = true
+                            lastWasNoneTrap = question.isNoneTrap
+                            wrongCount += 1
+                            history = history + QuizHistoryItem(
+                                word = currentWord,
+                                question = question,
+                                selectedIdx = -1,
+                                isCorrect = false,
+                                isTimeout = false,
+                                feedbackText = feedbackText
+                            )
+                            if (!useRBehavior) {
+                                pendingPersistJob = scope.launch {
+                                    val updated = repository.updateWordDualTrack(wordbookId, currentWord.id) { item ->
+                                        item.copy(
+                                            wProxyStage1Done = false,
+                                            lastStudiedTime = now
+                                        )
+                                    }
+                                    if (updated.isNotEmpty()) {
+                                        latestSnapshot = updated
+                                        onWordsUpdated(updated)
+                                    }
+                                }
+                            } else {
+                                ReadingMistakeRepository.recordMistake(
+                                    context = context,
+                                    wordbookId = wordbookId,
+                                    wordItem = currentWord,
+                                    stage = 1,
+                                    wrongOptionText = "主动标记：不认识",
+                                    isTimeout = false
+                                )
+                                queue = queue + currentWord
+                                pendingPersistJob = scope.launch {
+                                    val updated = repository.updateWordDualTrack(wordbookId, currentWord.id) { item ->
+                                        if (item.studyStatus == 3) {
+                                            item
+                                        } else {
+                                            item.copy(
+                                                stage1Done = false,
+                                                stage2Done = false,
+                                                finalStreak = 0,
+                                                unlockAt = 0L,
+                                                hadMistake = true,
+                                                lastStudiedTime = now
+                                            )
+                                        }
+                                    }
+                                    if (updated.isNotEmpty()) {
+                                        latestSnapshot = updated
+                                        onWordsUpdated(updated)
+                                    }
+                                }
+                            }
+                        }
+                    },
                     palette = palette
                 )
 
@@ -2683,6 +2754,72 @@ private fun Step2CnToEnScreen(
                             inspectedChoiceIdx = if (inspectedChoiceIdx == idx) null else idx
                         }
                     },
+                    onDontKnowClick = {
+                        if (!isAnswered) {
+                            onSpeak(currentWord)
+                            val now = System.currentTimeMillis()
+                            val isReadWord = DualTrackQuizEngine.effectiveTrack(currentWord) == DualTrackQuizEngine.TRACK_READ
+                            val useRBehavior = mode == DrillTrackMode.R_TRACK || isReadWord
+                            val curStreak = DualTrackQuizEngine.getEffectiveWriteStreak(currentWord)
+                            val feedbackText = if (!useRBehavior) {
+                                "标记为不认识 · 顺序次数保持 $curStreak/$targetWriteStreak（正解：${currentWord.word}）"
+                            } else {
+                                "标记为不认识 · 已打回「在学词书」重学并记入「错题集合」（正解：${currentWord.word}）"
+                            }
+                            selectedIdx = -1
+                            isAnswered = true
+                            isCurrentCorrect = false
+                            autoAdvancePaused = true
+                            failedCount += 1
+                            history = history + QuizHistoryItem(
+                                word = currentWord,
+                                question = question,
+                                selectedIdx = -1,
+                                isCorrect = false,
+                                isTimeout = false,
+                                feedbackText = feedbackText
+                            )
+                            if (!useRBehavior) {
+                                pendingPersistJob = scope.launch {
+                                    val updated = repository.updateWordDualTrack(wordbookId, currentWord.id) { item ->
+                                        item.copy(
+                                            wProxyStage1Done = false,
+                                            lastStudiedTime = now
+                                        )
+                                    }
+                                    if (updated.isNotEmpty()) {
+                                        latestSnapshot = updated
+                                        onWordsUpdated(updated)
+                                    }
+                                }
+                            } else {
+                                ReadingMistakeRepository.recordMistake(
+                                    context = context,
+                                    wordbookId = wordbookId,
+                                    wordItem = currentWord,
+                                    stage = 2,
+                                    wrongOptionText = "主动标记：不认识",
+                                    isTimeout = false
+                                )
+                                pendingPersistJob = scope.launch {
+                                    val updated = repository.updateWordDualTrack(wordbookId, currentWord.id) { item ->
+                                        item.copy(
+                                            stage1Done = false,
+                                            stage2Done = false,
+                                            finalStreak = 0,
+                                            unlockAt = 0L,
+                                            hadMistake = true,
+                                            lastStudiedTime = now
+                                        )
+                                    }
+                                    if (updated.isNotEmpty()) {
+                                        latestSnapshot = updated
+                                        onWordsUpdated(updated)
+                                    }
+                                }
+                            }
+                        }
+                    },
                     palette = palette
                 )
 
@@ -2830,6 +2967,7 @@ private fun FinalCheckTwoPhaseScreen(
     var selectedIdx by remember(sessionKey, cursor, phase) { mutableIntStateOf(-1) }
     var isPhaseSuccess by remember(sessionKey, cursor, phase) { mutableStateOf(false) }
     var isTimeout by remember(sessionKey, cursor, phase) { mutableStateOf(false) }
+    var isDontKnow by remember(sessionKey, cursor, phase) { mutableStateOf(false) }
     var autoAdvancePaused by remember(sessionKey, cursor, phase) { mutableStateOf(false) }
     var inspectedChoiceIdx by remember(sessionKey, cursor, phase) { mutableStateOf<Int?>(null) }
 
@@ -2872,7 +3010,14 @@ private fun FinalCheckTwoPhaseScreen(
         mutableLongStateOf(if (timerSeconds > 0) timerSeconds * 1000L else 0L)
     }
 
-    fun commitFinalFail(target: WordItem, q: DualTrackQuestion, selIdx: Int, wrongOption: String, timeout: Boolean) {
+    fun commitFinalFail(
+        target: WordItem,
+        q: DualTrackQuestion,
+        selIdx: Int,
+        wrongOption: String,
+        timeout: Boolean,
+        dontKnow: Boolean = false
+    ) {
         if (isAnswered) return
         if (q.stage == 2) {
             onSpeak(target)
@@ -2880,6 +3025,7 @@ private fun FinalCheckTwoPhaseScreen(
         isAnswered = true
         isPhaseSuccess = false
         isTimeout = timeout
+        isDontKnow = dontKnow
         autoAdvancePaused = true
         resetCount += 1
         val answerText = if (q.stage != 2) {
@@ -2889,13 +3035,18 @@ private fun FinalCheckTwoPhaseScreen(
         }
         val stageLabel = if (target.finalStreak >= 1) "Day 3 毕业关" else "Day 2 终检"
         val phaseLabel = if (q.stage != 2) "1/2 英译汉" else "2/2 汉译英"
+        val failReason = when {
+            timeout -> "已超时"
+            dontKnow -> "主动标记不认识"
+            else -> "回答错误"
+        }
         history = history + QuizHistoryItem(
             word = target,
             question = q,
             selectedIdx = selIdx,
             isCorrect = false,
             isTimeout = timeout,
-            feedbackText = "${if (timeout) "已超时" else "回答错误"} · 终检进度清零，已打回「在学词书」并记入「错题集合」（正解：$answerText）",
+            feedbackText = "$failReason · 终检进度清零，已打回「在学词书」并记入「错题集合」（正解：$answerText）",
             stageBadge = stageLabel,
             phaseBadge = phaseLabel
         )
@@ -3675,6 +3826,21 @@ private fun FinalCheckTwoPhaseScreen(
                             inspectedChoiceIdx = if (inspectedChoiceIdx == idx) null else idx
                         }
                     },
+                    onDontKnowClick = {
+                        if (!isAnswered) {
+                            if (isPhase1) {
+                                lastWasNoneTrap = activeQuestion.isNoneTrap
+                            }
+                            commitFinalFail(
+                                target = currentWord,
+                                q = activeQuestion,
+                                selIdx = -1,
+                                wrongOption = "主动标记：不认识",
+                                timeout = false,
+                                dontKnow = true
+                            )
+                        }
+                    },
                     palette = palette
                 )
 
@@ -3688,6 +3854,11 @@ private fun FinalCheckTwoPhaseScreen(
                     } else {
                         currentWord.word
                     }
+                    val failReason = when {
+                        isTimeout -> "已超时"
+                        isDontKnow -> "主动标记不认识"
+                        else -> "回答错误"
+                    }
                     val feedbackText = when {
                         isPhaseSuccess && isPhase1 ->
                             "1/2 英译汉通过 · 进入 2/2 汉译英"
@@ -3696,7 +3867,7 @@ private fun FinalCheckTwoPhaseScreen(
                         isPhaseSuccess && !isPhase1 ->
                             "Day 2 终检全对 · 已再次锁定 24h，等待 Day 3 毕业关"
                         else ->
-                            "${if (isTimeout) "已超时" else "回答错误"} · 终检进度清零，已打回「在学词书」并记入「错题集合」（正解：$answerText）"
+                            "$failReason · 终检进度清零，已打回「在学词书」并记入「错题集合」（正解：$answerText）"
                     }
 
                     Row(
@@ -3805,6 +3976,7 @@ private fun DrillChoicesInspectionList(
     playingWordId: String?,
     onSpeak: (WordItem) -> Unit,
     onOptionClick: (Int) -> Unit,
+    onDontKnowClick: (() -> Unit)? = null,
     palette: ReadingHubPalette
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -3935,6 +4107,43 @@ private fun DrillChoicesInspectionList(
                         }
                     }
                 }
+            }
+        }
+
+        if (!isAnswered && onDontKnowClick != null) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(palette.redSoft)
+                    .border(1.dp, palette.redBorder, RoundedCornerShape(10.dp))
+                    .clickable { onDontKnowClick() }
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(22.dp)
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(palette.red),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "?",
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace
+                    )
+                }
+                Text(
+                    text = "不认识 / 不知道（不蒙，直接看正解）",
+                    color = palette.red,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f)
+                )
             }
         }
     }
