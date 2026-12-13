@@ -2618,22 +2618,17 @@ private fun MinimalDictionaryRow(
                 horizontalArrangement = Arrangement.spacedBy(3.5.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                StreakDot(
-                    filledColor = when {
-                        isMastered -> palette.sage
-                        streak >= 1 -> palette.gold
-                        else -> null
-                    },
-                    borderColor = palette.border
-                )
-                StreakDot(
-                    filledColor = when {
-                        isMastered -> palette.sage
-                        streak >= 2 -> palette.gold
-                        else -> null
-                    },
-                    borderColor = palette.border
-                )
+                val dotTotal = targetStreak.coerceIn(2, 3)
+                for (dotIdx in 1..dotTotal) {
+                    StreakDot(
+                        filledColor = when {
+                            isMastered -> palette.sage
+                            streak >= dotIdx -> palette.gold
+                            else -> null
+                        },
+                        borderColor = palette.border
+                    )
+                }
             }
 
             Box(

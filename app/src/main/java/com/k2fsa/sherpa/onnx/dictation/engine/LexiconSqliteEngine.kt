@@ -61,7 +61,8 @@ data class LexiconSqliteEntry(
     val stage2Done: Boolean = false,
     val hadMistake: Boolean = false,
     val finalStreak: Int = 0,
-    val unlockAt: Long = 0L
+    val unlockAt: Long = 0L,
+    val wProxyStage1Done: Boolean = false
 )
 
 data class ErrorBatchItemRecord(
@@ -149,6 +150,7 @@ object LexiconSqliteEngine {
     const val COL_HAD_MISTAKE = "had_mistake"
     const val COL_FINAL_STREAK = "final_streak"
     const val COL_UNLOCK_AT = "unlock_at"
+    const val COL_W_PROXY_STAGE1_DONE = "w_proxy_stage1_done"
 
     private var dbHelper: MasterDbHelper? = null
 
@@ -269,7 +271,8 @@ object LexiconSqliteEngine {
                     $COL_STAGE2_DONE INTEGER DEFAULT 0,
                     $COL_HAD_MISTAKE INTEGER DEFAULT 0,
                     $COL_FINAL_STREAK INTEGER DEFAULT 0,
-                    $COL_UNLOCK_AT INTEGER DEFAULT 0
+                    $COL_UNLOCK_AT INTEGER DEFAULT 0,
+                    $COL_W_PROXY_STAGE1_DONE INTEGER DEFAULT 0
                 )
                 """.trimIndent()
             )
@@ -322,7 +325,8 @@ object LexiconSqliteEngine {
                 COL_STAGE2_DONE to "INTEGER DEFAULT 0",
                 COL_HAD_MISTAKE to "INTEGER DEFAULT 0",
                 COL_FINAL_STREAK to "INTEGER DEFAULT 0",
-                COL_UNLOCK_AT to "INTEGER DEFAULT 0"
+                COL_UNLOCK_AT to "INTEGER DEFAULT 0",
+                COL_W_PROXY_STAGE1_DONE to "INTEGER DEFAULT 0"
             )
             for (tableName in listOf(TABLE_WORDS, TABLE_PHRASES, TABLE_WORD_ITEMS, "error_batch_items")) {
                 try {
@@ -534,7 +538,8 @@ object LexiconSqliteEngine {
             stage2Done = getIntOrDefault(cursor, COL_STAGE2_DONE, 0) != 0,
             hadMistake = getIntOrDefault(cursor, COL_HAD_MISTAKE, 0) != 0,
             finalStreak = getIntOrDefault(cursor, COL_FINAL_STREAK, 0),
-            unlockAt = getLongOrDefault(cursor, COL_UNLOCK_AT, 0L)
+            unlockAt = getLongOrDefault(cursor, COL_UNLOCK_AT, 0L),
+            wProxyStage1Done = getIntOrDefault(cursor, COL_W_PROXY_STAGE1_DONE, 0) != 0
         )
     }
 
@@ -700,6 +705,10 @@ object LexiconSqliteEngine {
             put(COL_HAD_MISTAKE, if (if (existing == null || allowStatusOverwrite) item.hadMistake else (existing.hadMistake || item.hadMistake)) 1 else 0)
             put(COL_FINAL_STREAK, if (existing == null || allowStatusOverwrite) item.finalStreak else maxOf(existing.finalStreak, item.finalStreak))
             put(COL_UNLOCK_AT, if (existing == null || allowStatusOverwrite) item.unlockAt else maxOf(existing.unlockAt, item.unlockAt))
+            put(
+                COL_W_PROXY_STAGE1_DONE,
+                if (if (existing == null || allowStatusOverwrite) item.wProxyStage1Done else (existing.wProxyStage1Done || item.wProxyStage1Done)) 1 else 0
+            )
         }
 
         if (existing == null) {

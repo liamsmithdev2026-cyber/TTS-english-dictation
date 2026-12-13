@@ -40,7 +40,8 @@ data class WordItem(
     var stage2Done: Boolean = false,     // 整组第 2 关（乱序形近词汉选英）是否通过
     var hadMistake: Boolean = false,     // 前两关是否答错过；一旦为 true，可自动升级为 "WRITE"
     var finalStreak: Int = 0,            // 阅读终检连续通过天数（0 / 1 / 2，达 2 即标熟）
-    var unlockAt: Long = 0L              // 下次允许阅读终检的时间戳（毫秒，次日 00:00）
+    var unlockAt: Long = 0L,             // 下次允许阅读终检的时间戳（毫秒，次日 00:00）
+    var wProxyStage1Done: Boolean = false // W轨代刷是否已完成阶段1英译汉，待清阶段2汉译英
 )
 
 data class ChapterInfo(

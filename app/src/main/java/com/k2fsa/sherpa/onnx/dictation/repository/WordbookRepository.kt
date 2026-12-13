@@ -654,7 +654,8 @@ class WordbookRepository(private val context: Context) {
                     stage2Done = it.stage2Done,
                     hadMistake = it.hadMistake,
                     finalStreak = it.finalStreak.coerceAtLeast(0),
-                    unlockAt = it.unlockAt.coerceAtLeast(0L)
+                    unlockAt = it.unlockAt.coerceAtLeast(0L),
+                    wProxyStage1Done = if (safeStudyStatus == 3 || safeStudyStatus == 2 || resolvedTrack != "WRITE") false else it.wProxyStage1Done
                 )
             }
         } catch (e: Exception) {
@@ -764,7 +765,8 @@ class WordbookRepository(private val context: Context) {
                     lastDailyCorrectDate = "",
                     lastDictationContextMode = "SEQUENTIAL",
                     isInFinalCheck = false,
-                    isInheritedMasteryCheck = false
+                    isInheritedMasteryCheck = false,
+                    wProxyStage1Done = false
                 )
             }
             file.writeText(gson.toJson(resetWords))

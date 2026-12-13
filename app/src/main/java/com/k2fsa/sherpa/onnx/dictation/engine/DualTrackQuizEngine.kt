@@ -927,4 +927,31 @@ object DualTrackQuizEngine {
                 effectiveTrack(it) == TRACK_WRITE
         }
     }
+
+    fun getEffectiveWriteStreak(item: WordItem): Int {
+        return maxOf(item.seqCorrectStreak, item.consecutiveCorrectCount).coerceAtLeast(0)
+    }
+
+    fun getWriteUnmasteredWords(words: List<WordItem>): List<WordItem> {
+        return words.filter { it.studyStatus != 3 && effectiveTrack(it) == TRACK_WRITE }
+    }
+
+    fun isWriteReadyForFinalCheck(item: WordItem, targetStreak: Int): Boolean {
+        val effectiveTarget = targetStreak.coerceAtLeast(2)
+        if (item.studyStatus == 3 || effectiveTrack(item) != TRACK_WRITE) return false
+        return (item.isInheritedMasteryCheck && item.studyStatus == 2) ||
+            getEffectiveWriteStreak(item) >= effectiveTarget
+    }
+
+    fun getWriteProxyNeedWords(words: List<WordItem>, targetStreak: Int): List<WordItem> {
+        return getWriteUnmasteredWords(words).filter { !isWriteReadyForFinalCheck(it, targetStreak) }
+    }
+
+    fun getWriteProxyPendingStage2Words(words: List<WordItem>, targetStreak: Int): List<WordItem> {
+        return getWriteProxyNeedWords(words, targetStreak).filter { it.wProxyStage1Done }
+    }
+
+    fun getWriteProxyReadyFinalWords(words: List<WordItem>, targetStreak: Int): List<WordItem> {
+        return getWriteUnmasteredWords(words).filter { isWriteReadyForFinalCheck(it, targetStreak) }
+    }
 }
