@@ -936,8 +936,13 @@ fun WordbookManageSheet(
                 )
             },
             text = {
+                val isArchiveBook = wordbook.id == WordbookRepository.LEARNED_ARCHIVE_WORDBOOK_ID
                 Text(
-                    text = "确定要彻底删除《${wordbook.title}》及其包含的所有章节和学习记录吗？此操作不可恢复。（注：用户在全局词典数据库 .db 中积累的词义不受影响）。",
+                    text = if (isArchiveBook) {
+                        "《${wordbook.title}》中保存着此前删除词书保留下来的已学词条。移除该归档视图后，本地 SQLite 全局词典库中的学习与标熟记录仍将保留。"
+                    } else {
+                        "删除《${wordbook.title}》将彻底移除所有未学习词条；所有已学习、待终检和已标熟词条（含阅读轨 Day 1/2/3 与听写轨）将自动保留至「已学归档词库」与本地数据库，绝不丢失。"
+                    },
                     color = TextSecondary,
                     fontSize = 14.sp,
                     lineHeight = 22.sp
@@ -950,8 +955,13 @@ fun WordbookManageSheet(
                         scope.launch {
                             isOperating = true
                             try {
-                                repository.deleteWordbook(wordbook.id)
-                                Toast.makeText(context, "已彻底删除词书《${wordbook.title}》", Toast.LENGTH_SHORT).show()
+                                val preservedCount = repository.deleteWordbook(wordbook.id)
+                                val msg = if (preservedCount > 0 && wordbook.id != WordbookRepository.LEARNED_ARCHIVE_WORDBOOK_ID) {
+                                    "已删除《${wordbook.title}》未学词条，保留 $preservedCount 个已学词至「已学归档词库」"
+                                } else {
+                                    "已删除词书《${wordbook.title}》"
+                                }
+                                Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
                                 onDismiss()
                                 onWordbookDeleted?.invoke()
                             } catch (e: Exception) {

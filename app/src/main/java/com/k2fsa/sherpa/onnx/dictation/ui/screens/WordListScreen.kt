@@ -223,8 +223,8 @@ fun WordListScreen(
     onStartReadingQuiz: ((String, List<WordItem>) -> Unit)? = null,
     isReadingProxyMode: Boolean = false,
     onStartReadingProxyQuiz: ((String, List<WordItem>) -> Unit)? = null,
-    pendingProxyStage2Count: Int = 0,
-    onResumeProxyStage2: (() -> Unit)? = null
+    proxyResumeSummary: String? = null,
+    onResumeProxySession: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -1204,7 +1204,7 @@ fun WordListScreen(
         val isProxyQuizAction = isReadingProxyMode && onStartReadingProxyQuiz != null
         val isReadQuizAction = !isProxyQuizAction && trackFilter == DualTrackQuizEngine.TRACK_READ && onStartReadingQuiz != null
 
-        if (isProxyQuizAction && pendingProxyStage2Count > 0 && onResumeProxyStage2 != null) {
+        if (isProxyQuizAction && !proxyResumeSummary.isNullOrBlank() && onResumeProxySession != null) {
             HorizontalDivider(thickness = 1.dp, color = palette.border)
             Row(
                 modifier = Modifier
@@ -1213,24 +1213,29 @@ fun WordListScreen(
                     .background(palette.goldTint)
                     .clickable {
                         openPopover = null
-                        onResumeProxyStage2()
+                        onResumeProxySession()
                     }
                     .padding(horizontal = 16.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(
-                    text = "待清汉译英 $pendingProxyStage2Count 词",
+                    text = proxyResumeSummary,
                     color = palette.gold,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
-                    style = TextStyle(fontFeatureSettings = "tnum")
+                    style = TextStyle(fontFeatureSettings = "tnum"),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
                 )
+                Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = "去续刷 ›",
+                    text = "继续刷 ›",
                     color = palette.gold,
                     fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1
                 )
             }
         }
@@ -1286,8 +1291,8 @@ fun WordListScreen(
                                 val sliced = if (anchorBaseIdx > 0) baseList.drop(anchorBaseIdx) else baseList
                                 val targetWords = filterNonGreen(sliced).ifEmpty { filterNonGreen(baseList) }
                                 if (targetWords.isEmpty()) {
-                                    val tip = if (pendingProxyStage2Count > 0) {
-                                        "未满词均已过英译汉，可点上方「去续刷」或右侧「开始全部阅读代刷」"
+                                    val tip = if (!proxyResumeSummary.isNullOrBlank()) {
+                                        "未满词均已过英译汉，可点上方「继续刷」或去词书主页「汉译英」清池"
                                     } else {
                                         "当前范围均已满绿点，可点右侧「开始全部阅读代刷」"
                                     }

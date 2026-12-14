@@ -1,6 +1,7 @@
 package com.k2fsa.sherpa.onnx.dictation.engine
 
 import android.content.Context
+import com.google.gson.Gson
 import com.k2fsa.sherpa.onnx.dictation.model.WordItem
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -39,6 +40,21 @@ data class SpellDiffSegment(
 )
 
 /**
+ * 阅读代刷中途退出断点快照（按词书维度持久化，支持随时续刷）
+ */
+data class ReadingProxyCheckpoint(
+    val wordbookId: String,
+    val titleBase: String,
+    val stage: Int, // 1 = 英译汉, 2 = 汉译英
+    val remainingWordIds: List<String>,
+    val totalBatchCount: Int,
+    val completedInBatch: Int,
+    val passedBatchIds: List<String> = emptyList(),
+    val nextBatchesWordIds: List<String> = emptyList(),
+    val timestamp: Long = System.currentTimeMillis()
+)
+
+/**
  * 整组防蒙三关 + 双轨标熟 + 智能干扰与拼写Diff离线引擎 (DualTrackQuizEngine)
  * - 同词性锁死（堵死看词性秒杀）
  * - 形近词释义借刀杀人 & 3层梯度形近干扰（历史混淆对回炉 / 同词族派生词 / 同前缀+近长度+编辑距离）
@@ -57,6 +73,12 @@ object DualTrackQuizEngine {
     private const val KEY_USE_INFLECTION = "reading_final_use_inflection"
     private const val KEY_DOWNGRADE_ON_FAIL = "reading_final_downgrade_on_fail"
     private const val KEY_DAILY_FINAL_PREFIX = "reading_daily_final_done_"
+    private const val KEY_PROXY_BATCH_SIZE = "reading_proxy_batch_size"
+    private const val KEY_AUTO_ADVANCE_DELAY_MS = "reading_auto_advance_delay_ms"
+    private const val KEY_AUTO_SPEAK_ENABLED = "reading_auto_speak_enabled"
+    private const val KEY_NONE_TRAP_PERCENT = "reading_none_trap_percent"
+    private const val KEY_PROXY_CHECKPOINT_PREFIX = "reading_proxy_checkpoint_"
+    private val checkpointGson = Gson()
 
     private const val NONE_OPTION_TEXT = "以上都不对（不在这 4 个选项中）"
 
@@ -182,6 +204,107 @@ object DualTrackQuizEngine {
     fun setDowngradeOnFail(context: Context, enabled: Boolean) {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit().putBoolean(KEY_DOWNGRADE_ON_FAIL, enabled).apply()
+    }
+
+    /**
+     * 阅读代刷每组词数（默认 20；0 表示全部不分组；范围 0 或 1..500）
+     */
+    fun getProxyBatchSize(context: Context): Int {
+        val raw = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getInt(KEY_PROXY_BATCH_SIZE, 20)
+        return if (raw <= 0) 0 else raw.coerceIn(1, 500)
+    }
+
+    fun setProxyBatchSize(context: Context, size: Int) {
+        val safe = if (size <= 0) 0 else size.coerceIn(1, 500)
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putInt(KEY_PROXY_BATCH_SIZE, safe).apply()
+    }
+
+    /**
+     * 答对后自动跳转延迟毫秒（0 = 关闭自动跳转，默认 650ms）
+     */
+    fun getAutoAdvanceDelayMs(context: Context): Long {
+        val raw = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getLong(KEY_AUTO_ADVANCE_DELAY_MS, 650L)
+        return when {
+            raw <= 0L -> 0L
+            raw in listOf(350L, 650L, 1200L) -> raw
+            else -> raw.coerceIn(250L, 2500L)
+        }
+    }
+
+    fun setAutoAdvanceDelayMs(context: Context, delayMs: Long) {
+        val safe = if (delayMs <= 0L) 0L else delayMs.coerceIn(250L, 2500L)
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putLong(KEY_AUTO_ADVANCE_DELAY_MS, safe).apply()
+    }
+
+    /**
+     * 切题自动发音与预缓冲开关（默认开启）
+     */
+    fun isAutoSpeakEnabled(context: Context): Boolean {
+        return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_AUTO_SPEAK_ENABLED, true)
+    }
+
+    fun setAutoSpeakEnabled(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_AUTO_SPEAK_ENABLED, enabled).apply()
+    }
+
+    /**
+     * 英译汉/终检「以上都不对」防蒙陷阱概率百分比（默认 25%，支持 0/15/25/35）
+     */
+    fun getNoneTrapPercent(context: Context): Int {
+        val raw = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getInt(KEY_NONE_TRAP_PERCENT, 25)
+        return if (raw in listOf(0, 15, 25, 35)) raw else raw.coerceIn(0, 50)
+    }
+
+    fun setNoneTrapPercent(context: Context, percent: Int) {
+        val safe = percent.coerceIn(0, 50)
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putInt(KEY_NONE_TRAP_PERCENT, safe).apply()
+    }
+
+    fun saveProxyCheckpoint(context: Context, checkpoint: ReadingProxyCheckpoint) {
+        if (checkpoint.wordbookId.isBlank()) return
+        if (checkpoint.remainingWordIds.isEmpty() && checkpoint.nextBatchesWordIds.isEmpty()) {
+            clearProxyCheckpoint(context, checkpoint.wordbookId)
+            return
+        }
+        val key = "${KEY_PROXY_CHECKPOINT_PREFIX}${checkpoint.wordbookId.trim()}"
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(key, checkpointGson.toJson(checkpoint))
+            .apply()
+    }
+
+    fun getProxyCheckpoint(context: Context, wordbookId: String): ReadingProxyCheckpoint? {
+        if (wordbookId.isBlank()) return null
+        val key = "${KEY_PROXY_CHECKPOINT_PREFIX}${wordbookId.trim()}"
+        val raw = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(key, null) ?: return null
+        return try {
+            val parsed = checkpointGson.fromJson(raw, ReadingProxyCheckpoint::class.java)
+            if (parsed == null || (parsed.remainingWordIds.isEmpty() && parsed.nextBatchesWordIds.isEmpty())) {
+                null
+            } else {
+                parsed
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun clearProxyCheckpoint(context: Context, wordbookId: String) {
+        if (wordbookId.isBlank()) return
+        val key = "${KEY_PROXY_CHECKPOINT_PREFIX}${wordbookId.trim()}"
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .remove(key)
+            .apply()
     }
 
     fun todayDateKey(nowMs: Long = System.currentTimeMillis()): String {
@@ -707,13 +830,14 @@ object DualTrackQuizEngine {
         target: WordItem,
         pool: List<WordItem>,
         lastWasNoneTrap: Boolean = false,
-        confusionHistory: Map<String, Set<String>> = emptyMap()
+        confusionHistory: Map<String, Set<String>> = emptyMap(),
+        baseTrapProbability: Double = 0.25
     ): DualTrackQuestion {
         return buildEnToCnFiveChoice(
             stage = 1,
             target = target,
             pool = pool,
-            trapProbability = if (lastWasNoneTrap) 0.0 else 0.25,
+            trapProbability = if (lastWasNoneTrap) 0.0 else baseTrapProbability.coerceIn(0.0, 0.5),
             useInflection = false,
             splitRareMeaning = false,
             confusionHistory = confusionHistory
@@ -757,13 +881,14 @@ object DualTrackQuizEngine {
         pool: List<WordItem>,
         useInflection: Boolean,
         lastWasNoneTrap: Boolean = false,
-        confusionHistory: Map<String, Set<String>> = emptyMap()
+        confusionHistory: Map<String, Set<String>> = emptyMap(),
+        baseTrapProbability: Double = 0.25
     ): DualTrackQuestion {
         return buildEnToCnFiveChoice(
             stage = 3,
             target = target,
             pool = pool,
-            trapProbability = if (lastWasNoneTrap) 0.0 else 0.25,
+            trapProbability = if (lastWasNoneTrap) 0.0 else baseTrapProbability.coerceIn(0.0, 0.5),
             useInflection = useInflection,
             splitRareMeaning = true,
             confusionHistory = confusionHistory

@@ -266,8 +266,20 @@ class WordbookRepository(private val context: Context) {
             return normalized
         }
 
-        if (isMasteredAnywhere && normalized.studyStatus == 0 && normalized.dictationTotalCount == 0) {
+        if (isMasteredAnywhere && normalized.studyStatus == 0 && normalized.dictationTotalCount == 0 && !normalized.stage1Done && !normalized.stage2Done) {
             MasteredWordsRegistry.markMastered(context, cleanWord)
+            val isReadTrackBook = com.k2fsa.sherpa.onnx.dictation.engine.DualTrackQuizEngine.effectiveTrack(normalized) ==
+                com.k2fsa.sherpa.onnx.dictation.engine.DualTrackQuizEngine.TRACK_READ
+            if (isReadTrackBook && dbEntry?.trackType == "READ" && dbEntry.studyStatus == 3) {
+                return normalized.copy(
+                    studyStatus = 3,
+                    stage1Done = true,
+                    stage2Done = true,
+                    finalStreak = maxOf(2, dbEntry.finalStreak),
+                    unlockAt = 0L,
+                    lastStudiedTime = maxOf(normalized.lastStudiedTime, dbEntry.lastStudiedTime)
+                )
+            }
             return normalized.copy(
                 studyStatus = 2,
                 isInFinalCheck = true,
@@ -277,10 +289,17 @@ class WordbookRepository(private val context: Context) {
             )
         }
 
-        if (dbEntry != null && normalized.studyStatus == 0 && normalized.dictationTotalCount == 0) {
+        if (dbEntry != null && normalized.studyStatus == 0 && normalized.dictationTotalCount == 0 && !normalized.stage1Done && !normalized.stage2Done) {
             val dbMaxStreak = maxOf(dbEntry.seqCorrectStreak, dbEntry.consecutiveCorrectCount)
             val shouldEnterFinalCheck = dbEntry.studyStatus == 2 || dbEntry.isInFinalCheck || dbMaxStreak >= targetStreak
+            val hasReadingProgress = dbEntry.stage1Done ||
+                dbEntry.stage2Done ||
+                dbEntry.finalStreak > 0 ||
+                dbEntry.unlockAt > 0L ||
+                dbEntry.hadMistake ||
+                dbEntry.wProxyStage1Done
             val hasPriorProgress = shouldEnterFinalCheck ||
+                hasReadingProgress ||
                 dbEntry.studyStatus == 1 ||
                 dbEntry.dictationTotalCount > 0 ||
                 dbEntry.wordErrorCount > 0 ||
@@ -289,8 +308,12 @@ class WordbookRepository(private val context: Context) {
                 dbEntry.lastStudiedTime > 0L
 
             if (hasPriorProgress) {
+                val restoredStatus = when {
+                    shouldEnterFinalCheck -> 2
+                    else -> 1
+                }
                 return normalized.copy(
-                    studyStatus = if (shouldEnterFinalCheck) 2 else 1,
+                    studyStatus = restoredStatus,
                     isInFinalCheck = shouldEnterFinalCheck,
                     isInheritedMasteryCheck = dbEntry.isInheritedMasteryCheck && shouldEnterFinalCheck,
                     isFavorite = normalized.isFavorite || dbEntry.isFavorite,
@@ -313,7 +336,13 @@ class WordbookRepository(private val context: Context) {
                     highlightBoldPart = dbEntry.highlightBoldPart,
                     lastWrongPos = dbEntry.lastWrongPos,
                     lastWrongMeaning = dbEntry.lastWrongMeaning,
-                    lastErrorExplanation = dbEntry.lastErrorExplanation
+                    lastErrorExplanation = dbEntry.lastErrorExplanation,
+                    stage1Done = dbEntry.stage1Done,
+                    stage2Done = dbEntry.stage2Done,
+                    hadMistake = dbEntry.hadMistake,
+                    finalStreak = dbEntry.finalStreak.coerceAtLeast(0),
+                    unlockAt = dbEntry.unlockAt.coerceAtLeast(0L),
+                    wProxyStage1Done = if (restoredStatus == 2) false else dbEntry.wProxyStage1Done
                 )
             }
         }
@@ -1321,40 +1350,192 @@ class WordbookRepository(private val context: Context) {
         }
     }
 
-    suspend fun deleteWordbook(wordbookId: String) = withContext(Dispatchers.IO) {
-        // 删书铁律：删除本地词书 JSON 前，先将该书所有学习/标熟/错题/短语释义全量落盘保存至 lexicon_master.db，确保永不丢失！
-        val (bookTitle, wordsToPreserve) = mutex.withLock {
+    companion object {
+        const val LEARNED_ARCHIVE_WORDBOOK_ID = "wb_learned_archive"
+        const val LEARNED_ARCHIVE_WORDBOOK_TITLE = "已学归档词库"
+
+        /**
+         * 判断词条是否存在任何真实学习/记忆进度（覆盖听写轨 W 与阅读轨 R）
+         */
+        fun hasAnyStudyProgress(item: WordItem): Boolean {
+            return item.studyStatus > 0 ||
+                item.dictationTotalCount > 0 ||
+                item.seqCorrectStreak > 0 ||
+                item.consecutiveCorrectCount > 0 ||
+                item.dailyCorrectDayStreak > 0 ||
+                item.wordErrorCount > 0 ||
+                item.posErrorCount > 0 ||
+                item.meaningErrorCount > 0 ||
+                item.errorCount > 0 ||
+                item.lastStudiedTime > 0L ||
+                item.isInFinalCheck ||
+                item.isInheritedMasteryCheck ||
+                item.stage1Done ||
+                item.stage2Done ||
+                item.finalStreak > 0 ||
+                item.unlockAt > 0L ||
+                item.hadMistake ||
+                item.wProxyStage1Done
+        }
+
+        private fun mergePreservedWord(existing: WordItem, incoming: WordItem): WordItem {
+            val useIncomingStatus = incoming.studyStatus > existing.studyStatus ||
+                (incoming.studyStatus == existing.studyStatus && incoming.lastStudiedTime >= existing.lastStudiedTime)
+            val mergedStatus = maxOf(existing.studyStatus, incoming.studyStatus)
+            val mergedInFinal = if (mergedStatus == 3) false else (existing.isInFinalCheck || incoming.isInFinalCheck)
+            return existing.copy(
+                phonetic = existing.phonetic.ifBlank { incoming.phonetic },
+                pos = existing.pos.ifBlank { incoming.pos },
+                partOfSpeech = existing.partOfSpeech.ifBlank { incoming.partOfSpeech },
+                meaning = existing.meaning.ifBlank { incoming.meaning },
+                studyStatus = mergedStatus,
+                isFavorite = existing.isFavorite || incoming.isFavorite,
+                lastStudiedTime = maxOf(existing.lastStudiedTime, incoming.lastStudiedTime),
+                errorCount = maxOf(existing.errorCount, incoming.errorCount),
+                wordErrorCount = maxOf(existing.wordErrorCount, incoming.wordErrorCount),
+                posErrorCount = maxOf(existing.posErrorCount, incoming.posErrorCount),
+                meaningErrorCount = maxOf(existing.meaningErrorCount, incoming.meaningErrorCount),
+                ebbinghausStage = maxOf(existing.ebbinghausStage, incoming.ebbinghausStage),
+                memoryStability = maxOf(existing.memoryStability, incoming.memoryStability),
+                lastErrorTime = maxOf(existing.lastErrorTime, incoming.lastErrorTime),
+                lastErrorReasons = if (useIncomingStatus && incoming.lastErrorReasons.isNotBlank()) incoming.lastErrorReasons else existing.lastErrorReasons,
+                dictationTotalCount = maxOf(existing.dictationTotalCount, incoming.dictationTotalCount),
+                consecutiveCorrectCount = maxOf(existing.consecutiveCorrectCount, incoming.consecutiveCorrectCount),
+                seqCorrectStreak = maxOf(existing.seqCorrectStreak, incoming.seqCorrectStreak),
+                dailyCorrectDayStreak = maxOf(existing.dailyCorrectDayStreak, incoming.dailyCorrectDayStreak),
+                lastDailyCorrectDate = if (incoming.lastDailyCorrectDate >= existing.lastDailyCorrectDate) incoming.lastDailyCorrectDate else existing.lastDailyCorrectDate,
+                isInFinalCheck = mergedInFinal,
+                isInheritedMasteryCheck = if (mergedStatus == 3) false else (existing.isInheritedMasteryCheck || incoming.isInheritedMasteryCheck),
+                trackType = if (useIncomingStatus && incoming.trackType.isNotBlank()) incoming.trackType else existing.trackType,
+                stage1Done = existing.stage1Done || incoming.stage1Done,
+                stage2Done = existing.stage2Done || incoming.stage2Done,
+                hadMistake = existing.hadMistake || incoming.hadMistake,
+                finalStreak = maxOf(existing.finalStreak, incoming.finalStreak),
+                unlockAt = maxOf(existing.unlockAt, incoming.unlockAt),
+                wProxyStage1Done = if (mergedStatus >= 2) false else (existing.wProxyStage1Done || incoming.wProxyStage1Done)
+            )
+        }
+    }
+
+    /**
+     * 删书铁律：
+     * 1. 未学习词条彻底清除，绝不写入数据库也不保留；
+     * 2. 所有已学习/待终检/已标熟词条（含阅读轨 Day 1/2/3 与听写轨）全量同步写入 lexicon_master.db，
+     *    并自动归档至「已学归档词库」（wb_learned_archive），确保第二天阅读终检与已学记录永不丢失！
+     * 返回值为保留下来的已学词数。
+     */
+    suspend fun deleteWordbook(wordbookId: String): Int = withContext(Dispatchers.IO) {
+        val (bookTitle, allBookWords) = mutex.withLock {
             val title = _wordbooksFlow.value.firstOrNull { it.id == wordbookId }?.title ?: ""
             val words = readWordsFromDiskUnsynced(wordbookId)
             title to words
         }
 
-        if (wordsToPreserve.isNotEmpty()) {
+        // 严格过滤：只保留有学习/复习/终检/标熟记录的词，未学词条彻底丢弃
+        val learnedWords = allBookWords.filter { hasAnyStudyProgress(it) }
+
+        if (learnedWords.isNotEmpty()) {
             LexiconSqliteEngine.initialize(context)
-            val masteredTexts = wordsToPreserve.filter { it.studyStatus == 3 }.map { it.word }
+            val masteredTexts = learnedWords.filter { it.studyStatus == 3 }.map { it.word }
             if (masteredTexts.isNotEmpty()) {
                 MasteredWordsRegistry.markMasteredBatch(context, masteredTexts)
             }
             LexiconSqliteEngine.batchSyncWordItemsToDb(
-                items = wordsToPreserve,
+                items = learnedWords,
                 wordbookTitle = bookTitle,
-                allowStatusOverwrite = false
+                allowStatusOverwrite = true
             )
             LexiconSqliteEngine.refreshDbStats(context)
+        }
+
+        // 清理与被删词书绑定的临时会话断点
+        DictationHistoryRepository.clearFinalCheckActiveBatch(context, wordbookId)
+        com.k2fsa.sherpa.onnx.dictation.engine.DualTrackQuizEngine.clearProxyCheckpoint(context, wordbookId)
+
+        val shouldArchiveIntoBook = learnedWords.isNotEmpty() && wordbookId != LEARNED_ARCHIVE_WORDBOOK_ID
+        val preservedWordKeys = learnedWords.map { it.word.trim().lowercase() }.filter { it.isNotBlank() }.toSet()
+
+        if (shouldArchiveIntoBook) {
+            ReadingMistakeRepository.migrateWordbookMistakes(
+                context = context,
+                fromWordbookId = wordbookId,
+                toWordbookId = LEARNED_ARCHIVE_WORDBOOK_ID,
+                preservedWordKeys = preservedWordKeys
+            )
+        } else {
+            ReadingMistakeRepository.clearForWordbook(context, wordbookId)
         }
 
         mutex.withLock {
             val list = _wordbooksFlow.value.filter { it.id != wordbookId }.toMutableList()
             getWordsFile(wordbookId).delete()
 
+            if (shouldArchiveIntoBook) {
+                val archiveChapterId = "ch_arch_${wordbookId.take(10)}"
+                val archiveChapterName = bookTitle.trim().ifBlank { "已学词条" }
+                val existingArchiveWords = readWordsFromDiskUnsynced(LEARNED_ARCHIVE_WORDBOOK_ID)
+                val mergedMap = LinkedHashMap<String, WordItem>(existingArchiveWords.size + learnedWords.size)
+                for (w in existingArchiveWords) {
+                    val key = w.word.trim().lowercase()
+                    if (key.isNotBlank()) mergedMap[key] = w
+                }
+                for (w in learnedWords) {
+                    val key = w.word.trim().lowercase()
+                    if (key.isBlank()) continue
+                    val tagged = w.copy(
+                        chapterId = archiveChapterId,
+                        chapterName = archiveChapterName
+                    )
+                    val prev = mergedMap[key]
+                    mergedMap[key] = if (prev == null) tagged else mergePreservedWord(prev, tagged)
+                }
+                val finalArchiveWords = mergedMap.values.toList()
+                getWordsFile(LEARNED_ARCHIVE_WORDBOOK_ID).writeText(gson.toJson(finalArchiveWords))
+
+                val chapters = finalArchiveWords
+                    .groupBy { it.chapterId.ifBlank { "ch_arch_default" } }
+                    .map { (cid, items) ->
+                        ChapterInfo(
+                            id = cid,
+                            name = items.firstOrNull()?.chapterName?.ifBlank { "已学归档" } ?: "已学归档",
+                            wordCount = items.size
+                        )
+                    }
+                val masteredCount = finalArchiveWords.count { it.studyStatus == 3 }
+                val archiveIdx = list.indexOfFirst { it.id == LEARNED_ARCHIVE_WORDBOOK_ID }
+                if (archiveIdx >= 0) {
+                    list[archiveIdx] = list[archiveIdx].copy(
+                        totalWords = finalArchiveWords.size,
+                        learnedWords = masteredCount,
+                        chapters = chapters
+                    )
+                } else {
+                    list.add(
+                        Wordbook(
+                            id = LEARNED_ARCHIVE_WORDBOOK_ID,
+                            title = LEARNED_ARCHIVE_WORDBOOK_TITLE,
+                            subtitle = "删书保留的已学与待终检词条",
+                            totalWords = finalArchiveWords.size,
+                            learnedWords = masteredCount,
+                            chapters = chapters,
+                            isCurrent = false
+                        )
+                    )
+                }
+            }
+
             if (list.isNotEmpty() && list.none { it.isCurrent }) {
-                list[0] = list[0].copy(isCurrent = true)
+                // 优先选中其他在学词书；若已无其他词书，则自动切到「已学归档词库」保证次日终检立即可见
+                val preferredIdx = list.indexOfFirst { it.id != LEARNED_ARCHIVE_WORDBOOK_ID }.takeIf { it >= 0 } ?: 0
+                list[preferredIdx] = list[preferredIdx].copy(isCurrent = true)
             }
             persistWordbooksToDisk(list)
             _wordbooksFlow.value = list
             _currentWordbookFlow.value = list.firstOrNull { it.isCurrent }
             refreshStats()
         }
+
+        learnedWords.size
     }
 
     /**

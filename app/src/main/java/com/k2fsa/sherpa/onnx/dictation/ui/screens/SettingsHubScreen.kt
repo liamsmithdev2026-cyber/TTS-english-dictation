@@ -75,6 +75,7 @@ import com.k2fsa.sherpa.onnx.dictation.ui.components.EditorialGlobeIcon
 import com.k2fsa.sherpa.onnx.dictation.ui.components.EditorialMicIcon
 import com.k2fsa.sherpa.onnx.dictation.ui.components.EditorialOatButton
 import com.k2fsa.sherpa.onnx.dictation.ui.components.EditorialObsidianButton
+import com.k2fsa.sherpa.onnx.dictation.ui.components.EditorialSlidersIcon
 import com.k2fsa.sherpa.onnx.dictation.ui.components.EditorialSubScreenHeader
 import com.k2fsa.sherpa.onnx.dictation.ui.components.ObsidianBannerCard
 import com.k2fsa.sherpa.onnx.dictation.ui.theme.CardBackground
@@ -115,6 +116,7 @@ fun SettingsHubScreen(
     onNavigateToDatabaseSettings: () -> Unit,
     onNavigateToDisplaySettings: () -> Unit,
     onNavigateToGeneralSettings: () -> Unit,
+    onNavigateToReadingQuizSettings: () -> Unit,
     onNavigateToTemplateManagement: () -> Unit
 ) {
     BackHandler { onBack() }
@@ -370,6 +372,17 @@ fun SettingsHubScreen(
                 iconBorder = CardBorder,
                 onClick = onNavigateToGeneralSettings,
                 icon = { EditorialCalendarIcon(20) }
+            )
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            SettingsEditorialRow(
+                title = "阅读与代刷设置",
+                subtitle = "阅读代刷每组词数、终检限时、自动发音、防蒙陷阱与答题节奏",
+                iconBg = if (isDark) Color(0xFF282115) else EditorialGoldSoft,
+                iconBorder = EditorialGoldBorder,
+                onClick = onNavigateToReadingQuizSettings,
+                icon = { EditorialSlidersIcon(20) }
             )
 
             Spacer(modifier = Modifier.height(10.dp))

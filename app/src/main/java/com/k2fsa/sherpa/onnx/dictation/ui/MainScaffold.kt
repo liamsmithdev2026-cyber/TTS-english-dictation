@@ -87,6 +87,7 @@ import com.k2fsa.sherpa.onnx.dictation.ui.screens.TtsModelSettingsScreen
 import com.k2fsa.sherpa.onnx.dictation.ui.screens.WordListScreen
 import com.k2fsa.sherpa.onnx.dictation.ui.screens.WordbookHubScreen
 import com.k2fsa.sherpa.onnx.dictation.ui.screens.WordbookHubSnapshotCache
+import com.k2fsa.sherpa.onnx.dictation.ui.screens.ReadingQuizSettingsScreen
 import com.k2fsa.sherpa.onnx.dictation.ui.screens.WordbookTransferScreen
 import com.k2fsa.sherpa.onnx.dictation.ui.theme.AccentOrange
 import com.k2fsa.sherpa.onnx.dictation.ui.theme.BottomNavBackground
@@ -125,6 +126,7 @@ fun MainScaffold(repository: WordbookRepository) {
     var showDatabaseSettingsScreen by remember { mutableStateOf(false) }
     var showDisplaySettingsScreen by remember { mutableStateOf(false) }
     var showGeneralSettingsScreen by remember { mutableStateOf(false) }
+    var showReadingQuizSettingsScreen by remember { mutableStateOf(false) }
     var showTemplateManagementScreen by remember { mutableStateOf(false) }
     var showImportWordbookScreen by remember { mutableStateOf(false) }
     var showWordbookTransferScreen by remember { mutableStateOf(false) }
@@ -449,6 +451,7 @@ fun MainScaffold(repository: WordbookRepository) {
                 onNavigateToDatabaseSettings = { showDatabaseSettingsScreen = true },
                 onNavigateToDisplaySettings = { showDisplaySettingsScreen = true },
                 onNavigateToGeneralSettings = { showGeneralSettingsScreen = true },
+                onNavigateToReadingQuizSettings = { showReadingQuizSettingsScreen = true },
                 onNavigateToTemplateManagement = { showTemplateManagementScreen = true }
             )
         }
@@ -499,6 +502,19 @@ fun MainScaffold(repository: WordbookRepository) {
             GeneralSettingsScreen(
                 repository = repository,
                 onBack = { showGeneralSettingsScreen = false }
+            )
+        }
+
+        // 1.25 阅读与代刷设置页平滑推入 / 推出动画
+        AnimatedVisibility(
+            visible = showReadingQuizSettingsScreen,
+            enter = slideInHorizontally(initialOffsetX = { it }) + fadeIn(),
+            exit = slideOutHorizontally(targetOffsetX = { it }) + fadeOut(),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            ReadingQuizSettingsScreen(
+                repository = repository,
+                onBack = { showReadingQuizSettingsScreen = false }
             )
         }
 

@@ -196,4 +196,37 @@ object ReadingMistakeRepository {
             runCatching { File(appCtx.filesDir, FILE_NAME).writeText(gson.toJson(remaining)) }
         }
     }
+
+    /**
+     * 删书保留已学词条时，将该词书下对应词条的未消错题同步迁移到归档词书，防止错题丢失
+     */
+    suspend fun migrateWordbookMistakes(
+        context: Context,
+        fromWordbookId: String,
+        toWordbookId: String,
+        preservedWordKeys: Set<String>
+    ) = withContext(Dispatchers.IO) {
+        if (fromWordbookId.isBlank() || toWordbookId.isBlank() || fromWordbookId == toWordbookId) return@withContext
+        val appCtx = context.applicationContext
+        mutex.withLock {
+            var changed = false
+            val updated = _mistakesFlow.value.mapNotNull { rec ->
+                if (rec.wordbookId != fromWordbookId) {
+                    rec
+                } else {
+                    changed = true
+                    val key = rec.word.trim().lowercase(Locale.US)
+                    if (!rec.resolved && preservedWordKeys.contains(key)) {
+                        rec.copy(wordbookId = toWordbookId)
+                    } else {
+                        null
+                    }
+                }
+            }
+            if (changed) {
+                _mistakesFlow.value = updated
+                runCatching { File(appCtx.filesDir, FILE_NAME).writeText(gson.toJson(updated)) }
+            }
+        }
+    }
 }
