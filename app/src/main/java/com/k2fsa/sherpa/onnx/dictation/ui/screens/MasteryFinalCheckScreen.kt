@@ -32,6 +32,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -62,6 +64,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -71,6 +74,8 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -80,6 +85,8 @@ import com.k2fsa.sherpa.onnx.dictation.engine.SherpaTtsEngineManager
 import com.k2fsa.sherpa.onnx.dictation.model.DictationConfig
 import com.k2fsa.sherpa.onnx.dictation.model.DisplaySettingsRepository
 import com.k2fsa.sherpa.onnx.dictation.model.WordItem
+import com.k2fsa.sherpa.onnx.dictation.repository.DictationHistoryRepository
+import com.k2fsa.sherpa.onnx.dictation.repository.FinalCheckActiveBatch
 import com.k2fsa.sherpa.onnx.dictation.repository.WordbookRepository
 import com.k2fsa.sherpa.onnx.dictation.ui.theme.LocalAppColors
 import java.io.BufferedWriter
@@ -222,8 +229,57 @@ fun MasteryFinalCheckScreen(
         }
     }
 
-    val exportPreviewText = remember(poolWords) {
-        buildFinalCheckExportText(poolWords)
+    var activeFinalBatch by remember(currentWbId) {
+        mutableStateOf(
+            if (currentWbId.isNotBlank()) {
+                DictationHistoryRepository.getFinalCheckActiveBatch(context, currentWbId)
+            } else {
+                null
+            }
+        )
+    }
+
+    LaunchedEffect(currentWbId, poolWords, showExportSheet) {
+        if (currentWbId.isBlank()) {
+            activeFinalBatch = null
+        } else {
+            activeFinalBatch = DictationHistoryRepository.getFinalCheckActiveBatch(context, currentWbId)
+        }
+    }
+
+    val resolvedBatchExportWords = remember(activeFinalBatch, poolWords) {
+        val batch = activeFinalBatch ?: return@remember emptyList<WordItem>()
+        if (batch.orderedWordIds.isEmpty() || poolWords.isEmpty()) return@remember emptyList<WordItem>()
+        val poolById = poolWords.associateBy { it.id }
+        val poolByWord = poolWords.associateBy { it.word.trim().lowercase(Locale.ROOT) }
+        val limit = batch.heardCount.coerceIn(1, batch.orderedWordIds.size)
+        val seenIds = HashSet<String>(limit)
+        val out = ArrayList<WordItem>(limit)
+        for (i in 0 until limit) {
+            val id = batch.orderedWordIds.getOrNull(i)
+            val wordKey = batch.orderedWords.getOrNull(i)?.trim()?.lowercase(Locale.ROOT)
+            val matched = (if (id != null) poolById[id] else null)
+                ?: (if (!wordKey.isNullOrBlank()) poolByWord[wordKey] else null)
+            if (matched != null && seenIds.add(matched.id)) {
+                out.add(matched)
+            }
+        }
+        out
+    }
+
+    // 若锁定分组里的词已全部移出待终检池，则自动清理过期锁定，回退到导出全部
+    LaunchedEffect(currentWbId, isLoading, activeFinalBatch, resolvedBatchExportWords) {
+        if (!isLoading && currentWbId.isNotBlank() && activeFinalBatch != null && resolvedBatchExportWords.isEmpty()) {
+            DictationHistoryRepository.clearFinalCheckActiveBatch(context, currentWbId)
+            activeFinalBatch = null
+        }
+    }
+
+    val isBatchScopedExport = activeFinalBatch != null && resolvedBatchExportWords.isNotEmpty()
+    val exportWords = if (isBatchScopedExport) resolvedBatchExportWords else poolWords
+
+    val exportPreviewText = remember(exportWords) {
+        buildFinalCheckExportText(exportWords)
     }
 
     val exportTxtLauncher = rememberLauncherForActivityResult(
@@ -241,7 +297,7 @@ fun MasteryFinalCheckScreen(
                     withContext(Dispatchers.Main) {
                         Toast.makeText(
                             context,
-                            "已导出 final_check_${poolWords.size}_words.txt",
+                            "已导出 final_check_${exportWords.size}_words.txt",
                             Toast.LENGTH_SHORT
                         ).show()
                     }
@@ -575,7 +631,8 @@ fun MasteryFinalCheckScreen(
                 MasteryDownloadIcon(color = palette.inkPrimary)
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
-                    text = "导出 TXT",
+                    text = if (isBatchScopedExport) "导出 TXT (${exportWords.size})" else "导出 TXT",
+                    style = TextStyle(fontFeatureSettings = "tnum"),
                     color = palette.inkPrimary,
                     fontSize = 13.5.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -610,12 +667,25 @@ fun MasteryFinalCheckScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = "导出终检词单",
-                        color = palette.inkPrimary,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = "导出终检词单",
+                            color = palette.inkPrimary,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = if (isBatchScopedExport) {
+                                "本组已听写 ${exportWords.size} 词 · 按听写乱序（批改后自动重置）"
+                            } else {
+                                "全部待终检 ${exportWords.size} 词"
+                            },
+                            style = TextStyle(fontFeatureSettings = "tnum"),
+                            color = if (isBatchScopedExport) palette.gold else palette.inkSecondary,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
                     Box(
                         modifier = Modifier
                             .size(30.dp)
@@ -666,7 +736,7 @@ fun MasteryFinalCheckScreen(
                             .clickable {
                                 val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                                 cm?.setPrimaryClip(ClipData.newPlainText("final_check_words", exportPreviewText))
-                                Toast.makeText(context, "已复制 ${poolWords.size} 词终检词单", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(context, "已复制 ${exportWords.size} 词终检词单", Toast.LENGTH_SHORT).show()
                             },
                         contentAlignment = Alignment.Center
                     ) {
@@ -688,7 +758,7 @@ fun MasteryFinalCheckScreen(
                             .border(1.dp, palette.btnBorder, RoundedCornerShape(999.dp))
                             .clickable {
                                 showExportSheet = false
-                                exportTxtLauncher.launch("final_check_${poolWords.size}_words.txt")
+                                exportTxtLauncher.launch("final_check_${exportWords.size}_words.txt")
                             },
                         contentAlignment = Alignment.Center
                     ) {
@@ -710,6 +780,8 @@ fun MasteryFinalCheckScreen(
         val configSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         val savedCfg = remember { DisplaySettingsRepository.getDictationConfig(context) }
         var selectedFilter by remember { mutableIntStateOf(savedCfg.contentFilter) }
+        var selectedGroupPreset by remember { mutableStateOf<Int?>(null) }
+        var customGroupInput by remember { mutableStateOf("") }
         var selectedInterval by remember {
             mutableIntStateOf(savedCfg.intervalSeconds.let { if (it in listOf(2, 4, 6, 8)) it else 2 })
         }
@@ -718,6 +790,12 @@ fun MasteryFinalCheckScreen(
             DictationConfig.FILTER_WORDS_ONLY -> poolWords.filter { !it.word.trim().contains(" ") }
             DictationConfig.FILTER_PHRASES_ONLY -> poolWords.filter { it.word.trim().contains(" ") }
             else -> poolWords
+        }
+        val requestedGroupSize = customGroupInput.trim().toIntOrNull()?.takeIf { it > 0 } ?: selectedGroupPreset
+        val launchCount = if (requestedGroupSize != null) {
+            minOf(requestedGroupSize, filteredList.size)
+        } else {
+            filteredList.size
         }
 
         ModalBottomSheet(
@@ -803,6 +881,119 @@ fun MasteryFinalCheckScreen(
                     }
                 }
 
+                // 每组词数（20 / 50 / 自定义，不选默认全部）
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "每组词数（不选默认全部）",
+                        color = palette.inkSecondary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        listOf(20, 50).forEach { countPreset ->
+                            val active = customGroupInput.isBlank() && selectedGroupPreset == countPreset
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(36.dp)
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .background(if (active) palette.inkPrimary else palette.canvas)
+                                    .border(
+                                        1.dp,
+                                        if (active) palette.inkPrimary else palette.hairline,
+                                        RoundedCornerShape(9.dp)
+                                    )
+                                    .clickable {
+                                        customGroupInput = ""
+                                        selectedGroupPreset = if (selectedGroupPreset == countPreset) null else countPreset
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "$countPreset 词",
+                                    style = TextStyle(fontFeatureSettings = "tnum"),
+                                    color = if (active) palette.canvas else palette.inkSecondary,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium
+                                )
+                            }
+                        }
+
+                        val isCustomActive = customGroupInput.trim().toIntOrNull()?.let { it > 0 } == true
+                        Box(
+                            modifier = Modifier
+                                .weight(1.3f)
+                                .height(36.dp)
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(if (isCustomActive) palette.goldSoft else palette.canvas)
+                                .border(
+                                    1.dp,
+                                    if (isCustomActive) palette.gold else palette.hairline,
+                                    RoundedCornerShape(9.dp)
+                                )
+                                .padding(horizontal = 10.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            BasicTextField(
+                                value = customGroupInput,
+                                onValueChange = { raw ->
+                                    val digits = raw.filter { it.isDigit() }.take(4)
+                                    customGroupInput = digits
+                                    if (digits.isNotEmpty()) {
+                                        selectedGroupPreset = null
+                                    }
+                                },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                cursorBrush = SolidColor(palette.gold),
+                                textStyle = TextStyle(
+                                    color = if (isCustomActive) palette.inkPrimary else palette.inkSecondary,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    textAlign = TextAlign.Center,
+                                    fontFeatureSettings = "tnum"
+                                ),
+                                modifier = Modifier.fillMaxWidth(),
+                                decorationBox = { innerTextField ->
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.Center
+                                    ) {
+                                        Box(
+                                            modifier = Modifier.weight(1f),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            if (customGroupInput.isEmpty()) {
+                                                Text(
+                                                    text = "自定义词数",
+                                                    color = palette.inkMuted,
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.Medium,
+                                                    maxLines = 1
+                                                )
+                                            }
+                                            innerTextField()
+                                        }
+                                        if (customGroupInput.isNotEmpty()) {
+                                            Text(
+                                                text = "词",
+                                                color = palette.gold,
+                                                fontSize = 11.5.sp,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        }
+                                    }
+                                }
+                            )
+                        }
+                    }
+                }
+
                 // 播放间隔
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
@@ -856,8 +1047,24 @@ fun MasteryFinalCheckScreen(
                             isRandomOrder = true
                         )
                         DisplaySettingsRepository.updateDictationConfig(context, finalConfig)
-                        val shuffledQueue = filteredList.shuffled(kotlin.random.Random(System.currentTimeMillis()))
-                        onStartDictation(finalConfig, shuffledQueue, "熟词终检")
+                        val shuffledAll = filteredList.shuffled(kotlin.random.Random(System.currentTimeMillis()))
+                        val launchQueue = if (requestedGroupSize != null) {
+                            shuffledAll.take(requestedGroupSize)
+                        } else {
+                            shuffledAll
+                        }
+                        if (currentWbId.isNotBlank() && launchQueue.isNotEmpty()) {
+                            val newBatch = FinalCheckActiveBatch(
+                                wordbookId = currentWbId,
+                                orderedWordIds = launchQueue.map { it.id },
+                                orderedWords = launchQueue.map { it.word.trim() },
+                                heardCount = 1,
+                                isCustomGrouped = requestedGroupSize != null
+                            )
+                            DictationHistoryRepository.saveFinalCheckActiveBatch(context, newBatch)
+                            activeFinalBatch = newBatch
+                        }
+                        onStartDictation(finalConfig, launchQueue, "熟词终检")
                     },
                     enabled = filteredList.isNotEmpty(),
                     shape = RoundedCornerShape(999.dp),
@@ -872,7 +1079,11 @@ fun MasteryFinalCheckScreen(
                         .height(44.dp)
                 ) {
                     Text(
-                        text = "开始乱序终检听写 (${filteredList.size} 词)",
+                        text = if (requestedGroupSize != null && launchCount < filteredList.size) {
+                            "开始乱序终检听写 ($launchCount / ${filteredList.size} 词)"
+                        } else {
+                            "开始乱序终检听写 ($launchCount 词)"
+                        },
                         style = TextStyle(fontFeatureSettings = "tnum"),
                         fontSize = 14.sp,
                         fontWeight = FontWeight.SemiBold

@@ -20,6 +20,15 @@ import java.util.Date
 import java.util.Locale
 import java.util.UUID
 
+data class FinalCheckActiveBatch(
+    val wordbookId: String,
+    val orderedWordIds: List<String>,
+    val orderedWords: List<String>,
+    val heardCount: Int,
+    val isCustomGrouped: Boolean = false,
+    val timestamp: Long = System.currentTimeMillis()
+)
+
 object DictationHistoryRepository {
     private val gson = Gson()
     private val mutex = Mutex()
@@ -27,6 +36,7 @@ object DictationHistoryRepository {
     private const val SESSIONS_FILE_NAME = "dictation_sessions.json"
     private const val ERROR_BATCHES_FILE_NAME = "error_batches.json"
     private const val PROGRESS_FILE_NAME = "daily_task_progress.json"
+    private const val FINAL_CHECK_BATCH_PREFS = "final_check_active_batch_prefs"
 
     private val _sessionsFlow = MutableStateFlow<List<DictationSessionRecord>>(emptyList())
     val sessionsFlow: StateFlow<List<DictationSessionRecord>> = _sessionsFlow.asStateFlow()
@@ -456,5 +466,55 @@ object DictationHistoryRepository {
             val file = File(context.filesDir, PROGRESS_FILE_NAME)
             file.writeText(gson.toJson(updated))
         }
+    }
+
+    private fun finalCheckBatchKey(wordbookId: String): String = "batch_${wordbookId.trim()}"
+
+    /**
+     * 持久化【熟词终检】当前听写分组与乱序词单（未批改前导出 TXT 始终锁定这一组）
+     */
+    fun saveFinalCheckActiveBatch(context: Context, batch: FinalCheckActiveBatch) {
+        if (batch.wordbookId.isBlank() || batch.orderedWordIds.isEmpty()) return
+        val prefs = context.getSharedPreferences(FINAL_CHECK_BATCH_PREFS, Context.MODE_PRIVATE)
+        val clamped = batch.copy(
+            heardCount = batch.heardCount.coerceIn(1, batch.orderedWordIds.size)
+        )
+        prefs.edit().putString(finalCheckBatchKey(batch.wordbookId), gson.toJson(clamped)).apply()
+    }
+
+    /**
+     * 同步读取指定词书当前未批改的【熟词终检】听写分组
+     */
+    fun getFinalCheckActiveBatch(context: Context, wordbookId: String): FinalCheckActiveBatch? {
+        if (wordbookId.isBlank()) return null
+        val prefs = context.getSharedPreferences(FINAL_CHECK_BATCH_PREFS, Context.MODE_PRIVATE)
+        val raw = prefs.getString(finalCheckBatchKey(wordbookId), null) ?: return null
+        return try {
+            val parsed = gson.fromJson(raw, FinalCheckActiveBatch::class.java)
+            if (parsed == null || parsed.orderedWordIds.isEmpty()) null else parsed
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /**
+     * 单调递增记录本次【熟词终检】实际听写到的最大词数（中途退出或回看上一词都不会缩减已听数量）
+     */
+    fun updateFinalCheckHeardCount(context: Context, wordbookId: String, reachedCount: Int) {
+        if (wordbookId.isBlank() || reachedCount <= 0) return
+        val existing = getFinalCheckActiveBatch(context, wordbookId) ?: return
+        val clamped = reachedCount.coerceIn(1, existing.orderedWordIds.size)
+        if (clamped > existing.heardCount) {
+            saveFinalCheckActiveBatch(context, existing.copy(heardCount = clamped))
+        }
+    }
+
+    /**
+     * 批改确认并使该组终检词条状态发生变化后，清空锁定分组，恢复默认导出全部
+     */
+    fun clearFinalCheckActiveBatch(context: Context, wordbookId: String) {
+        if (wordbookId.isBlank()) return
+        val prefs = context.getSharedPreferences(FINAL_CHECK_BATCH_PREFS, Context.MODE_PRIVATE)
+        prefs.edit().remove(finalCheckBatchKey(wordbookId)).apply()
     }
 }

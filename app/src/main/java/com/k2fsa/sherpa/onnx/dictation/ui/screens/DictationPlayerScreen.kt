@@ -69,6 +69,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.k2fsa.sherpa.onnx.dictation.engine.AutoFamiliarPromotionEngine
 import com.k2fsa.sherpa.onnx.dictation.engine.DictationQueueRunner
 import com.k2fsa.sherpa.onnx.dictation.engine.DualTrackQuizEngine
 import com.k2fsa.sherpa.onnx.dictation.engine.SherpaTtsEngineManager
@@ -79,6 +80,7 @@ import com.k2fsa.sherpa.onnx.dictation.model.WordListFilterStateStore
 import com.k2fsa.sherpa.onnx.dictation.parser.PosAndMeaningFormatter
 import com.k2fsa.sherpa.onnx.dictation.repository.DailyStudyLogRepository
 import com.k2fsa.sherpa.onnx.dictation.repository.DictationHistoryRepository
+import com.k2fsa.sherpa.onnx.dictation.repository.FinalCheckActiveBatch
 import com.k2fsa.sherpa.onnx.dictation.repository.WordbookRepository
 import com.k2fsa.sherpa.onnx.dictation.ui.components.DictationConfigBottomSheet
 import com.k2fsa.sherpa.onnx.dictation.ui.theme.LocalAppColors
@@ -215,9 +217,19 @@ fun DictationPlayerScreen(
 
     val currentWord = currentWordsList.getOrNull(currentIndex)
 
-    // 切换词条时强制翻回盲听正面
-    LaunchedEffect(currentIndex) {
+    // 切换词条时强制翻回盲听正面，并同步记录【熟词终检】实际已听到的最大词数
+    LaunchedEffect(currentIndex, currentWordsList) {
         isPeekAnswer = false
+        if (sessionMode == AutoFamiliarPromotionEngine.MODE_FINAL_MASTERY_CHECK &&
+            wordbookId.isNotBlank() &&
+            currentWordsList.isNotEmpty()
+        ) {
+            DictationHistoryRepository.updateFinalCheckHeardCount(
+                context = context,
+                wordbookId = wordbookId,
+                reachedCount = (currentIndex + 1).coerceIn(1, currentWordsList.size)
+            )
+        }
     }
 
     val onWordCompletedHandler: (WordItem) -> Unit = { word ->
@@ -238,6 +250,16 @@ fun DictationPlayerScreen(
     }
 
     val onAllFinishedHandler: () -> Unit = {
+        if (sessionMode == AutoFamiliarPromotionEngine.MODE_FINAL_MASTERY_CHECK &&
+            wordbookId.isNotBlank() &&
+            currentWordsList.isNotEmpty()
+        ) {
+            DictationHistoryRepository.updateFinalCheckHeardCount(
+                context = context,
+                wordbookId = wordbookId,
+                reachedCount = currentWordsList.size
+            )
+        }
         if (sessionTitle == "今日完成") {
             scope.launch {
                 DictationHistoryRepository.setTodayTaskDictatedPendingUpload(context)
@@ -250,6 +272,16 @@ fun DictationPlayerScreen(
     }
 
     val handleExit: () -> Unit = {
+        if (sessionMode == AutoFamiliarPromotionEngine.MODE_FINAL_MASTERY_CHECK &&
+            wordbookId.isNotBlank() &&
+            currentWordsList.isNotEmpty()
+        ) {
+            DictationHistoryRepository.updateFinalCheckHeardCount(
+                context = context,
+                wordbookId = wordbookId,
+                reachedCount = (currentIndex + 1).coerceIn(1, currentWordsList.size)
+            )
+        }
         val currentWordId = currentWordsList.getOrNull(currentIndex)?.id
         if (wordbookId.isNotBlank() && currentWordId != null) {
             WordListFilterStateStore.saveLastSelectedWord(context, wordbookId, currentWordId)
@@ -496,6 +528,21 @@ fun DictationPlayerScreen(
                             )
                             currentWordsList = newFiltered
                             isPeekAnswer = false
+                            if (sessionMode == AutoFamiliarPromotionEngine.MODE_FINAL_MASTERY_CHECK &&
+                                wordbookId.isNotBlank()
+                            ) {
+                                val prevBatch = DictationHistoryRepository.getFinalCheckActiveBatch(context, wordbookId)
+                                DictationHistoryRepository.saveFinalCheckActiveBatch(
+                                    context = context,
+                                    batch = FinalCheckActiveBatch(
+                                        wordbookId = wordbookId,
+                                        orderedWordIds = newFiltered.map { it.id },
+                                        orderedWords = newFiltered.map { it.word.trim() },
+                                        heardCount = (newStartIndex + 1).coerceIn(1, newFiltered.size),
+                                        isCustomGrouped = prevBatch?.isCustomGrouped == true
+                                    )
+                                )
+                            }
                             queueRunner.jumpToIndex(
                                 words = newFiltered,
                                 targetIndex = newStartIndex,

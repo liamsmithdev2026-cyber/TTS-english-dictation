@@ -1144,6 +1144,39 @@ object GradingTxtParser {
             DictationHistoryRepository.setReviewTaskUploadedAndCompleted(context)
         }
 
+        // 【熟词终检】分组锁定重置校验：仅当本次批改确实覆盖该分组已听词条、且使该组终检词条状态发生变化（减少）后才结束锁定
+        val activeFinalBatch = DictationHistoryRepository.getFinalCheckActiveBatch(context, wordbookId)
+        if (activeFinalBatch != null && activeFinalBatch.orderedWords.isNotEmpty()) {
+            val heardLimit = activeFinalBatch.heardCount.coerceIn(1, activeFinalBatch.orderedWords.size)
+            val heardKeys = activeFinalBatch.orderedWords
+                .take(heardLimit)
+                .map { it.trim().lowercase() }
+                .filter { it.isNotBlank() }
+                .toSet()
+            if (heardKeys.isNotEmpty()) {
+                val overlapCount = importedKeys.intersect(heardKeys).size
+                val minOverlap = if (channelMode == ChannelMode.FINAL_VERIFICATION) {
+                    1
+                } else {
+                    (heardKeys.size * 0.4).toInt().coerceAtLeast(1)
+                }
+                val stillInFinalCheckKeys = allWords
+                    .filter {
+                        com.k2fsa.sherpa.onnx.dictation.engine.DualTrackQuizEngine.effectiveTrack(it) ==
+                            com.k2fsa.sherpa.onnx.dictation.engine.DualTrackQuizEngine.TRACK_WRITE &&
+                            it.studyStatus != 3 &&
+                            (it.isInFinalCheck || it.isInheritedMasteryCheck || it.seqCorrectStreak >= targetStreak)
+                    }
+                    .map { it.word.trim().lowercase() }
+                    .toSet()
+                val remainingInBatch = heardKeys.count { it in stillInFinalCheckKeys }
+                val batchReduced = remainingInBatch < heardKeys.size
+                if (overlapCount >= minOverlap && batchReduced) {
+                    DictationHistoryRepository.clearFinalCheckActiveBatch(context, wordbookId)
+                }
+            }
+        }
+
         // 生成今日错题批次 (只要有错词，自动生成新的今日错题批次以供复习)
         if (result.errorWordsList.isNotEmpty()) {
             val batchRecord = DictationHistoryRepository.recordErrorBatch(context, sessionId, result.errorWordsList)
