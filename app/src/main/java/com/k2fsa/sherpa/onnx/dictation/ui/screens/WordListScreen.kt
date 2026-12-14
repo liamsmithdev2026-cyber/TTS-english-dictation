@@ -1201,6 +1201,40 @@ fun WordListScreen(
         }
 
         // E. FIXED FLAT BOTTOM ACTION BAR (60.dp)
+        val isProxyQuizAction = isReadingProxyMode && onStartReadingProxyQuiz != null
+        val isReadQuizAction = !isProxyQuizAction && trackFilter == DualTrackQuizEngine.TRACK_READ && onStartReadingQuiz != null
+
+        if (isProxyQuizAction && pendingProxyStage2Count > 0 && onResumeProxyStage2 != null) {
+            HorizontalDivider(thickness = 1.dp, color = palette.border)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(34.dp)
+                    .background(palette.goldTint)
+                    .clickable {
+                        openPopover = null
+                        onResumeProxyStage2()
+                    }
+                    .padding(horizontal = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "待清汉译英 $pendingProxyStage2Count 词",
+                    color = palette.gold,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    style = TextStyle(fontFeatureSettings = "tnum")
+                )
+                Text(
+                    text = "去续刷 ›",
+                    color = palette.gold,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+
         HorizontalDivider(thickness = 1.dp, color = palette.border)
         Row(
             modifier = Modifier
@@ -1211,12 +1245,10 @@ fun WordListScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            // 开始听写 / 开始英译汉 / 开始阅读代刷 (Primary)
-            val isProxyQuizAction = isReadingProxyMode && onStartReadingProxyQuiz != null
-            val isReadQuizAction = !isProxyQuizAction && trackFilter == DualTrackQuizEngine.TRACK_READ && onStartReadingQuiz != null
+            // 开始听写 / 开始英译汉 / 开始阅读代刷(跳过绿点，仅刷未满词) (Primary)
             Row(
                 modifier = Modifier
-                    .weight(1.25f)
+                    .weight(if (isProxyQuizAction) 1f else 1.25f)
                     .height(42.dp)
                     .clip(RoundedCornerShape(999.dp))
                     .background(palette.primaryBtnBg)
@@ -1226,28 +1258,38 @@ fun WordListScreen(
                         val baseList = if (filteredWords.isNotEmpty()) filteredWords else allWords
                         when {
                             isProxyQuizAction -> {
-                                val unmastered = baseList.filter { it.studyStatus != 3 }
-                                val strictEligible = unmastered.filter { item ->
-                                    if (DualTrackQuizEngine.effectiveTrack(item) == DualTrackQuizEngine.TRACK_READ) {
-                                        !item.stage1Done
-                                    } else {
-                                        !DualTrackQuizEngine.isWriteReadyForFinalCheck(item, effectiveTargetStreak) && !item.wProxyStage1Done
+                                val anchorBaseIdx = selectedAnchorWordId?.let { anchorId ->
+                                    baseList.indexOfFirst { it.id == anchorId }
+                                } ?: -1
+                                fun filterNonGreen(source: List<WordItem>): List<WordItem> {
+                                    val strict = source.filter { item ->
+                                        val streak = maxOf(item.seqCorrectStreak, item.consecutiveCorrectCount)
+                                        val isGreenDot = item.studyStatus == 3 || streak >= effectiveTargetStreak
+                                        if (isGreenDot) {
+                                            false
+                                        } else if (DualTrackQuizEngine.effectiveTrack(item) == DualTrackQuizEngine.TRACK_READ) {
+                                            !item.stage1Done
+                                        } else {
+                                            !DualTrackQuizEngine.isWriteReadyForFinalCheck(item, effectiveTargetStreak) && !item.wProxyStage1Done
+                                        }
+                                    }
+                                    if (strict.isNotEmpty()) return strict
+                                    return source.filter { item ->
+                                        val streak = maxOf(item.seqCorrectStreak, item.consecutiveCorrectCount)
+                                        val isGreenDot = item.studyStatus == 3 || streak >= effectiveTargetStreak
+                                        !isGreenDot && (
+                                            DualTrackQuizEngine.effectiveTrack(item) == DualTrackQuizEngine.TRACK_READ ||
+                                                !DualTrackQuizEngine.isWriteReadyForFinalCheck(item, effectiveTargetStreak)
+                                            )
                                     }
                                 }
-                                val fallbackEligible = unmastered.filter { item ->
-                                    DualTrackQuizEngine.effectiveTrack(item) == DualTrackQuizEngine.TRACK_READ ||
-                                        (!DualTrackQuizEngine.isWriteReadyForFinalCheck(item, effectiveTargetStreak) && !item.wProxyStage1Done)
-                                }
-                                val pool = strictEligible.ifEmpty { fallbackEligible }
-                                val anchorIdx = selectedAnchorWordId?.let { anchorId ->
-                                    pool.indexOfFirst { it.id == anchorId }
-                                } ?: -1
-                                val targetWords = if (anchorIdx > 0) pool.drop(anchorIdx) else pool
+                                val sliced = if (anchorBaseIdx > 0) baseList.drop(anchorBaseIdx) else baseList
+                                val targetWords = filterNonGreen(sliced).ifEmpty { filterNonGreen(baseList) }
                                 if (targetWords.isEmpty()) {
                                     val tip = if (pendingProxyStage2Count > 0) {
-                                        "当前范围均已过英译汉，请点击右侧「续刷汉译英」"
+                                        "未满词均已过英译汉，可点上方「去续刷」或右侧「开始全部阅读代刷」"
                                     } else {
-                                        "当前筛选范围内暂无待代刷词条"
+                                        "当前范围均已满绿点，可点右侧「开始全部阅读代刷」"
                                     }
                                     Toast.makeText(context, tip, Toast.LENGTH_SHORT).show()
                                 } else {
@@ -1286,7 +1328,7 @@ fun WordListScreen(
                 horizontalArrangement = Arrangement.Center
             ) {
                 DictPlayTriangleIcon(color = palette.primaryBtnInk)
-                Spacer(modifier = Modifier.width(6.dp))
+                Spacer(modifier = Modifier.width(5.dp))
                 Text(
                     text = when {
                         isProxyQuizAction -> "开始阅读代刷"
@@ -1294,25 +1336,40 @@ fun WordListScreen(
                         else -> "开始听写"
                     },
                     color = palette.primaryBtnInk,
-                    fontSize = 13.5.sp,
+                    fontSize = if (isProxyQuizAction) 12.5.sp else 13.5.sp,
                     fontWeight = FontWeight.SemiBold,
-                    maxLines = 1
+                    maxLines = 1,
+                    softWrap = false
                 )
             }
 
-            // 续刷汉译英 / 导出 TXT (Secondary)
-            val showResumeProxyBtn = isProxyQuizAction && pendingProxyStage2Count > 0 && onResumeProxyStage2 != null
+            // 开始全部阅读代刷(白底，含绿点词顺序全刷) / 导出 TXT (Secondary)
             Row(
                 modifier = Modifier
-                    .weight(1f)
+                    .weight(if (isProxyQuizAction) 1.18f else 1f)
                     .height(42.dp)
                     .clip(RoundedCornerShape(999.dp))
-                    .background(if (showResumeProxyBtn) palette.goldTint else palette.surface)
-                    .border(1.dp, if (showResumeProxyBtn) palette.goldBorder else palette.border, RoundedCornerShape(999.dp))
+                    .background(palette.surface)
+                    .border(1.dp, palette.border, RoundedCornerShape(999.dp))
                     .clickable {
                         openPopover = null
-                        if (showResumeProxyBtn) {
-                            onResumeProxyStage2?.invoke()
+                        if (isProxyQuizAction) {
+                            val baseList = if (filteredWords.isNotEmpty()) filteredWords else allWords
+                            val anchorBaseIdx = selectedAnchorWordId?.let { anchorId ->
+                                baseList.indexOfFirst { it.id == anchorId }
+                            } ?: -1
+                            val targetWords = if (anchorBaseIdx > 0) baseList.drop(anchorBaseIdx) else baseList
+                            if (targetWords.isEmpty()) {
+                                Toast.makeText(context, "当前筛选范围内暂无词条", Toast.LENGTH_SHORT).show()
+                            } else {
+                                val selectedChapterTitle = if (selectedChapterIds.size == 1) {
+                                    val chName = mergedChapters.firstOrNull { selectedChapterIds.contains(it.id) }?.name
+                                    if (!chName.isNullOrBlank()) "全部代刷 · $chName" else "全部阅读代刷 (${targetWords.size} 词)"
+                                } else {
+                                    "全部阅读代刷 (${targetWords.size} 词)"
+                                }
+                                onStartReadingProxyQuiz(selectedChapterTitle, targetWords)
+                            }
                         } else if (filteredWords.isEmpty()) {
                             Toast.makeText(context, "当前列表没有单词可导出", Toast.LENGTH_SHORT).show()
                         } else {
@@ -1322,14 +1379,16 @@ fun WordListScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.Center
             ) {
-                if (showResumeProxyBtn) {
+                if (isProxyQuizAction) {
+                    DictPlayTriangleIcon(color = palette.inkPrimary)
+                    Spacer(modifier = Modifier.width(5.dp))
                     Text(
-                        text = "续刷汉译英 ($pendingProxyStage2Count)",
-                        color = palette.gold,
+                        text = "开始全部阅读代刷",
+                        color = palette.inkPrimary,
                         fontSize = 12.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        style = TextStyle(fontFeatureSettings = "tnum"),
-                        maxLines = 1
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        softWrap = false
                     )
                 } else {
                     DictDownloadIcon(color = palette.inkPrimary)
@@ -1339,7 +1398,8 @@ fun WordListScreen(
                         color = palette.inkPrimary,
                         fontSize = 13.5.sp,
                         fontWeight = FontWeight.SemiBold,
-                        maxLines = 1
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
             }

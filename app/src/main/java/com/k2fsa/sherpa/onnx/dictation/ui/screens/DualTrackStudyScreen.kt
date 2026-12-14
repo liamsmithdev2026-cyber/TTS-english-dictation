@@ -1848,15 +1848,9 @@ private fun Step1EnToCnScreen(
         } else if (currentWord == null || question == null) {
             val nextStage2Words = remember(latestSnapshot, mode, targetWriteStreak, passedBatchIds) {
                 if (mode == DrillTrackMode.PROXY_MIXED) {
+                    val passedInBatch = latestSnapshot.filter { it.id in passedBatchIds }
                     val wPending = DualTrackQuizEngine.getWriteProxyPendingStage2Words(latestSnapshot, targetWriteStreak)
-                    val rPassed = latestSnapshot.filter {
-                        it.id in passedBatchIds &&
-                            DualTrackQuizEngine.effectiveTrack(it) == DualTrackQuizEngine.TRACK_READ &&
-                            it.studyStatus != 3 &&
-                            it.stage1Done &&
-                            !it.stage2Done
-                    }
-                    (wPending + rPassed).distinctBy { it.id }
+                    (passedInBatch + wPending).distinctBy { it.id }
                 } else {
                     DualTrackQuizEngine.getStep2ReadingWords(
                         latestSnapshot.filter { DualTrackQuizEngine.effectiveTrack(it) == DualTrackQuizEngine.TRACK_READ }
@@ -2026,11 +2020,17 @@ private fun Step1EnToCnScreen(
                                 if (!useRBehavior) {
                                     pendingPersistJob = scope.launch {
                                         val updated = repository.updateWordDualTrack(wordbookId, currentWord.id) { item ->
-                                            item.copy(
-                                                wProxyStage1Done = true,
-                                                studyStatus = if (item.studyStatus == 0) 1 else item.studyStatus,
-                                                lastStudiedTime = now
-                                            )
+                                            val alreadyFullOrMastered = item.studyStatus == 3 ||
+                                                DualTrackQuizEngine.isWriteReadyForFinalCheck(item, targetWriteStreak)
+                                            if (alreadyFullOrMastered) {
+                                                item.copy(lastStudiedTime = now)
+                                            } else {
+                                                item.copy(
+                                                    wProxyStage1Done = true,
+                                                    studyStatus = if (item.studyStatus == 0) 1 else item.studyStatus,
+                                                    lastStudiedTime = now
+                                                )
+                                            }
                                         }
                                         if (updated.isNotEmpty()) {
                                             latestSnapshot = updated
@@ -2638,10 +2638,16 @@ private fun Step2CnToEnScreen(
                             val isReadWord = DualTrackQuizEngine.effectiveTrack(currentWord) == DualTrackQuizEngine.TRACK_READ
                             val useRBehavior = mode == DrillTrackMode.R_TRACK || isReadWord
                             val curStreak = DualTrackQuizEngine.getEffectiveWriteStreak(currentWord)
+                            val wasAlreadyMastered = currentWord.studyStatus == 3
+                            val wasAlreadyReady = DualTrackQuizEngine.isWriteReadyForFinalCheck(currentWord, targetWriteStreak)
                             val nextStreak = (curStreak + 1).coerceAtMost(targetWriteStreak)
                             val reachedTarget = nextStreak >= targetWriteStreak
                             val feedbackText = when {
                                 mode == DrillTrackMode.PROXY_MIXED && !isReadWord -> when {
+                                    choice.isCorrect && wasAlreadyMastered ->
+                                        "已标熟词巩固答对 · 保持已标熟状态"
+                                    choice.isCorrect && wasAlreadyReady ->
+                                        "听写词(W) 已满 $curStreak/$targetWriteStreak · 巩固完成（仍在听写「熟词终检」）"
                                     choice.isCorrect && reachedTarget ->
                                         "听写词(W) 顺序次数已达 $nextStreak/$targetWriteStreak · 已自动进入听写「熟词终检」"
                                     choice.isCorrect ->
@@ -2667,21 +2673,25 @@ private fun Step2CnToEnScreen(
                                 passedCount += 1
                                 if (!useRBehavior) {
                                     wPassedCount += 1
-                                    if (reachedTarget) reachedFinalCount += 1
+                                    if (!wasAlreadyMastered && !wasAlreadyReady && reachedTarget) reachedFinalCount += 1
                                     pendingPersistJob = scope.launch {
                                         val updated = repository.updateWordDualTrack(wordbookId, currentWord.id) { item ->
-                                            val cur = DualTrackQuizEngine.getEffectiveWriteStreak(item)
-                                            val nxt = (cur + 1).coerceAtMost(targetWriteStreak)
-                                            val isFinal = nxt >= targetWriteStreak
-                                            item.copy(
-                                                wProxyStage1Done = false,
-                                                seqCorrectStreak = nxt,
-                                                consecutiveCorrectCount = maxOf(item.consecutiveCorrectCount, nxt),
-                                                studyStatus = if (isFinal) 2 else maxOf(item.studyStatus, 1),
-                                                isInFinalCheck = isFinal,
-                                                lastDictationContextMode = "SEQUENTIAL",
-                                                lastStudiedTime = now
-                                            )
+                                            if (item.studyStatus == 3) {
+                                                item.copy(wProxyStage1Done = false, lastStudiedTime = now)
+                                            } else {
+                                                val cur = DualTrackQuizEngine.getEffectiveWriteStreak(item)
+                                                val nxt = (cur + 1).coerceAtMost(targetWriteStreak)
+                                                val isFinal = nxt >= targetWriteStreak
+                                                item.copy(
+                                                    wProxyStage1Done = false,
+                                                    seqCorrectStreak = maxOf(item.seqCorrectStreak, nxt),
+                                                    consecutiveCorrectCount = maxOf(item.consecutiveCorrectCount, nxt),
+                                                    studyStatus = if (isFinal) 2 else maxOf(item.studyStatus, 1),
+                                                    isInFinalCheck = isFinal,
+                                                    lastDictationContextMode = "SEQUENTIAL",
+                                                    lastStudiedTime = now
+                                                )
+                                            }
                                         }
                                         if (updated.isNotEmpty()) {
                                             latestSnapshot = updated
