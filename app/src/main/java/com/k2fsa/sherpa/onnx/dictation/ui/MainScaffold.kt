@@ -119,6 +119,7 @@ fun MainScaffold(repository: WordbookRepository) {
     var activeWordListTrackFilter by remember { mutableStateOf<String?>(null) }
     var isDualTrackSubPageOpen by remember { mutableStateOf(false) }
     var pendingReadingQuizLaunch by remember { mutableStateOf<Pair<String, List<WordItem>>?>(null) }
+    var pendingReadingResume by remember { mutableStateOf(false) }
     var activeLearnedWordsTitle by remember { mutableStateOf<String?>(null) }
     var showSettingsHubScreen by remember { mutableStateOf(false) }
     var showVoiceSettingsScreen by remember { mutableStateOf(false) }
@@ -313,6 +314,28 @@ fun MainScaffold(repository: WordbookRepository) {
         } else if (activeWordListWordbook != null) {
             // 词书详情与章节列表页 (实时订阅最新词书章节，防止增量更新后读取旧快照)
             val liveWordbook = allWordbooks.find { it.id == activeWordListWordbook?.id } ?: activeWordListWordbook!!
+            val readingResumeSummary = remember(liveWordbook.id, activeWordListTrackFilter) {
+                if (activeWordListTrackFilter != DualTrackQuizEngine.TRACK_READ) {
+                    null
+                } else {
+                    val cp = DualTrackQuizEngine.getReadingCheckpoint(context, liveWordbook.id)
+                    if (cp == null) {
+                        null
+                    } else {
+                        val curRemain = cp.remainingWordIds.size
+                        val nextRemain = cp.nextBatchesWordIds.size
+                        val stageText = if (cp.stage == 2) "汉译英" else "英译汉"
+                        when {
+                            curRemain > 0 -> {
+                                val total = cp.totalBatchCount.coerceAtLeast(cp.completedInBatch + curRemain)
+                                "上次阅读未完 · $stageText 剩 $curRemain 词 (${cp.completedInBatch}/$total)"
+                            }
+                            nextRemain > 0 -> "上次阅读未完 · 还有 $nextRemain 词待续"
+                            else -> null
+                        }
+                    }
+                }
+            }
             WordListScreen(
                 wordbook = liveWordbook,
                 repository = repository,
@@ -336,7 +359,16 @@ fun MainScaffold(repository: WordbookRepository) {
                     activeWordListTrackFilter = null
                     selectedTab = 2
                     pendingReadingQuizLaunch = title to words
-                }
+                },
+                proxyResumeSummary = readingResumeSummary,
+                onResumeProxySession = if (activeWordListTrackFilter == DualTrackQuizEngine.TRACK_READ) {
+                    {
+                        activeWordListWordbook = null
+                        activeWordListTrackFilter = null
+                        selectedTab = 2
+                        pendingReadingResume = true
+                    }
+                } else null
             )
         } else {
             Box(
@@ -413,6 +445,8 @@ fun MainScaffold(repository: WordbookRepository) {
                             },
                             externalQuizLaunch = pendingReadingQuizLaunch,
                             onConsumeExternalQuizLaunch = { pendingReadingQuizLaunch = null },
+                            externalResumeReading = pendingReadingResume,
+                            onConsumeExternalResumeReading = { pendingReadingResume = false },
                             onFullScreenSubPageChange = { isDualTrackSubPageOpen = it }
                         )
                     }

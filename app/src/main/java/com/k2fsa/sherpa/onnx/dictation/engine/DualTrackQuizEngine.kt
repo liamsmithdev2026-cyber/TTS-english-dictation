@@ -78,6 +78,7 @@ object DualTrackQuizEngine {
     private const val KEY_AUTO_SPEAK_ENABLED = "reading_auto_speak_enabled"
     private const val KEY_NONE_TRAP_PERCENT = "reading_none_trap_percent"
     private const val KEY_PROXY_CHECKPOINT_PREFIX = "reading_proxy_checkpoint_"
+    private const val KEY_READ_CHECKPOINT_PREFIX = "reading_track_checkpoint_"
     private val checkpointGson = Gson()
 
     private const val NONE_OPTION_TEXT = "以上都不对（不在这 4 个选项中）"
@@ -301,6 +302,45 @@ object DualTrackQuizEngine {
     fun clearProxyCheckpoint(context: Context, wordbookId: String) {
         if (wordbookId.isBlank()) return
         val key = "${KEY_PROXY_CHECKPOINT_PREFIX}${wordbookId.trim()}"
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .remove(key)
+            .apply()
+    }
+
+    fun saveReadingCheckpoint(context: Context, checkpoint: ReadingProxyCheckpoint) {
+        if (checkpoint.wordbookId.isBlank()) return
+        if (checkpoint.remainingWordIds.isEmpty() && checkpoint.nextBatchesWordIds.isEmpty()) {
+            clearReadingCheckpoint(context, checkpoint.wordbookId)
+            return
+        }
+        val key = "${KEY_READ_CHECKPOINT_PREFIX}${checkpoint.wordbookId.trim()}"
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(key, checkpointGson.toJson(checkpoint))
+            .apply()
+    }
+
+    fun getReadingCheckpoint(context: Context, wordbookId: String): ReadingProxyCheckpoint? {
+        if (wordbookId.isBlank()) return null
+        val key = "${KEY_READ_CHECKPOINT_PREFIX}${wordbookId.trim()}"
+        val raw = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(key, null) ?: return null
+        return try {
+            val parsed = checkpointGson.fromJson(raw, ReadingProxyCheckpoint::class.java)
+            if (parsed == null || (parsed.remainingWordIds.isEmpty() && parsed.nextBatchesWordIds.isEmpty())) {
+                null
+            } else {
+                parsed
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun clearReadingCheckpoint(context: Context, wordbookId: String) {
+        if (wordbookId.isBlank()) return
+        val key = "${KEY_READ_CHECKPOINT_PREFIX}${wordbookId.trim()}"
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .remove(key)
@@ -1106,6 +1146,21 @@ object DualTrackQuizEngine {
         }
     }
 
+    fun isInReadingDay2OrDay3(item: WordItem): Boolean {
+        return item.studyStatus != 3 &&
+            effectiveTrack(item) == TRACK_READ &&
+            item.stage1Done &&
+            item.stage2Done
+    }
+
+    fun getReadingActiveWordbookWords(words: List<WordItem>): List<WordItem> {
+        return words.filter {
+            it.studyStatus != 3 &&
+                effectiveTrack(it) == TRACK_READ &&
+                !(it.stage1Done && it.stage2Done)
+        }
+    }
+
     fun getStep1ReadingWords(words: List<WordItem>): List<WordItem> {
         return words.filter {
             it.studyStatus != 3 &&
@@ -1163,6 +1218,36 @@ object DualTrackQuizEngine {
         }.sortedWith(
             compareByDescending<WordItem> { it.finalStreak }
                 .thenBy { effectiveUnlockAt(it) }
+                .thenBy { it.lastStudiedTime }
+                .thenBy { it.id }
+        )
+    }
+
+    fun getFrozenDay2ReadingWords(words: List<WordItem>, nowMs: Long = System.currentTimeMillis()): List<WordItem> {
+        return words.filter {
+            it.studyStatus != 3 &&
+                it.stage1Done &&
+                it.stage2Done &&
+                effectiveTrack(it) == TRACK_READ &&
+                effectiveUnlockAt(it) > nowMs &&
+                it.finalStreak == 0
+        }.sortedWith(
+            compareBy<WordItem> { effectiveUnlockAt(it) }
+                .thenBy { it.lastStudiedTime }
+                .thenBy { it.id }
+        )
+    }
+
+    fun getFrozenDay3ReadingWords(words: List<WordItem>, nowMs: Long = System.currentTimeMillis()): List<WordItem> {
+        return words.filter {
+            it.studyStatus != 3 &&
+                it.stage1Done &&
+                it.stage2Done &&
+                effectiveTrack(it) == TRACK_READ &&
+                effectiveUnlockAt(it) > nowMs &&
+                it.finalStreak >= 1
+        }.sortedWith(
+            compareBy<WordItem> { effectiveUnlockAt(it) }
                 .thenBy { it.lastStudiedTime }
                 .thenBy { it.id }
         )

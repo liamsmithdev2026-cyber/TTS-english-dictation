@@ -513,34 +513,42 @@ fun WordListScreen(
         }
     }
 
-    val statusCounts = remember(scopeWordsIgnoreStatus) {
+    val isPureReadingWordbook = !isReadingProxyMode && trackFilter == DualTrackQuizEngine.TRACK_READ
+
+    val statusCounts = remember(scopeWordsIgnoreStatus, isPureReadingWordbook) {
+        fun isActiveInBook(w: WordItem): Boolean =
+            w.studyStatus != 3 && (!isPureReadingWordbook || !DualTrackQuizEngine.isInReadingDay2OrDay3(w))
+
         listOf(
-            scopeWordsIgnoreStatus.count { it.studyStatus != 3 },
-            scopeWordsIgnoreStatus.count { it.studyStatus == 0 },
-            scopeWordsIgnoreStatus.count { it.studyStatus == 1 || it.studyStatus == 2 },
+            scopeWordsIgnoreStatus.count { isActiveInBook(it) },
+            scopeWordsIgnoreStatus.count { it.studyStatus == 0 && (!isPureReadingWordbook || !DualTrackQuizEngine.isInReadingDay2OrDay3(it)) },
+            scopeWordsIgnoreStatus.count { (it.studyStatus == 1 || it.studyStatus == 2) && (!isPureReadingWordbook || !DualTrackQuizEngine.isInReadingDay2OrDay3(it)) },
             scopeWordsIgnoreStatus.count { w ->
                 val totalErr = (if (w.wordErrorCount > 0) w.wordErrorCount else w.errorCount) +
                     w.meaningErrorCount + w.posErrorCount
-                w.studyStatus != 3 && totalErr > 0
+                isActiveInBook(w) && totalErr > 0
             },
             scopeWordsIgnoreStatus.count { it.studyStatus == 3 }
         )
     }
 
     // 再按学习状态与排序过滤出最终单词列表
-    val filteredWords = remember(scopeWordsIgnoreStatus, selectedStatusIndex, currentSortOrder, randomOrderSeed, originalIndexMap) {
+    val filteredWords = remember(scopeWordsIgnoreStatus, selectedStatusIndex, currentSortOrder, randomOrderSeed, originalIndexMap, isPureReadingWordbook) {
+        fun isActiveInBook(w: WordItem): Boolean =
+            w.studyStatus != 3 && (!isPureReadingWordbook || !DualTrackQuizEngine.isInReadingDay2OrDay3(w))
+
         val filtered = scopeWordsIgnoreStatus.filter { word ->
             when (selectedStatusIndex) {
-                0 -> word.studyStatus != 3
-                1 -> word.studyStatus == 0
-                2 -> word.studyStatus == 1 || word.studyStatus == 2
+                0 -> isActiveInBook(word)
+                1 -> word.studyStatus == 0 && (!isPureReadingWordbook || !DualTrackQuizEngine.isInReadingDay2OrDay3(word))
+                2 -> (word.studyStatus == 1 || word.studyStatus == 2) && (!isPureReadingWordbook || !DualTrackQuizEngine.isInReadingDay2OrDay3(word))
                 3 -> {
                     val totalErr = (if (word.wordErrorCount > 0) word.wordErrorCount else word.errorCount) +
                         word.meaningErrorCount + word.posErrorCount
-                    word.studyStatus != 3 && totalErr > 0
+                    isActiveInBook(word) && totalErr > 0
                 }
                 4 -> word.studyStatus == 3
-                else -> word.studyStatus != 3
+                else -> isActiveInBook(word)
             }
         }
 
@@ -1203,8 +1211,18 @@ fun WordListScreen(
         // E. FIXED FLAT BOTTOM ACTION BAR (60.dp)
         val isProxyQuizAction = isReadingProxyMode && onStartReadingProxyQuiz != null
         val isReadQuizAction = !isProxyQuizAction && trackFilter == DualTrackQuizEngine.TRACK_READ && onStartReadingQuiz != null
+        val effectiveResumeSummary = remember(proxyResumeSummary, isReadQuizAction, allWords) {
+            if (!proxyResumeSummary.isNullOrBlank()) {
+                proxyResumeSummary
+            } else if (isReadQuizAction) {
+                val pendingStage2 = DualTrackQuizEngine.getStep2ReadingWords(allWords).size
+                if (pendingStage2 > 0) "上次阅读未完 · 汉译英 剩 $pendingStage2 词" else null
+            } else {
+                null
+            }
+        }
 
-        if (isProxyQuizAction && !proxyResumeSummary.isNullOrBlank() && onResumeProxySession != null) {
+        if ((isProxyQuizAction || isReadQuizAction) && !effectiveResumeSummary.isNullOrBlank() && onResumeProxySession != null) {
             HorizontalDivider(thickness = 1.dp, color = palette.border)
             Row(
                 modifier = Modifier
@@ -1220,7 +1238,7 @@ fun WordListScreen(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(
-                    text = proxyResumeSummary,
+                    text = effectiveResumeSummary,
                     color = palette.gold,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -1307,10 +1325,15 @@ fun WordListScreen(
                                 }
                             }
                             isReadQuizAction -> {
-                                val unmastered = baseList.filter { it.studyStatus != 3 }
-                                val targetWords = unmastered.filter { !it.stage1Done }.ifEmpty { unmastered }.ifEmpty { baseList }
+                                val activeSource = if (filteredWords.isNotEmpty()) {
+                                    filteredWords
+                                } else {
+                                    allWords.filter { !DualTrackQuizEngine.isInReadingDay2OrDay3(it) }
+                                }
+                                val unmastered = activeSource.filter { it.studyStatus != 3 }
+                                val targetWords = unmastered.filter { !it.stage1Done }.ifEmpty { unmastered }.ifEmpty { activeSource }
                                 if (targetWords.isEmpty()) {
-                                    Toast.makeText(context, "当前列表暂无阅读单词", Toast.LENGTH_SHORT).show()
+                                    Toast.makeText(context, "当前列表暂无待学阅读单词（已过关词已移入第二天/第三天）", Toast.LENGTH_SHORT).show()
                                 } else {
                                     val selectedChapterTitle = if (selectedChapterIds.size == 1) {
                                         mergedChapters.firstOrNull { selectedChapterIds.contains(it.id) }?.name ?: "阅读英译汉"
