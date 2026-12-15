@@ -30,7 +30,7 @@ enum class WordSortOrder {
 
 data class WordListFilterState(
     val selectedChapterIds: Set<String> = emptySet(),
-    val selectedStudyStatus: Int = -1, // -1 代表全部，0 未学习，1 复习中，2 复习完成，3 已标熟
+    val selectedStudyStatus: Int = -1, // 听写轨: 0 全部/1 未学习/2 复习中/3 错误单词/4 已标熟；阅读轨: 0 全部/1 第二天/2 第三天/3 错误单词/4 已标熟
     val sortOrder: WordSortOrder = WordSortOrder.BOOK_ORIGINAL,
     val lastSelectedWordId: String? = null,
     val lastScrollIndex: Int = 0,

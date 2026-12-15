@@ -113,6 +113,7 @@ import com.k2fsa.sherpa.onnx.dictation.model.WordListFilterStateStore
 import com.k2fsa.sherpa.onnx.dictation.model.WordSortOrder
 import com.k2fsa.sherpa.onnx.dictation.model.Wordbook
 import com.k2fsa.sherpa.onnx.dictation.parser.ExportFileNameGenerator
+import com.k2fsa.sherpa.onnx.dictation.repository.ReadingMistakeRepository
 import com.k2fsa.sherpa.onnx.dictation.repository.WordbookRepository
 import com.k2fsa.sherpa.onnx.dictation.ui.theme.LocalAppColors
 import java.io.BufferedWriter
@@ -247,6 +248,12 @@ fun WordListScreen(
 
     var allWords by remember { mutableStateOf<List<WordItem>>(emptyList()) }
     var isLoading by remember { mutableStateOf(true) }
+
+    // 阅读错题数据源与子视图状态（仅纯 R 轨「错误单词」标签使用）
+    val allReadingMistakes by ReadingMistakeRepository.mistakesFlow.collectAsState()
+    val readingErrPalette = remember(palette.isDark) { readingErrorPalette(palette.isDark) }
+    var mistakeSubTab by remember { mutableIntStateOf(0) } // 0: 今日错题, 1: 历史累计
+    var mistakeStageFilter by remember { mutableStateOf(ReadingErrorFilterType.ALL) }
 
     // 筛选状态 (0 全部, 1 未学习, 2 复习中, 3 错误单词, 4 已标熟)
     var selectedStatusIndex by remember {
@@ -514,19 +521,147 @@ fun WordListScreen(
     }
 
     val isPureReadingWordbook = !isReadingProxyMode && trackFilter == DualTrackQuizEngine.TRACK_READ
+    val isReadingMistakeTab = isPureReadingWordbook && selectedStatusIndex == 3
 
-    val statusCounts = remember(scopeWordsIgnoreStatus, isPureReadingWordbook) {
+    fun isReadingDay2(w: WordItem): Boolean =
+        DualTrackQuizEngine.isInReadingDay2OrDay3(w) && w.finalStreak == 0
+
+    fun isReadingDay3(w: WordItem): Boolean =
+        DualTrackQuizEngine.isInReadingDay2OrDay3(w) && w.finalStreak >= 1
+
+    // 按词书 + 已选单元（不按搜索词提前截断，搜索交给 matches）派生阅读错题列表
+    val bookScopedMistakes = remember(
+        allReadingMistakes,
+        wordbook.id,
+        isPureReadingWordbook,
+        isUnitsClearedEmpty,
+        selectedChapterIds,
+        selectedChapterNames,
+        allWords
+    ) {
+        if (!isPureReadingWordbook || isUnitsClearedEmpty) {
+            emptyList()
+        } else {
+            val bookOnly = allReadingMistakes.filter { it.wordbookId == wordbook.id }
+            if (selectedChapterIds.isEmpty()) {
+                bookOnly
+            } else {
+                val scopedWords = allWords.filter { word ->
+                    selectedChapterIds.contains(word.chapterId) ||
+                        selectedChapterNames.contains(word.chapterName.trim())
+                }
+                val scopedWordIds = scopedWords.map { it.id }.toHashSet()
+                val scopedWordTexts = scopedWords.map { it.word.trim().lowercase(Locale.US) }.toHashSet()
+                bookOnly.filter { rec ->
+                    (rec.wordId.isNotBlank() && rec.wordId in scopedWordIds) ||
+                        rec.word.trim().lowercase(Locale.US) in scopedWordTexts
+                }
+            }
+        }
+    }
+
+    val mistakeTodayEntries = remember(bookScopedMistakes) {
+        val seen = mutableSetOf<String>()
+        bookScopedMistakes
+            .filter { !it.resolved }
+            .sortedByDescending { it.timestamp }
+            .mapNotNull { rec ->
+                val dedupKey = "${rec.word.trim().lowercase(Locale.US)}_${rec.stage}"
+                if (seen.add(dedupKey)) {
+                    ReadingMistakeEntryUi(key = "today_${rec.id}", record = rec, histCount = 1)
+                } else {
+                    null
+                }
+            }
+    }
+
+    val mistakeHistoryEntries = remember(bookScopedMistakes) {
+        bookScopedMistakes
+            .groupBy { it.word.trim().lowercase(Locale.US) }
+            .values
+            .mapNotNull { group ->
+                val latest = group.maxByOrNull { it.timestamp } ?: return@mapNotNull null
+                ReadingMistakeEntryUi(
+                    key = "hist_${latest.word.trim().lowercase(Locale.US)}",
+                    record = latest,
+                    histCount = group.size
+                )
+            }
+            .sortedWith(
+                compareByDescending<ReadingMistakeEntryUi> { it.histCount }
+                    .thenByDescending { it.record.timestamp }
+            )
+    }
+
+    val mistakeTodayUniqueCount = remember(mistakeTodayEntries) {
+        mistakeTodayEntries.map { it.record.word.trim().lowercase(Locale.US) }.distinct().size
+    }
+
+    val activeMistakeEntries = remember(
+        mistakeSubTab,
+        mistakeTodayEntries,
+        mistakeHistoryEntries,
+        mistakeStageFilter,
+        searchQuery
+    ) {
+        val base = if (mistakeSubTab == 0) mistakeTodayEntries else mistakeHistoryEntries
+        base.filter { it.record.matches(mistakeStageFilter, searchQuery) }
+    }
+
+    val activeMistakePracticeWords = remember(activeMistakeEntries, allWords) {
+        val byId = allWords.associateBy { it.id }
+        val byWord = allWords.associateBy { it.word.trim().lowercase(Locale.US) }
+        val seen = mutableSetOf<String>()
+        activeMistakeEntries.mapNotNull { entry ->
+            val rec = entry.record
+            val wKey = rec.word.trim().lowercase(Locale.US)
+            if (!seen.add(wKey)) return@mapNotNull null
+            byId[rec.wordId] ?: byWord[wKey] ?: WordItem(
+                id = rec.wordId.ifBlank { rec.id },
+                word = rec.word,
+                pos = rec.pos,
+                partOfSpeech = rec.pos,
+                meaning = rec.meaning,
+                trackType = DualTrackQuizEngine.TRACK_READ
+            )
+        }
+    }
+
+    val mistakeExportTextPreview = remember(activeMistakeEntries) {
+        activeMistakeEntries.mapIndexed { idx, entry ->
+            val rec = entry.record
+            val num = (idx + 1).toString().padStart(2, '0')
+            val posPart = if (rec.pos.isNotBlank()) " [${rec.pos}]" else ""
+            val cnPart = if (rec.meaning.isNotBlank()) " ${rec.meaning}" else ""
+            val wrongPart = if (rec.isTimeout) "超时未选" else rec.wrongOptionText
+            "$num. ${rec.word}$posPart$cnPart  |  $wrongPart (${rec.stageTagLabel()})"
+        }.joinToString("\n")
+    }
+
+    val statusCounts = remember(scopeWordsIgnoreStatus, isPureReadingWordbook, mistakeTodayUniqueCount) {
         fun isActiveInBook(w: WordItem): Boolean =
             w.studyStatus != 3 && (!isPureReadingWordbook || !DualTrackQuizEngine.isInReadingDay2OrDay3(w))
 
         listOf(
             scopeWordsIgnoreStatus.count { isActiveInBook(it) },
-            scopeWordsIgnoreStatus.count { it.studyStatus == 0 && (!isPureReadingWordbook || !DualTrackQuizEngine.isInReadingDay2OrDay3(it)) },
-            scopeWordsIgnoreStatus.count { (it.studyStatus == 1 || it.studyStatus == 2) && (!isPureReadingWordbook || !DualTrackQuizEngine.isInReadingDay2OrDay3(it)) },
-            scopeWordsIgnoreStatus.count { w ->
-                val totalErr = (if (w.wordErrorCount > 0) w.wordErrorCount else w.errorCount) +
-                    w.meaningErrorCount + w.posErrorCount
-                isActiveInBook(w) && totalErr > 0
+            if (isPureReadingWordbook) {
+                scopeWordsIgnoreStatus.count { isReadingDay2(it) }
+            } else {
+                scopeWordsIgnoreStatus.count { it.studyStatus == 0 }
+            },
+            if (isPureReadingWordbook) {
+                scopeWordsIgnoreStatus.count { isReadingDay3(it) }
+            } else {
+                scopeWordsIgnoreStatus.count { it.studyStatus == 1 || it.studyStatus == 2 }
+            },
+            if (isPureReadingWordbook) {
+                mistakeTodayUniqueCount
+            } else {
+                scopeWordsIgnoreStatus.count { w ->
+                    val totalErr = (if (w.wordErrorCount > 0) w.wordErrorCount else w.errorCount) +
+                        w.meaningErrorCount + w.posErrorCount
+                    w.studyStatus != 3 && totalErr > 0
+                }
             },
             scopeWordsIgnoreStatus.count { it.studyStatus == 3 }
         )
@@ -540,8 +675,8 @@ fun WordListScreen(
         val filtered = scopeWordsIgnoreStatus.filter { word ->
             when (selectedStatusIndex) {
                 0 -> isActiveInBook(word)
-                1 -> word.studyStatus == 0 && (!isPureReadingWordbook || !DualTrackQuizEngine.isInReadingDay2OrDay3(word))
-                2 -> (word.studyStatus == 1 || word.studyStatus == 2) && (!isPureReadingWordbook || !DualTrackQuizEngine.isInReadingDay2OrDay3(word))
+                1 -> if (isPureReadingWordbook) isReadingDay2(word) else word.studyStatus == 0
+                2 -> if (isPureReadingWordbook) isReadingDay3(word) else (word.studyStatus == 1 || word.studyStatus == 2)
                 3 -> {
                     val totalErr = (if (word.wordErrorCount > 0) word.wordErrorCount else word.errorCount) +
                         word.meaningErrorCount + word.posErrorCount
@@ -587,7 +722,7 @@ fun WordListScreen(
         if (uri != null) {
             scope.launch {
                 try {
-                    val content = buildExportTxtContent(filteredWords)
+                    val content = if (isReadingMistakeTab) mistakeExportTextPreview else buildExportTxtContent(filteredWords)
                     withContext(Dispatchers.IO) {
                         context.contentResolver.openOutputStream(uri)?.use { os ->
                             BufferedWriter(OutputStreamWriter(os, StandardCharsets.UTF_8)).use { writer ->
@@ -596,7 +731,12 @@ fun WordListScreen(
                             }
                         }
                     }
-                    Toast.makeText(context, "已导出 ${filteredWords.size} 词到 TXT", Toast.LENGTH_LONG).show()
+                    val toastMsg = if (isReadingMistakeTab) {
+                        "已导出 ${activeMistakeEntries.size} 条阅读错题到 TXT"
+                    } else {
+                        "已导出 ${filteredWords.size} 词到 TXT"
+                    }
+                    Toast.makeText(context, toastMsg, Toast.LENGTH_LONG).show()
                 } catch (e: Exception) {
                     Toast.makeText(context, "导出失败: ${e.message}", Toast.LENGTH_SHORT).show()
                 }
@@ -761,7 +901,11 @@ fun WordListScreen(
         }
 
         // B. STATUS FILTER STRIP (Compact 30.dp Pills with live counts)
-        val statusLabels = listOf("全部", "未学习", "复习中", "错误单词", "已标熟")
+        val statusLabels = if (isPureReadingWordbook) {
+            listOf("全部", "第二天", "第三天", "错误单词", "已标熟")
+        } else {
+            listOf("全部", "未学习", "复习中", "错误单词", "已标熟")
+        }
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -811,10 +955,11 @@ fun WordListScreen(
         // C. 38.dp SWISS COMPACT CONTROL BAR + ANCHORED POPOVERS
         val totalChapters = mergedChapters.size
         val selectedCount = effectiveSelectedChapterIds.size
+        val displayTriggerCount = if (isReadingMistakeTab) activeMistakeEntries.size else filteredWords.size
         val unitTriggerLabel = when {
             isUnitsClearedEmpty -> "已选 0 单元 · 0 词"
-            selectedChapterIds.isNotEmpty() -> "已选 $selectedCount 单元 · ${filteredWords.size} 词"
-            else -> "全部单元 · ${filteredWords.size} 词"
+            selectedChapterIds.isNotEmpty() -> "已选 $selectedCount 单元 · $displayTriggerCount 词"
+            else -> "全部单元 · $displayTriggerCount 词"
         }
         val sortShortLabel = when (currentSortOrder) {
             WordSortOrder.BOOK_ORIGINAL -> "1. 原书顺序"
@@ -1068,6 +1213,148 @@ fun WordListScreen(
             if (isLoading) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator(color = palette.gold, strokeWidth = 2.dp)
+                }
+            } else if (isReadingMistakeTab) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(readingErrPalette.bg)
+                ) {
+                    // 今日错题 / 历史累计分段胶囊（复用 ReadingErrorNotebookScreen 样式）
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(36.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(readingErrPalette.elevated)
+                                .border(1.dp, readingErrPalette.border, RoundedCornerShape(10.dp))
+                                .padding(2.dp),
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            ReadErrSegTab(
+                                title = "今日错题",
+                                countText = "($mistakeTodayUniqueCount)",
+                                selected = mistakeSubTab == 0,
+                                palette = readingErrPalette,
+                                modifier = Modifier.weight(1f),
+                                onClick = { mistakeSubTab = 0 }
+                            )
+                            ReadErrSegTab(
+                                title = "历史累计",
+                                countText = "(${mistakeHistoryEntries.size})",
+                                selected = mistakeSubTab == 1,
+                                palette = readingErrPalette,
+                                modifier = Modifier.weight(1f),
+                                onClick = { mistakeSubTab = 1 }
+                            )
+                        }
+                    }
+
+                    // 轻量阶段筛选胶囊（全部错题 / 英译汉 / 汉译英 / 阅读终检）
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(start = 14.dp, end = 14.dp, bottom = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        ReadingErrorFilterType.entries.forEach { ft ->
+                            val selected = mistakeStageFilter == ft
+                            Box(
+                                modifier = Modifier
+                                    .height(26.dp)
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(if (selected) readingErrPalette.primaryBg else readingErrPalette.surface)
+                                    .border(
+                                        1.dp,
+                                        if (selected) readingErrPalette.primaryBg else readingErrPalette.border,
+                                        RoundedCornerShape(999.dp)
+                                    )
+                                    .clickable { mistakeStageFilter = ft }
+                                    .padding(horizontal = 10.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = ft.label,
+                                    color = if (selected) readingErrPalette.primaryInk else readingErrPalette.inkSec,
+                                    fontSize = 11.sp,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(thickness = 1.dp, color = readingErrPalette.border)
+
+                    if (activeMistakeEntries.isEmpty()) {
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                                .padding(horizontal = 24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
+                        ) {
+                            Text(
+                                text = "当前筛选条件下暂无阅读错题",
+                                color = readingErrPalette.inkMuted,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                textAlign = TextAlign.Center
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = "在英译汉、汉译英或阅读终检中答错/超时的 R 词会自动收录于此",
+                                color = readingErrPalette.inkMuted,
+                                fontSize = 12.sp,
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth(),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            items(
+                                items = activeMistakeEntries,
+                                key = { it.key }
+                            ) { entry ->
+                                ReadingDashedTwoColCard(
+                                    entry = entry,
+                                    palette = readingErrPalette,
+                                    showHistFreq = (mistakeSubTab == 1),
+                                    isSpeaking = (playingWordId == entry.key),
+                                    onSpeak = {
+                                        playingWordId = entry.key
+                                        currentPlayJob?.cancel()
+                                        currentPlayJob = scope.launch(Dispatchers.IO) {
+                                            try {
+                                                SherpaTtsEngineManager.speakWithFallback(context, entry.record.word)
+                                            } catch (e: Exception) {
+                                                e.printStackTrace()
+                                            } finally {
+                                                withContext(Dispatchers.Main) {
+                                                    if (playingWordId == entry.key) {
+                                                        playingWordId = null
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                )
+                            }
+                        }
+                    }
                 }
             } else if (filteredWords.isEmpty()) {
                 Column(
@@ -1325,22 +1612,41 @@ fun WordListScreen(
                                 }
                             }
                             isReadQuizAction -> {
-                                val activeSource = if (filteredWords.isNotEmpty()) {
-                                    filteredWords
-                                } else {
-                                    allWords.filter { !DualTrackQuizEngine.isInReadingDay2OrDay3(it) }
-                                }
-                                val unmastered = activeSource.filter { it.studyStatus != 3 }
-                                val targetWords = unmastered.filter { !it.stage1Done }.ifEmpty { unmastered }.ifEmpty { activeSource }
-                                if (targetWords.isEmpty()) {
-                                    Toast.makeText(context, "当前列表暂无待学阅读单词（已过关词已移入第二天/第三天）", Toast.LENGTH_SHORT).show()
-                                } else {
-                                    val selectedChapterTitle = if (selectedChapterIds.size == 1) {
-                                        mergedChapters.firstOrNull { selectedChapterIds.contains(it.id) }?.name ?: "阅读英译汉"
-                                    } else {
-                                        "阅读英译汉 (${targetWords.size} 词)"
+                                when {
+                                    isReadingMistakeTab -> {
+                                        if (activeMistakePracticeWords.isEmpty()) {
+                                            Toast.makeText(context, "当前筛选条件下暂无可重刷的阅读错题", Toast.LENGTH_SHORT).show()
+                                        } else {
+                                            onStartReadingQuiz("错题专项重刷", activeMistakePracticeWords)
+                                        }
                                     }
-                                    onStartReadingQuiz(selectedChapterTitle, targetWords)
+                                    selectedStatusIndex == 1 || selectedStatusIndex == 2 -> {
+                                        val dayLabel = if (selectedStatusIndex == 1) "第二天" else "第三天"
+                                        Toast.makeText(
+                                            context,
+                                            "当前为${dayLabel}终检词，请前往词书主页「${dayLabel}」进行考核",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
+                                    else -> {
+                                        val activeSource = if (filteredWords.isNotEmpty()) {
+                                            filteredWords
+                                        } else {
+                                            allWords.filter { !DualTrackQuizEngine.isInReadingDay2OrDay3(it) }
+                                        }
+                                        val unmastered = activeSource.filter { it.studyStatus != 3 }
+                                        val targetWords = unmastered.filter { !it.stage1Done }.ifEmpty { unmastered }.ifEmpty { activeSource }
+                                        if (targetWords.isEmpty()) {
+                                            Toast.makeText(context, "当前列表暂无待学阅读单词（已过关词已移入第二天/第三天）", Toast.LENGTH_SHORT).show()
+                                        } else {
+                                            val selectedChapterTitle = if (selectedChapterIds.size == 1) {
+                                                mergedChapters.firstOrNull { selectedChapterIds.contains(it.id) }?.name ?: "阅读英译汉"
+                                            } else {
+                                                "阅读英译汉 (${targetWords.size} 词)"
+                                            }
+                                            onStartReadingQuiz(selectedChapterTitle, targetWords)
+                                        }
+                                    }
                                 }
                             }
                             else -> {
@@ -1360,6 +1666,7 @@ fun WordListScreen(
                 Text(
                     text = when {
                         isProxyQuizAction -> "开始阅读代刷"
+                        isReadQuizAction && isReadingMistakeTab -> "专项重刷 (${activeMistakePracticeWords.size})"
                         isReadQuizAction -> "开始英译汉"
                         else -> "开始听写"
                     },
@@ -1398,8 +1705,12 @@ fun WordListScreen(
                                 }
                                 onStartReadingProxyQuiz(selectedChapterTitle, targetWords)
                             }
-                        } else if (filteredWords.isEmpty()) {
-                            Toast.makeText(context, "当前列表没有单词可导出", Toast.LENGTH_SHORT).show()
+                        } else if (if (isReadingMistakeTab) activeMistakeEntries.isEmpty() else filteredWords.isEmpty()) {
+                            Toast.makeText(
+                                context,
+                                if (isReadingMistakeTab) "当前列表没有阅读错题可导出" else "当前列表没有单词可导出",
+                                Toast.LENGTH_SHORT
+                            ).show()
                         } else {
                             showExportSheet = true
                         }
@@ -1876,7 +2187,9 @@ fun WordListScreen(
     // ==================== 2. 导出 TXT 预览与下载抽屉 ====================
     if (showExportSheet) {
         val exportSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        val previewText = remember(filteredWords) { buildExportTxtContent(filteredWords) }
+        val previewText = remember(filteredWords, isReadingMistakeTab, mistakeExportTextPreview) {
+            if (isReadingMistakeTab) mistakeExportTextPreview else buildExportTxtContent(filteredWords)
+        }
 
         ModalBottomSheet(
             onDismissRequest = { showExportSheet = false },
@@ -1900,7 +2213,11 @@ fun WordListScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "导出 TXT (${filteredWords.size} 词)",
+                        text = if (isReadingMistakeTab) {
+                            "导出 TXT (${activeMistakeEntries.size} 条)"
+                        } else {
+                            "导出 TXT (${filteredWords.size} 词)"
+                        },
                         style = TextStyle(fontFeatureSettings = "tnum"),
                         color = palette.inkPrimary,
                         fontSize = 15.sp,

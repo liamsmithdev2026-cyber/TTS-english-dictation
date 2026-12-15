@@ -105,14 +105,14 @@ import java.io.BufferedWriter
 import java.io.OutputStreamWriter
 import java.nio.charset.StandardCharsets
 
-private enum class ReadingErrorFilterType(val label: String) {
+internal enum class ReadingErrorFilterType(val label: String) {
     ALL("全部错题"),
     STAGE1("英译汉"),
     STAGE2("汉译英"),
     FINAL("阅读终检")
 }
 
-private data class ReadingErrorPalette(
+internal data class ReadingErrorPalette(
     val isDark: Boolean,
     val bg: Color,
     val surface: Color,
@@ -137,7 +137,7 @@ private data class ReadingErrorPalette(
     val posMixBg: Color, val posMixFg: Color
 )
 
-private fun readingErrorPalette(isDark: Boolean): ReadingErrorPalette = if (isDark) {
+internal fun readingErrorPalette(isDark: Boolean): ReadingErrorPalette = if (isDark) {
     ReadingErrorPalette(
         isDark = true,
         bg = Color(0xFF121110),
@@ -189,19 +189,19 @@ private fun readingErrorPalette(isDark: Boolean): ReadingErrorPalette = if (isDa
     )
 }
 
-private data class ReadingMistakeEntryUi(
+internal data class ReadingMistakeEntryUi(
     val key: String,
     val record: ReadingMistakeRecord,
     val histCount: Int
 )
 
-private fun ReadingMistakeRecord.stageTagLabel(): String = when (stage) {
+internal fun ReadingMistakeRecord.stageTagLabel(): String = when (stage) {
     1 -> "英译汉"
     2 -> "汉译英"
     else -> if (isTimeout) "终检超时" else "终检错"
 }
 
-private fun ReadingMistakeRecord.matches(filter: ReadingErrorFilterType, query: String): Boolean {
+internal fun ReadingMistakeRecord.matches(filter: ReadingErrorFilterType, query: String): Boolean {
     when (filter) {
         ReadingErrorFilterType.ALL -> Unit
         ReadingErrorFilterType.STAGE1 -> if (stage != 1) return false
@@ -789,7 +789,7 @@ fun ReadingErrorNotebookScreen(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ReadingDashedTwoColCard(
+internal fun ReadingDashedTwoColCard(
     entry: ReadingMistakeEntryUi,
     palette: ReadingErrorPalette,
     showHistFreq: Boolean,
@@ -1095,7 +1095,7 @@ private fun ReadErrSearchBar(
 }
 
 @Composable
-private fun ReadErrSegTab(
+internal fun ReadErrSegTab(
     title: String,
     countText: String,
     selected: Boolean,
