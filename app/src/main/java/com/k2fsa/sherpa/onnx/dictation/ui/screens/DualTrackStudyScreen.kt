@@ -74,11 +74,15 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -2804,6 +2808,10 @@ private fun Step1EnToCnScreen(
             val rQuestion = reviewEntry.question
             val rOptionKeys = listOf("A", "B", "C", "D", "E")
             val isSpeaking = playingWordId == rWord.id
+            val inspectedDistractorWord = reviewInspectedChoiceIdx
+                ?.let { rQuestion.choices.getOrNull(it) }
+                ?.takeIf { !it.isCorrect && !it.isNoneOption }
+                ?.wordItem?.word
             Column(
                 modifier = Modifier
                     .weight(1f)
@@ -2820,7 +2828,8 @@ private fun Step1EnToCnScreen(
                     badgeFg = palette.gold,
                     isSpeaking = isSpeaking,
                     onSpeak = onSpeak,
-                    palette = palette
+                    palette = palette,
+                    compareWithWord = inspectedDistractorWord
                 )
 
                 DrillChoicesInspectionList(
@@ -2835,7 +2844,8 @@ private fun Step1EnToCnScreen(
                     onOptionClick = { idx ->
                         reviewInspectedChoiceIdx = if (reviewInspectedChoiceIdx == idx) null else idx
                     },
-                    palette = palette
+                    palette = palette,
+                    compareTargetWord = rWord.word
                 )
 
                 val bannerBg = if (reviewEntry.isCorrect) palette.greenSoft else palette.redSoft
@@ -2950,6 +2960,14 @@ private fun Step1EnToCnScreen(
         } else {
             val optionKeys = listOf("A", "B", "C", "D", "E")
             val isSpeaking = playingWordId == currentWord.id
+            val activeInspectedDistractorWord = if (isAnswered) {
+                inspectedChoiceIdx
+                    ?.let { question.choices.getOrNull(it) }
+                    ?.takeIf { !it.isCorrect && !it.isNoneOption }
+                    ?.wordItem?.word
+            } else {
+                null
+            }
             Column(
                 modifier = Modifier
                     .weight(1f)
@@ -2984,11 +3002,27 @@ private fun Step1EnToCnScreen(
                         modifier = Modifier.weight(1f),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
+                        val (promptHighlighted, hasPromptDiff) = remember(
+                            question.promptText,
+                            activeInspectedDistractorWord,
+                            palette.ink,
+                            palette.red,
+                            palette.redSoft
+                        ) {
+                            buildConfusableHighlightedWord(
+                                word = question.promptText,
+                                referenceWord = activeInspectedDistractorWord,
+                                baseColor = palette.ink,
+                                diffColor = palette.red,
+                                diffBgColor = palette.redSoft,
+                                normalWeight = FontWeight.SemiBold
+                            )
+                        }
                         Text(
-                            text = question.promptText,
+                            text = promptHighlighted,
                             color = palette.ink,
                             fontSize = 21.sp,
-                            fontWeight = FontWeight.Bold,
+                            fontWeight = if (hasPromptDiff) FontWeight.SemiBold else FontWeight.Bold,
                             lineHeight = 26.sp
                         )
                         val meta = currentWord.phonetic.trim()
@@ -3034,6 +3068,7 @@ private fun Step1EnToCnScreen(
                     inspectedIdx = inspectedChoiceIdx,
                     playingWordId = playingWordId,
                     onSpeak = onSpeak,
+                    compareTargetWord = currentWord.word,
                     onOptionClick = { idx ->
                         if (!isAnswered) {
                             val choice = question.choices[idx]
@@ -3307,7 +3342,8 @@ private fun Step1EnToCnScreen(
                             badgeFg = palette.gold,
                             isSpeaking = isSpeaking,
                             onSpeak = onSpeak,
-                            palette = palette
+                            palette = palette,
+                            compareWithWord = activeInspectedDistractorWord
                         )
 
                         val isLast = cursor + 1 >= queue.size
@@ -3511,6 +3547,10 @@ private fun Step2CnToEnScreen(
             val rWord = reviewEntry.word
             val rQuestion = reviewEntry.question
             val isSpeaking = playingWordId == rWord.id
+            val inspectedDistractorWord = reviewInspectedChoiceIdx
+                ?.let { rQuestion.choices.getOrNull(it) }
+                ?.takeIf { !it.isCorrect && !it.isNoneOption }
+                ?.wordItem?.word
             Column(
                 modifier = Modifier
                     .weight(1f)
@@ -3527,7 +3567,8 @@ private fun Step2CnToEnScreen(
                     badgeFg = palette.gold,
                     isSpeaking = isSpeaking,
                     onSpeak = onSpeak,
-                    palette = palette
+                    palette = palette,
+                    compareWithWord = inspectedDistractorWord
                 )
 
                 DrillChoicesInspectionList(
@@ -3542,7 +3583,8 @@ private fun Step2CnToEnScreen(
                     onOptionClick = { idx ->
                         reviewInspectedChoiceIdx = if (reviewInspectedChoiceIdx == idx) null else idx
                     },
-                    palette = palette
+                    palette = palette,
+                    compareTargetWord = rWord.word
                 )
 
                 val bannerBg = if (reviewEntry.isCorrect) palette.greenSoft else palette.redSoft
@@ -3641,6 +3683,14 @@ private fun Step2CnToEnScreen(
             val optionKeys = listOf("A", "B", "C", "D")
             val cnText = question.promptText.ifBlank { DualTrackQuizEngine.formatQuizMeaning(currentWord) }
             val isSpeaking = playingWordId == currentWord.id
+            val activeInspectedDistractorWord = if (isAnswered) {
+                inspectedChoiceIdx
+                    ?.let { question.choices.getOrNull(it) }
+                    ?.takeIf { !it.isCorrect && !it.isNoneOption }
+                    ?.wordItem?.word
+            } else {
+                null
+            }
 
             Column(
                 modifier = Modifier
@@ -3716,6 +3766,7 @@ private fun Step2CnToEnScreen(
                     inspectedIdx = inspectedChoiceIdx,
                     playingWordId = playingWordId,
                     onSpeak = onSpeak,
+                    compareTargetWord = currentWord.word,
                     onOptionClick = { idx ->
                         if (!isAnswered) {
                             if (autoSpeakEnabled) onSpeak(currentWord)
@@ -3990,7 +4041,8 @@ private fun Step2CnToEnScreen(
                             badgeFg = palette.gold,
                             isSpeaking = isSpeaking,
                             onSpeak = onSpeak,
-                            palette = palette
+                            palette = palette,
+                            compareWithWord = activeInspectedDistractorWord
                         )
 
                         val isLast = cursor + 1 >= shuffledQueue.size
@@ -5416,6 +5468,11 @@ private fun FinalCheckTwoPhaseScreen(
                     }
                 }
 
+                val inspectedDistractorWord = reviewInspectedChoiceIdx
+                    ?.let { rQuestion.choices.getOrNull(it) }
+                    ?.takeIf { !it.isCorrect && !it.isNoneOption }
+                    ?.wordItem?.word
+
                 RealWordInspectCard(
                     item = rWord,
                     badgeLabel = "回顾原词 · #${reviewIndex!! + 1}",
@@ -5424,7 +5481,8 @@ private fun FinalCheckTwoPhaseScreen(
                     badgeFg = palette.gold,
                     isSpeaking = isSpeaking,
                     onSpeak = onSpeak,
-                    palette = palette
+                    palette = palette,
+                    compareWithWord = inspectedDistractorWord
                 )
 
                 DrillChoicesInspectionList(
@@ -5439,7 +5497,8 @@ private fun FinalCheckTwoPhaseScreen(
                     onOptionClick = { idx ->
                         reviewInspectedChoiceIdx = if (reviewInspectedChoiceIdx == idx) null else idx
                     },
-                    palette = palette
+                    palette = palette,
+                    compareTargetWord = rWord.word
                 )
 
                 val bannerBg = if (reviewEntry.isCorrect) palette.greenSoft else palette.redSoft
@@ -5539,6 +5598,14 @@ private fun FinalCheckTwoPhaseScreen(
             val cnText = activeQuestion.promptText.ifBlank { DualTrackQuizEngine.formatQuizMeaning(currentWord) }
             val optionKeys = if (isPhase1) listOf("A", "B", "C", "D", "E") else listOf("A", "B", "C", "D")
             val isSpeaking = playingWordId == currentWord.id
+            val activeInspectedDistractorWord = if (isAnswered) {
+                inspectedChoiceIdx
+                    ?.let { activeQuestion.choices.getOrNull(it) }
+                    ?.takeIf { !it.isCorrect && !it.isNoneOption }
+                    ?.wordItem?.word
+            } else {
+                null
+            }
 
             Column(
                 modifier = Modifier
@@ -5616,11 +5683,36 @@ private fun FinalCheckTwoPhaseScreen(
                         modifier = Modifier.weight(1f),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
+                        val promptTextRaw = if (isPhase1) activeQuestion.promptText else cnText
+                        val shouldHighlightPrompt = isPhase1 && isAnswered &&
+                            activeInspectedDistractorWord != null &&
+                            activeQuestion.promptText.equals(currentWord.word, ignoreCase = true)
+                        val (promptAnnotated, hasPromptDiff) = remember(
+                            promptTextRaw,
+                            activeInspectedDistractorWord,
+                            shouldHighlightPrompt,
+                            palette.ink,
+                            palette.red,
+                            palette.redSoft
+                        ) {
+                            if (shouldHighlightPrompt) {
+                                buildConfusableHighlightedWord(
+                                    word = promptTextRaw,
+                                    referenceWord = activeInspectedDistractorWord,
+                                    baseColor = palette.ink,
+                                    diffColor = palette.red,
+                                    diffBgColor = palette.redSoft,
+                                    normalWeight = FontWeight.SemiBold
+                                )
+                            } else {
+                                AnnotatedString(promptTextRaw) to false
+                            }
+                        }
                         Text(
-                            text = if (isPhase1) activeQuestion.promptText else cnText,
+                            text = promptAnnotated,
                             color = palette.ink,
                             fontSize = if (isPhase1) 21.sp else 18.5.sp,
-                            fontWeight = FontWeight.Bold,
+                            fontWeight = if (hasPromptDiff) FontWeight.SemiBold else FontWeight.Bold,
                             lineHeight = 25.sp
                         )
                         val subMeta = if (isPhase1) {
@@ -5675,6 +5767,7 @@ private fun FinalCheckTwoPhaseScreen(
                     inspectedIdx = inspectedChoiceIdx,
                     playingWordId = playingWordId,
                     onSpeak = onSpeak,
+                    compareTargetWord = currentWord.word,
                     onOptionClick = { idx ->
                         if (!isAnswered) {
                             if (!isPhase1) {
@@ -5850,7 +5943,8 @@ private fun FinalCheckTwoPhaseScreen(
                             badgeFg = palette.gold,
                             isSpeaking = isSpeaking,
                             onSpeak = onSpeak,
-                            palette = palette
+                            palette = palette,
+                            compareWithWord = activeInspectedDistractorWord
                         )
 
                         val isLastInQueue = cursor + 1 >= activeQueue.size
@@ -5975,7 +6069,8 @@ private fun DrillChoicesInspectionList(
     onSpeak: (WordItem) -> Unit,
     onOptionClick: (Int) -> Unit,
     onDontKnowClick: (() -> Unit)? = null,
-    palette: ReadingHubPalette
+    palette: ReadingHubPalette,
+    compareTargetWord: String? = null
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (isAnswered) {
@@ -6051,8 +6146,23 @@ private fun DrillChoicesInspectionList(
                             fontFamily = FontFamily.Monospace
                         )
                     }
+                    val shouldHighlightChoiceRow = isMonoChoices && isAnswered && !choice.isCorrect && !choice.isNoneOption && !compareTargetWord.isNullOrBlank()
+                    val choiceAnnotated = remember(choice.text, compareTargetWord, shouldHighlightChoiceRow, rowFg, palette.red, palette.redSoft) {
+                        if (shouldHighlightChoiceRow) {
+                            buildConfusableHighlightedWord(
+                                word = choice.text,
+                                referenceWord = compareTargetWord,
+                                baseColor = rowFg,
+                                diffColor = palette.red,
+                                diffBgColor = palette.redSoft,
+                                normalWeight = FontWeight.Medium
+                            ).first
+                        } else {
+                            AnnotatedString(choice.text)
+                        }
+                    }
                     Text(
-                        text = choice.text,
+                        text = choiceAnnotated,
                         color = rowFg,
                         fontSize = if (isMonoChoices) 14.5.sp else 13.5.sp,
                         fontFamily = if (isMonoChoices) FontFamily.Monospace else FontFamily.Default,
@@ -6086,7 +6196,8 @@ private fun DrillChoicesInspectionList(
                             badgeFg = if (choice.isCorrect) palette.green else palette.inkSec,
                             isSpeaking = playingWordId == item.id,
                             onSpeak = onSpeak,
-                            palette = palette
+                            palette = palette,
+                            compareWithWord = if (!choice.isCorrect && !choice.isNoneOption) compareTargetWord else null
                         )
                     } else {
                         Box(
@@ -6147,6 +6258,119 @@ private fun DrillChoicesInspectionList(
     }
 }
 
+/**
+ * 计算形近词差异下标（前后缀优先对齐 + 中间段 LCS 精确对齐）
+ * 仅当两词确属形近词（lcsLen >= 2 且相似度 >= 0.45）时返回差异下标，避免无关干扰词整词变红。
+ */
+private fun computeConfusableDiffIndices(word: String, referenceWord: String): Set<Int> {
+    val a = word.trim()
+    val b = referenceWord.trim()
+    if (a.isEmpty() || b.isEmpty() || a.equals(b, ignoreCase = true)) return emptySet()
+
+    val aLow = a.lowercase(Locale.US)
+    val bLow = b.lowercase(Locale.US)
+    val n = aLow.length
+    val m = bLow.length
+
+    var prefix = 0
+    while (prefix < n && prefix < m && aLow[prefix] == bLow[prefix]) {
+        prefix++
+    }
+    var suffix = 0
+    while (suffix < (n - prefix) && suffix < (m - prefix) &&
+        aLow[n - 1 - suffix] == bLow[m - 1 - suffix]
+    ) {
+        suffix++
+    }
+
+    val midA = aLow.substring(prefix, n - suffix)
+    val midB = bLow.substring(prefix, m - suffix)
+    val ma = midA.length
+    val mb = midB.length
+
+    val dp = Array(ma + 1) { IntArray(mb + 1) }
+    for (i in ma - 1 downTo 0) {
+        for (j in mb - 1 downTo 0) {
+            dp[i][j] = if (midA[i] == midB[j]) {
+                dp[i + 1][j + 1] + 1
+            } else {
+                maxOf(dp[i + 1][j], dp[i][j + 1])
+            }
+        }
+    }
+
+    val totalLcs = prefix + suffix + dp[0][0]
+    val maxLen = maxOf(n, m)
+    val similarity = totalLcs.toFloat() / maxLen.toFloat()
+    if (totalLcs < 2 || similarity < 0.45f) return emptySet()
+
+    val matchedInMidA = BooleanArray(ma)
+    var i = 0
+    var j = 0
+    while (i < ma && j < mb) {
+        when {
+            midA[i] == midB[j] -> {
+                matchedInMidA[i] = true
+                i++
+                j++
+            }
+            dp[i + 1][j] >= dp[i][j + 1] -> i++
+            else -> j++
+        }
+    }
+
+    val diffIndices = hashSetOf<Int>()
+    for (k in 0 until ma) {
+        if (!matchedInMidA[k]) {
+            diffIndices.add(prefix + k)
+        }
+    }
+    return diffIndices
+}
+
+/**
+ * 构建形近差异高亮文本：相同字母保持清晰常规粗细，差异字母加粗(ExtraBold)+加红+浅红底块
+ */
+private fun buildConfusableHighlightedWord(
+    word: String,
+    referenceWord: String?,
+    baseColor: Color,
+    diffColor: Color,
+    diffBgColor: Color,
+    normalWeight: FontWeight = FontWeight.SemiBold
+): Pair<AnnotatedString, Boolean> {
+    val ref = referenceWord?.trim().orEmpty()
+    val diffIndices = if (ref.isNotEmpty()) computeConfusableDiffIndices(word, ref) else emptySet()
+    if (diffIndices.isEmpty()) {
+        return AnnotatedString(word) to false
+    }
+    val annotated = buildAnnotatedString {
+        word.forEachIndexed { idx, ch ->
+            if (idx in diffIndices) {
+                withStyle(
+                    SpanStyle(
+                        color = diffColor,
+                        fontWeight = FontWeight.ExtraBold,
+                        background = diffBgColor
+                    )
+                ) {
+                    append(ch)
+                }
+            } else {
+                withStyle(
+                    SpanStyle(
+                        color = baseColor,
+                        fontWeight = normalWeight
+                    )
+                ) {
+                    append(ch)
+                }
+            }
+        }
+    }
+    return annotated to true
+}
+
 @Composable
 private fun RealWordInspectCard(
     item: WordItem,
@@ -6156,7 +6380,8 @@ private fun RealWordInspectCard(
     badgeFg: Color,
     isSpeaking: Boolean,
     onSpeak: (WordItem) -> Unit,
-    palette: ReadingHubPalette
+    palette: ReadingHubPalette,
+    compareWithWord: String? = null
 ) {
     val norm = remember(item.id, item.meaning, item.pos) {
         DatabasePosNormalizer.normalizeWordItem(item, dbLookupFallback = false)
@@ -6179,16 +6404,46 @@ private fun RealWordInspectCard(
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(5.dp)
         ) {
-            HubSmallTag(text = badgeLabel, bg = badgeSoft, border = badgeBorder, fg = badgeFg)
+            val baseWordColor = if (isSpeaking) palette.gold else palette.ink
+            val (highlightedWord, hasConfusableDiff) = remember(
+                item.word,
+                compareWithWord,
+                baseWordColor,
+                palette.red,
+                palette.redSoft
+            ) {
+                buildConfusableHighlightedWord(
+                    word = item.word,
+                    referenceWord = compareWithWord,
+                    baseColor = baseWordColor,
+                    diffColor = palette.red,
+                    diffBgColor = palette.redSoft,
+                    normalWeight = FontWeight.SemiBold
+                )
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                HubSmallTag(text = badgeLabel, bg = badgeSoft, border = badgeBorder, fg = badgeFg)
+                if (hasConfusableDiff) {
+                    HubSmallTag(
+                        text = "形近差异",
+                        bg = palette.redSoft,
+                        border = palette.redBorder,
+                        fg = palette.red
+                    )
+                }
+            }
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text(
-                    text = item.word,
-                    color = if (isSpeaking) palette.gold else palette.ink,
+                    text = highlightedWord,
+                    color = baseWordColor,
                     fontSize = 16.5.sp,
-                    fontWeight = FontWeight.Bold
+                    fontWeight = if (hasConfusableDiff) FontWeight.SemiBold else FontWeight.Bold
                 )
                 if (item.phonetic.isNotBlank()) {
                     Text(
