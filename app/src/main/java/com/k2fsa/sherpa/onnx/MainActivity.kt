@@ -39,11 +39,17 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         StudyTimeTracker.setForegroundActive(applicationContext, true)
+        FocusLockManager.onAppForegroundChanged(inForeground = true, taskId = taskId)
     }
 
     override fun onPause() {
         super.onPause()
         StudyTimeTracker.setForegroundActive(applicationContext, false)
+    }
+
+    override fun onStop() {
+        super.onStop()
+        FocusLockManager.onAppForegroundChanged(inForeground = false, taskId = taskId)
     }
 
     override fun onDestroy() {

@@ -4625,6 +4625,8 @@ private fun FinalCheckTwoPhaseScreen(
         else -> rIdx > 0
     }
 
+    val isFinalFocusLocking by FocusLockManager.isLockingFlow.collectAsState()
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -4656,6 +4658,14 @@ private fun FinalCheckTwoPhaseScreen(
                     fontSize = 17.sp,
                     fontWeight = FontWeight.Bold
                 )
+                if (inSession && isFinalFocusLocking) {
+                    HubSmallTag(
+                        text = "锁机中",
+                        bg = palette.greenSoft,
+                        border = palette.greenBorder,
+                        fg = palette.green
+                    )
+                }
             }
 
             Row(
@@ -6456,6 +6466,7 @@ private fun SubPageHeader(
     palette: ReadingHubPalette,
     onBack: () -> Unit
 ) {
+    val isFocusLocking by FocusLockManager.isLockingFlow.collectAsState()
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -6483,6 +6494,14 @@ private fun SubPageHeader(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
+            if (isFocusLocking) {
+                HubSmallTag(
+                    text = "锁机中",
+                    bg = palette.greenSoft,
+                    border = palette.greenBorder,
+                    fg = palette.green
+                )
+            }
             if (showPrevChip) {
                 PrevWordChip(
                     enabled = prevChipEnabled,

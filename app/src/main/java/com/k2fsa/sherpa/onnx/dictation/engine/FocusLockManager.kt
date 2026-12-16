@@ -3,6 +3,7 @@ package com.k2fsa.sherpa.onnx.dictation.engine
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.SystemClock
 import android.provider.Settings
 import android.view.inputmethod.InputMethodManager
@@ -10,6 +11,7 @@ import com.k2fsa.sherpa.onnx.dictation.repository.GeneralSettingsRepository
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.lang.ref.WeakReference
 
 /**
  * 背词专注锁机内存协调单例：
@@ -21,6 +23,17 @@ object FocusLockManager {
     @Volatile
     var isLocking: Boolean = false
         private set
+
+    @Volatile
+    var isAppInForeground: Boolean = true
+        private set
+
+    @Volatile
+    var mainTaskId: Int = -1
+        private set
+
+    @Volatile
+    private var activeServiceRef: WeakReference<FocusLockAccessibilityService>? = null
 
     private val _isLockingFlow = MutableStateFlow(false)
     val isLockingFlow: StateFlow<Boolean> = _isLockingFlow.asStateFlow()
@@ -37,10 +50,28 @@ object FocusLockManager {
     @Volatile
     private var lastImeRefreshElapsedMs: Long = 0L
 
-    fun onServiceConnected(connected: Boolean) {
-        _isServiceConnectedFlow.value = connected
-        if (!connected) {
-            stopLock()
+    fun onServiceBound(service: FocusLockAccessibilityService) {
+        activeServiceRef = WeakReference(service)
+        _isServiceConnectedFlow.value = true
+    }
+
+    fun onServiceUnbound() {
+        activeServiceRef = null
+        _isServiceConnectedFlow.value = false
+        stopLock()
+    }
+
+    fun onAppForegroundChanged(inForeground: Boolean, taskId: Int = -1) {
+        isAppInForeground = inForeground
+        if (taskId > 0) {
+            mainTaskId = taskId
+        }
+        val svc = activeServiceRef?.get()
+        if (inForeground) {
+            svc?.onWordAppReturnedToForeground()
+        } else if (isLocking) {
+            // 锁机中离开前台（Home / 多任务 / 切 App），立刻触发无障碍拉回与防漏网看门狗
+            svc?.onWordAppLeftForeground()
         }
     }
 
@@ -60,6 +91,7 @@ object FocusLockManager {
         isLocking = false
         _isLockingFlow.value = false
         _activeSessionLabel.value = ""
+        activeServiceRef?.get()?.onWordAppReturnedToForeground()
     }
 
     fun isAccessibilityServiceEnabled(context: Context): Boolean {
@@ -110,15 +142,55 @@ object FocusLockManager {
         }
     }
 
+    /**
+     * 直达本应用权限设置页（优先小米 MIUI / HyperOS 权限管理页，方便一键开启「后台弹出界面」）
+     */
+    fun openAppPermissionSettings(context: Context) {
+        val pkg = context.packageName
+        val miuiIntent = Intent("miui.intent.action.APP_PERM_EDITOR").apply {
+            putExtra("extra_pkgname", pkg)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val ok = runCatching {
+            context.startActivity(miuiIntent)
+            true
+        }.getOrDefault(false)
+        if (!ok) {
+            runCatching {
+                context.startActivity(
+                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                        data = Uri.fromParts("package", pkg, null)
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                )
+            }
+        }
+    }
+
+    /**
+     * 系统过渡层包名（状态栏、音量条、多任务动画外壳）：
+     * 仅当背词 App 本身仍在前台时放行；一旦离开了前台，必须继续深查底层真实应用包名，绝不让多任务成为逃生门。
+     */
+    fun isSystemTransitionPackage(pkg: String): Boolean {
+        val lower = pkg.trim().lowercase()
+        return lower == "com.android.systemui" || lower == "android"
+    }
+
+    fun isSelfPackage(context: Context, pkg: String): Boolean {
+        val lower = pkg.trim().lowercase()
+        val selfPkg = context.packageName.lowercase()
+        return lower == selfPkg || lower == "com.k2fsa.sherpa.onnx"
+    }
+
+    /**
+     * 绝对放行白名单：自身、系统权限弹窗、紧急通话/来电/拨号器、以及本机已启用输入法键盘。
+     */
     fun isWhitelistedPackage(context: Context, pkg: String): Boolean {
         val lower = pkg.trim().lowercase()
-        if (lower.isEmpty()) return true
-        val selfPkg = context.packageName.lowercase()
-        if (lower == selfPkg || lower == "com.k2fsa.sherpa.onnx") return true
+        if (lower.isEmpty()) return false
+        if (isSelfPackage(context, lower)) return true
 
-        if (lower == "com.android.systemui" ||
-            lower == "android" ||
-            lower == "com.android.permissioncontroller" ||
+        if (lower == "com.android.permissioncontroller" ||
             lower == "com.google.android.permissioncontroller"
         ) {
             return true

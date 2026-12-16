@@ -288,15 +288,31 @@ fun GeneralSettingsScreen(
                                 )
                             }
                             Spacer(modifier = Modifier.width(8.dp))
+                            val badgeBg = when {
+                                isServiceConnected -> EditorialEmeraldSoft
+                                isAccessibilityEnabled -> EditorialTerracottaSoft
+                                else -> EditorialGoldSoft
+                            }
+                            val badgeBorder = when {
+                                isServiceConnected -> EditorialEmerald.copy(alpha = 0.35f)
+                                isAccessibilityEnabled -> EditorialTerracotta.copy(alpha = 0.4f)
+                                else -> WarmGold.copy(alpha = 0.4f)
+                            }
+                            val badgeFg = when {
+                                isServiceConnected -> EditorialEmerald
+                                isAccessibilityEnabled -> EditorialTerracotta
+                                else -> WarmGoldDark
+                            }
+                            val badgeLabel = when {
+                                isServiceConnected -> "服务运行中"
+                                isAccessibilityEnabled -> "需重开无障碍"
+                                else -> "未授权 · 需开启"
+                            }
                             Box(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(999.dp))
-                                    .background(if (isAccessibilityEnabled) EditorialEmeraldSoft else EditorialGoldSoft)
-                                    .border(
-                                        1.dp,
-                                        if (isAccessibilityEnabled) EditorialEmerald.copy(alpha = 0.35f) else WarmGold.copy(alpha = 0.4f),
-                                        RoundedCornerShape(999.dp)
-                                    )
+                                    .background(badgeBg)
+                                    .border(1.dp, badgeBorder, RoundedCornerShape(999.dp))
                                     .clickable {
                                         if (!isAccessibilityEnabled) {
                                             pendingAutoEnableAfterAuth = true
@@ -306,8 +322,8 @@ fun GeneralSettingsScreen(
                                     .padding(horizontal = 10.dp, vertical = 4.dp)
                             ) {
                                 Text(
-                                    text = if (isAccessibilityEnabled) "已授权 · 待命中" else "未授权 · 需开启",
-                                    color = if (isAccessibilityEnabled) EditorialEmerald else WarmGoldDark,
+                                    text = badgeLabel,
+                                    color = badgeFg,
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.SemiBold
                                 )
@@ -371,8 +387,36 @@ fun GeneralSettingsScreen(
                             )
                         }
 
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(EditorialGoldSoft)
+                                .border(1.dp, WarmGold.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+                                .clickable {
+                                    FocusLockManager.openAppPermissionSettings(context)
+                                }
+                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "小米等机型：一键去开「后台弹出界面」",
+                                color = WarmGoldDark,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                text = "去设置 ›",
+                                color = WarmGoldDark,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+
                         Text(
-                            text = "仅需在系统无障碍中授权一次；不背词时完全静默待命不耗电；来电、锁屏与输入法自动白名单放行。部分机型若系统拦截拉回，请在应用权限中开启「后台弹出界面」。",
+                            text = "仅需在系统无障碍中授权一次（覆盖安装后若显示「需重开无障碍」，在无障碍里关一次再开即可）；不背词时完全静默待命不耗电；来电、锁屏与输入法自动放行。开启「后台弹出界面」可无感秒拉回，未开启时也会弹出全屏专注盾牌死死挡住其他应用。",
                             color = TextMuted,
                             fontSize = 11.5.sp,
                             lineHeight = 17.sp
