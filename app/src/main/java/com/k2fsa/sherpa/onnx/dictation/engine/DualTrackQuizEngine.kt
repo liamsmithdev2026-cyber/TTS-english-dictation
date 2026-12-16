@@ -79,6 +79,7 @@ object DualTrackQuizEngine {
     private const val KEY_NONE_TRAP_PERCENT = "reading_none_trap_percent"
     private const val KEY_PROXY_CHECKPOINT_PREFIX = "reading_proxy_checkpoint_"
     private const val KEY_READ_CHECKPOINT_PREFIX = "reading_track_checkpoint_"
+    private const val KEY_FINAL_CHECKPOINT_PREFIX = "final_check_cp_"
     private val checkpointGson = Gson()
 
     private const val NONE_OPTION_TEXT = "以上都不对（不在这 4 个选项中）"
@@ -341,6 +342,62 @@ object DualTrackQuizEngine {
     fun clearReadingCheckpoint(context: Context, wordbookId: String) {
         if (wordbookId.isBlank()) return
         val key = "${KEY_READ_CHECKPOINT_PREFIX}${wordbookId.trim()}"
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .remove(key)
+            .apply()
+    }
+
+    fun saveFinalCheckCheckpoint(
+        context: Context,
+        wordbookId: String,
+        scopeKey: String,
+        checkpoint: ReadingProxyCheckpoint
+    ) {
+        if (wordbookId.isBlank() || scopeKey.isBlank()) return
+        if (checkpoint.remainingWordIds.isEmpty() &&
+            checkpoint.passedBatchIds.isEmpty() &&
+            checkpoint.nextBatchesWordIds.isEmpty()
+        ) {
+            clearFinalCheckCheckpoint(context, wordbookId, scopeKey)
+            return
+        }
+        val key = "${KEY_FINAL_CHECKPOINT_PREFIX}${wordbookId.trim()}_${scopeKey.trim()}"
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(key, checkpointGson.toJson(checkpoint))
+            .apply()
+    }
+
+    fun getFinalCheckCheckpoint(
+        context: Context,
+        wordbookId: String,
+        scopeKey: String
+    ): ReadingProxyCheckpoint? {
+        if (wordbookId.isBlank() || scopeKey.isBlank()) return null
+        val key = "${KEY_FINAL_CHECKPOINT_PREFIX}${wordbookId.trim()}_${scopeKey.trim()}"
+        val raw = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(key, null) ?: return null
+        return try {
+            val parsed = checkpointGson.fromJson(raw, ReadingProxyCheckpoint::class.java)
+            if (parsed == null || (
+                    parsed.remainingWordIds.isEmpty() &&
+                        parsed.passedBatchIds.isEmpty() &&
+                        parsed.nextBatchesWordIds.isEmpty()
+                    )
+            ) {
+                null
+            } else {
+                parsed
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun clearFinalCheckCheckpoint(context: Context, wordbookId: String, scopeKey: String) {
+        if (wordbookId.isBlank() || scopeKey.isBlank()) return
+        val key = "${KEY_FINAL_CHECKPOINT_PREFIX}${wordbookId.trim()}_${scopeKey.trim()}"
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .remove(key)

@@ -682,35 +682,51 @@ fun DualTrackStudyScreen(
     val activeProxyCheckpoint = remember(wbId, activePage, allWords.size, proxyCheckpointRefreshTick) {
         if (wbId.isBlank()) null else DualTrackQuizEngine.getProxyCheckpoint(context, wbId)
     }
-    val activeProxyResumeRemainingCount = remember(activeProxyCheckpoint, allWords, wProxyPendingStage2Words) {
+    val activeProxyResumeRemainingCount = remember(activeProxyCheckpoint, allWords, unifiedStep2Words) {
         val cp = activeProxyCheckpoint
         if (cp != null) {
-            val idSet = allWords.asSequence().map { it.id }.toHashSet()
-            val count = cp.remainingWordIds.count { it in idSet } + cp.nextBatchesWordIds.count { it in idSet }
-            if (count > 0) count else wProxyPendingStage2Words.size
+            val activeIds = allWords
+                .asSequence()
+                .filter { w ->
+                    w.studyStatus != 3 &&
+                        !(DualTrackQuizEngine.effectiveTrack(w) == DualTrackQuizEngine.TRACK_READ &&
+                            DualTrackQuizEngine.isInReadingDay2OrDay3(w))
+                }
+                .map { it.id }
+                .toHashSet()
+            val count = cp.remainingWordIds.count { it in activeIds } + cp.nextBatchesWordIds.count { it in activeIds }
+            if (count > 0) count else unifiedStep2Words.size
         } else {
-            wProxyPendingStage2Words.size
+            unifiedStep2Words.size
         }
     }
-    val activeProxyResumeSummary = remember(activeProxyCheckpoint, allWords, activeProxyResumeRemainingCount, wProxyPendingStage2Words) {
+    val activeProxyResumeSummary = remember(activeProxyCheckpoint, allWords, activeProxyResumeRemainingCount, unifiedStep2Words) {
         val cp = activeProxyCheckpoint
         if (cp != null) {
-            val idSet = allWords.asSequence().map { it.id }.toHashSet()
-            val curRemain = cp.remainingWordIds.count { it in idSet }
-            val nextRemain = cp.nextBatchesWordIds.count { it in idSet }
+            val activeIds = allWords
+                .asSequence()
+                .filter { w ->
+                    w.studyStatus != 3 &&
+                        !(DualTrackQuizEngine.effectiveTrack(w) == DualTrackQuizEngine.TRACK_READ &&
+                            DualTrackQuizEngine.isInReadingDay2OrDay3(w))
+                }
+                .map { it.id }
+                .toHashSet()
+            val curRemain = cp.remainingWordIds.count { it in activeIds }
+            val nextRemain = cp.nextBatchesWordIds.count { it in activeIds }
             val stageText = if (cp.stage == 2) "汉译英" else "英译汉"
             if (curRemain > 0) {
                 val total = cp.totalBatchCount.coerceAtLeast(cp.completedInBatch + curRemain)
                 "上次代刷未完 · $stageText 剩 $curRemain 词 (${cp.completedInBatch}/$total)"
             } else if (nextRemain > 0) {
                 "上次代刷未完 · 还有 $nextRemain 词待续"
-            } else if (wProxyPendingStage2Words.isNotEmpty()) {
-                "代刷待清汉译英 · 剩 ${wProxyPendingStage2Words.size} 词"
+            } else if (unifiedStep2Words.isNotEmpty()) {
+                "代刷待清汉译英 · 剩 ${unifiedStep2Words.size} 词"
             } else {
                 null
             }
-        } else if (wProxyPendingStage2Words.isNotEmpty()) {
-            "代刷待清汉译英 · 剩 ${wProxyPendingStage2Words.size} 词"
+        } else if (unifiedStep2Words.isNotEmpty()) {
+            "代刷待清汉译英 · 剩 ${unifiedStep2Words.size} 词"
         } else {
             null
         }
@@ -1815,6 +1831,7 @@ fun DualTrackStudyScreen(
                 sessionKey = finalCheckSessionKey,
                 autoStart = finalCheckAutoStart,
                 dayScope = finalCheckScope,
+                chapters = readingChapters,
                 initialCompletedTodayCount = todayFinalDoneCount,
                 dueWords = scopedDueWords,
                 frozenWords = scopedFrozenWords,
@@ -1935,9 +1952,9 @@ fun DualTrackStudyScreen(
                     onResumeProxySession = {
                         val cp = DualTrackQuizEngine.getProxyCheckpoint(context, wbId)
                         if (cp == null) {
-                            if (wProxyPendingStage2Words.isNotEmpty()) {
+                            if (unifiedStep2Words.isNotEmpty()) {
                                 proxyRemainingQueue = emptyList()
-                                val pendingShuffled = wProxyPendingStage2Words.shuffled()
+                                val pendingShuffled = unifiedStep2Words.shuffled()
                                 wProxyStage2Session = Step2ProxySessionSpec(
                                     key = System.nanoTime(),
                                     words = pendingShuffled,
@@ -1950,7 +1967,13 @@ fun DualTrackStudyScreen(
                                 Toast.makeText(context, "暂无未完成的阅读代刷记录", Toast.LENGTH_SHORT).show()
                             }
                         } else {
-                            val byId = allWords.associateBy { it.id }
+                            val byId = allWords
+                                .filter { w ->
+                                    w.studyStatus != 3 &&
+                                        !(DualTrackQuizEngine.effectiveTrack(w) == DualTrackQuizEngine.TRACK_READ &&
+                                            DualTrackQuizEngine.isInReadingDay2OrDay3(w))
+                                }
+                                .associateBy { it.id }
                             val curWords = cp.remainingWordIds.mapNotNull { byId[it] }
                             val nextWords = cp.nextBatchesWordIds.mapNotNull { byId[it] }
                             proxyBatchTitleBase = cp.titleBase.ifBlank { "阅读代刷" }
@@ -2054,7 +2077,10 @@ fun DualTrackStudyScreen(
                         activePage = ReadingTabPage.W_PROXY_WORDBOOK
                     },
                     onContinueStep2 = { nextStage2Words ->
-                        val fallbackPending = DualTrackQuizEngine.getWriteProxyPendingStage2Words(allWords, effectiveWriteM)
+                        val fallbackPending = (
+                            DualTrackQuizEngine.getWriteProxyPendingStage2Words(allWords, effectiveWriteM) +
+                                DualTrackQuizEngine.getStep2ReadingWords(allReadingWords)
+                            ).distinctBy { it.id }
                         val launchWords = nextStage2Words.ifEmpty { fallbackPending }
                         val shuffledStage2 = launchWords.shuffled()
                         if (shuffledStage2.isNotEmpty()) {
@@ -2089,7 +2115,10 @@ fun DualTrackStudyScreen(
                         allWords = latestWords
                         if (proxyRemainingQueue.isEmpty()) {
                             val wPending = DualTrackQuizEngine.getWriteProxyPendingStage2Words(latestWords, effectiveWriteM)
-                            if (wPending.isEmpty()) {
+                            val rPending = DualTrackQuizEngine.getStep2ReadingWords(
+                                latestWords.filter { DualTrackQuizEngine.effectiveTrack(it) == DualTrackQuizEngine.TRACK_READ }
+                            )
+                            if (wPending.isEmpty() && rPending.isEmpty()) {
                                 DualTrackQuizEngine.clearProxyCheckpoint(context, wbId)
                                 proxyCheckpointRefreshTick += 1L
                             }
@@ -2673,7 +2702,10 @@ private fun Step1EnToCnScreen(
                 if (mode == DrillTrackMode.PROXY_MIXED) {
                     val passedInBatch = latestSnapshot.filter { it.id in passedBatchIds }
                     val wPending = DualTrackQuizEngine.getWriteProxyPendingStage2Words(latestSnapshot, targetWriteStreak)
-                    (passedInBatch + wPending).distinctBy { it.id }
+                    val rPending = DualTrackQuizEngine.getStep2ReadingWords(
+                        latestSnapshot.filter { DualTrackQuizEngine.effectiveTrack(it) == DualTrackQuizEngine.TRACK_READ }
+                    )
+                    (passedInBatch + wPending + rPending).distinctBy { it.id }
                 } else {
                     DualTrackQuizEngine.getStep2ReadingWords(
                         latestSnapshot.filter { DualTrackQuizEngine.effectiveTrack(it) == DualTrackQuizEngine.TRACK_READ }
@@ -2866,7 +2898,7 @@ private fun Step1EnToCnScreen(
                                     }
                                     pendingPersistJob = scope.launch {
                                         val updated = repository.updateWordDualTrack(wordbookId, currentWord.id) { item ->
-                                            if (item.studyStatus == 3) {
+                                            if (item.studyStatus == 3 || DualTrackQuizEngine.isInReadingDay2OrDay3(item)) {
                                                 item.copy(lastStudiedTime = now)
                                             } else if (!item.stage1Done || mode == DrillTrackMode.PROXY_MIXED) {
                                                 item.copy(
@@ -3556,14 +3588,18 @@ private fun Step2CnToEnScreen(
                                     val lockUntil = DualTrackQuizEngine.lock24HoursMillis(now)
                                     pendingPersistJob = scope.launch {
                                         val updated = repository.updateWordDualTrack(wordbookId, currentWord.id) { item ->
-                                            item.copy(
-                                                stage1Done = true,
-                                                stage2Done = true,
-                                                finalStreak = 0,
-                                                unlockAt = lockUntil,
-                                                studyStatus = if (item.studyStatus == 0) 1 else item.studyStatus,
-                                                lastStudiedTime = now
-                                            )
+                                            if (item.studyStatus == 3 || DualTrackQuizEngine.isInReadingDay2OrDay3(item)) {
+                                                item.copy(lastStudiedTime = now)
+                                            } else {
+                                                item.copy(
+                                                    stage1Done = true,
+                                                    stage2Done = true,
+                                                    finalStreak = 0,
+                                                    unlockAt = lockUntil,
+                                                    studyStatus = if (item.studyStatus == 0) 1 else item.studyStatus,
+                                                    lastStudiedTime = now
+                                                )
+                                            }
                                         }
                                         if (updated.isNotEmpty()) {
                                             latestSnapshot = updated
@@ -3792,6 +3828,16 @@ private fun Step2CnToEnScreen(
 // 子页 3：阅读终检（Day 2 & Day 3：每词必过「1/2 英译汉 -> 2/2 汉译英」，支持限时，零降级）
 // ============================================================================
 
+private data class FinalCheckUnitBucket(
+    val origIdx: Int,
+    val chapter: ChapterInfo,
+    val code: String,
+    val dueList: List<WordItem>,
+    val frozenList: List<WordItem>
+) {
+    val totalInDay: Int get() = dueList.size + frozenList.size
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun FinalCheckTwoPhaseScreen(
@@ -3799,6 +3845,7 @@ private fun FinalCheckTwoPhaseScreen(
     sessionKey: Long,
     autoStart: Boolean,
     dayScope: FinalCheckDayScope = FinalCheckDayScope.ALL,
+    chapters: List<ChapterInfo> = emptyList(),
     initialCompletedTodayCount: Int,
     dueWords: List<WordItem>,
     frozenWords: List<WordItem>,
@@ -3816,26 +3863,42 @@ private fun FinalCheckTwoPhaseScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val scopeKey = dayScope.name
+    val scopeLabel = when (dayScope) {
+        FinalCheckDayScope.DAY2 -> "第二天"
+        FinalCheckDayScope.DAY3 -> "第三天"
+        FinalCheckDayScope.ALL -> "阅读终检"
+    }
 
     var timerSeconds by remember { mutableIntStateOf(DualTrackQuizEngine.getTimerSeconds(context)) }
     var useInflection by remember { mutableStateOf(DualTrackQuizEngine.isInflectionEnabled(context)) }
     var showSettings by remember { mutableStateOf(false) }
 
-    var inSession by remember(sessionKey) { mutableStateOf(autoStart && dueWords.isNotEmpty()) }
-    var sessionBaseCompletedCount by remember(sessionKey) { mutableIntStateOf(initialCompletedTodayCount) }
-    // 严格按「最早到期优先（Day 3 先于 Day 2，按解锁时间升序）」执行，绝不打乱，确保中途退出可无缝断点续测
-    var sessionWords by remember(sessionKey) { mutableStateOf(dueWords) }
+    val configuredChunkSize = remember(sessionKey) {
+        DualTrackQuizEngine.getProxyBatchSize(context).let { if (it > 0) it else 20 }
+    }
+
+    // 分组双阶段状态：每 20 词一组，整组先做完英译汉（batchPhase=1），再把本组通过词打乱做汉译英（batchPhase=2）
+    var inSession by remember(sessionKey) { mutableStateOf(false) }
+    var remainingBatches by remember(sessionKey) { mutableStateOf<List<WordItem>>(emptyList()) }
+    var phase1Queue by remember(sessionKey) { mutableStateOf<List<WordItem>>(emptyList()) }
+    var phase1PassedWords by remember(sessionKey) { mutableStateOf<List<WordItem>>(emptyList()) }
+    var phase2Queue by remember(sessionKey) { mutableStateOf<List<WordItem>>(emptyList()) }
+    var batchPhase by remember(sessionKey) { mutableIntStateOf(1) } // 1 = 整组英译汉, 2 = 整组乱序汉译英
     var cursor by remember(sessionKey) { mutableIntStateOf(0) }
-    var phase by remember(sessionKey) { mutableIntStateOf(1) } // 1 = 英译汉 5选1, 2 = 汉译英 4选1
+    var currentBatchTotal by remember(sessionKey) { mutableIntStateOf(0) }
+    var currentPhaseCompletedBase by remember(sessionKey) { mutableIntStateOf(0) }
+    var batchRoundTick by remember(sessionKey) { mutableLongStateOf(0L) }
+    var checkpointRefreshTick by remember(sessionKey) { mutableLongStateOf(0L) }
     var lastWasNoneTrap by remember(sessionKey) { mutableStateOf(false) }
 
-    var isAnswered by remember(sessionKey, cursor, phase) { mutableStateOf(false) }
-    var selectedIdx by remember(sessionKey, cursor, phase) { mutableIntStateOf(-1) }
-    var isPhaseSuccess by remember(sessionKey, cursor, phase) { mutableStateOf(false) }
-    var isTimeout by remember(sessionKey, cursor, phase) { mutableStateOf(false) }
-    var isDontKnow by remember(sessionKey, cursor, phase) { mutableStateOf(false) }
-    var autoAdvancePaused by remember(sessionKey, cursor, phase) { mutableStateOf(false) }
-    var inspectedChoiceIdx by remember(sessionKey, cursor, phase) { mutableStateOf<Int?>(null) }
+    var isAnswered by remember(sessionKey, batchRoundTick, cursor, batchPhase) { mutableStateOf(false) }
+    var selectedIdx by remember(sessionKey, batchRoundTick, cursor, batchPhase) { mutableIntStateOf(-1) }
+    var isPhaseSuccess by remember(sessionKey, batchRoundTick, cursor, batchPhase) { mutableStateOf(false) }
+    var isTimeout by remember(sessionKey, batchRoundTick, cursor, batchPhase) { mutableStateOf(false) }
+    var isDontKnow by remember(sessionKey, batchRoundTick, cursor, batchPhase) { mutableStateOf(false) }
+    var autoAdvancePaused by remember(sessionKey, batchRoundTick, cursor, batchPhase) { mutableStateOf(false) }
+    var inspectedChoiceIdx by remember(sessionKey, batchRoundTick, cursor, batchPhase) { mutableStateOf<Int?>(null) }
 
     var day2LockedCount by remember(sessionKey) { mutableIntStateOf(0) }
     var graduatedCount by remember(sessionKey) { mutableIntStateOf(0) }
@@ -3847,6 +3910,215 @@ private fun FinalCheckTwoPhaseScreen(
     var reviewIndex by remember(sessionKey) { mutableStateOf<Int?>(null) }
     var reviewInspectedChoiceIdx by remember(sessionKey, reviewIndex) { mutableStateOf<Int?>(null) }
 
+    // Bug 4：小词书式单元分组与筛选状态
+    var selectedUnitIds by remember(sessionKey, dayScope) { mutableStateOf<Set<String>>(emptySet()) }
+    var showUnitPicker by remember(sessionKey, dayScope) { mutableStateOf(false) }
+    var overviewStatusFilter by remember(sessionKey, dayScope) { mutableIntStateOf(0) } // 0=全部, 1=仅已解锁, 2=仅冻结
+
+    val unitBuckets = remember(chapters, dueWords, frozenWords) {
+        val dueById = dueWords.groupBy { it.chapterId }
+        val dueByName = dueWords.groupBy { it.chapterName.trim() }
+        val frozenById = frozenWords.groupBy { it.chapterId }
+        val frozenByName = frozenWords.groupBy { it.chapterName.trim() }
+        val result = mutableListOf<FinalCheckUnitBucket>()
+        val seenIds = mutableSetOf<String>()
+        val seenNames = mutableSetOf<String>()
+        val assignedDueIds = mutableSetOf<String>()
+        val assignedFrozenIds = mutableSetOf<String>()
+
+        chapters.forEachIndexed { idx, ch ->
+            val cid = ch.id.ifBlank { "ch_$idx" }
+            val cname = ch.name.ifBlank { "默认章节" }
+            if (seenIds.add(cid)) {
+                seenNames.add(cname.trim())
+                val dList = (dueById[cid].orEmpty() + dueByName[cname.trim()].orEmpty())
+                    .distinctBy { it.id }
+                    .filter { assignedDueIds.add(it.id) }
+                val fList = (frozenById[cid].orEmpty() + frozenByName[cname.trim()].orEmpty())
+                    .distinctBy { it.id }
+                    .filter { assignedFrozenIds.add(it.id) }
+                result.add(
+                    FinalCheckUnitBucket(
+                        origIdx = result.size,
+                        chapter = ch.copy(id = cid, name = cname),
+                        code = "U" + String.format(Locale.US, "%02d", result.size),
+                        dueList = dList,
+                        frozenList = fList
+                    )
+                )
+            }
+        }
+        val leftoverDue = dueWords.filter { it.id !in assignedDueIds }
+        val leftoverFrozen = frozenWords.filter { it.id !in assignedFrozenIds }
+        val extraGroups = (leftoverDue + leftoverFrozen).groupBy { it.chapterId.ifBlank { it.chapterName.ifBlank { "ch_default" } } }
+        extraGroups.forEach { (key, list) ->
+            val first = list.first()
+            val cid = first.chapterId.ifBlank { key }
+            val cname = first.chapterName.ifBlank { "默认章节" }
+            if (seenIds.add(cid)) {
+                val dList = leftoverDue.filter { it.chapterId.ifBlank { it.chapterName.ifBlank { "ch_default" } } == key }
+                val fList = leftoverFrozen.filter { it.chapterId.ifBlank { it.chapterName.ifBlank { "ch_default" } } == key }
+                result.add(
+                    FinalCheckUnitBucket(
+                        origIdx = result.size,
+                        chapter = ChapterInfo(id = cid, name = cname, wordCount = list.size),
+                        code = "U" + String.format(Locale.US, "%02d", result.size),
+                        dueList = dList,
+                        frozenList = fList
+                    )
+                )
+            }
+        }
+        result
+    }
+
+    var expandedUnitIds by remember(sessionKey, dayScope) {
+        mutableStateOf(
+            unitBuckets.filter { it.totalInDay > 0 }.take(3).map { it.chapter.id }.toSet()
+        )
+    }
+    LaunchedEffect(unitBuckets) {
+        if (expandedUnitIds.isEmpty()) {
+            val firstActive = unitBuckets.filter { it.totalInDay > 0 }.take(3).map { it.chapter.id }.toSet()
+            if (firstActive.isNotEmpty()) expandedUnitIds = firstActive
+        }
+    }
+
+    val scopedSelectedDueWords = remember(dueWords, unitBuckets, selectedUnitIds) {
+        if (selectedUnitIds.isEmpty()) dueWords
+        else unitBuckets.filter { it.chapter.id in selectedUnitIds }.flatMap { it.dueList }
+    }
+
+    val activeFinalCheckpoint = remember(wordbookId, scopeKey, dueWords.size, inSession, checkpointRefreshTick) {
+        DualTrackQuizEngine.getFinalCheckCheckpoint(context, wordbookId, scopeKey)
+    }
+    val activeFinalResumeSummary = remember(activeFinalCheckpoint, dueWords) {
+        val cp = activeFinalCheckpoint ?: return@remember null
+        val dueById = dueWords.associateBy { it.id }
+        val curRemain = cp.remainingWordIds.count { it in dueById }
+        val passedRemain = cp.passedBatchIds.count { it in dueById }
+        val nextRemain = cp.nextBatchesWordIds.count { it in dueById }
+        val stageText = if (cp.stage == 2) "汉译英" else "英译汉"
+        when {
+            curRemain > 0 -> "上次未完 · $stageText 剩 $curRemain 词"
+            passedRemain > 0 -> "上次未完 · 待测汉译英 $passedRemain 词"
+            nextRemain > 0 -> "上次未完 · 还有 $nextRemain 词待续"
+            else -> null
+        }
+    }
+
+    fun launchNewBatch(wordsSource: List<WordItem>, resetCounters: Boolean = true) {
+        if (wordsSource.isEmpty()) return
+        val firstBatch = if (wordsSource.size > configuredChunkSize) wordsSource.take(configuredChunkSize) else wordsSource
+        val rest = if (wordsSource.size > configuredChunkSize) wordsSource.drop(configuredChunkSize) else emptyList()
+        phase1Queue = firstBatch
+        phase1PassedWords = emptyList()
+        phase2Queue = emptyList()
+        remainingBatches = rest
+        batchPhase = 1
+        cursor = 0
+        currentBatchTotal = firstBatch.size
+        currentPhaseCompletedBase = 0
+        batchRoundTick += 1L
+        if (resetCounters) {
+            day2LockedCount = 0
+            graduatedCount = 0
+            resetCount = 0
+            history = emptyList()
+        }
+        reviewIndex = null
+        inSession = true
+        DualTrackQuizEngine.saveFinalCheckCheckpoint(
+            context = context,
+            wordbookId = wordbookId,
+            scopeKey = scopeKey,
+            checkpoint = ReadingProxyCheckpoint(
+                wordbookId = wordbookId,
+                titleBase = scopeLabel,
+                stage = 1,
+                remainingWordIds = firstBatch.map { it.id },
+                totalBatchCount = firstBatch.size,
+                completedInBatch = 0,
+                passedBatchIds = emptyList(),
+                nextBatchesWordIds = rest.map { it.id }
+            )
+        )
+        checkpointRefreshTick += 1L
+    }
+
+    fun startOrResumeFinalCheck(customSource: List<WordItem>? = null) {
+        if (customSource != null) {
+            launchNewBatch(customSource, resetCounters = true)
+            return
+        }
+        val cp = DualTrackQuizEngine.getFinalCheckCheckpoint(context, wordbookId, scopeKey)
+        val dueById = dueWords.associateBy { it.id }
+        if (cp != null) {
+            val curWords = cp.remainingWordIds.mapNotNull { dueById[it] }
+            val passedWords = cp.passedBatchIds.mapNotNull { dueById[it] }
+            val nextWords = cp.nextBatchesWordIds.mapNotNull { dueById[it] }
+            if (curWords.isNotEmpty()) {
+                remainingBatches = nextWords
+                if (cp.stage == 2) {
+                    phase1Queue = emptyList()
+                    phase1PassedWords = emptyList()
+                    phase2Queue = curWords
+                    batchPhase = 2
+                    cursor = 0
+                    currentBatchTotal = cp.totalBatchCount.coerceAtLeast(cp.completedInBatch + curWords.size)
+                    currentPhaseCompletedBase = cp.completedInBatch
+                } else {
+                    phase1Queue = curWords
+                    phase1PassedWords = passedWords
+                    phase2Queue = emptyList()
+                    batchPhase = 1
+                    cursor = 0
+                    currentBatchTotal = cp.totalBatchCount.coerceAtLeast(cp.completedInBatch + curWords.size)
+                    currentPhaseCompletedBase = cp.completedInBatch
+                }
+                batchRoundTick += 1L
+                day2LockedCount = 0
+                graduatedCount = 0
+                resetCount = 0
+                history = emptyList()
+                reviewIndex = null
+                inSession = true
+                return
+            } else if (passedWords.isNotEmpty()) {
+                val shuffledP2 = passedWords.shuffled()
+                remainingBatches = nextWords
+                phase1Queue = emptyList()
+                phase1PassedWords = emptyList()
+                phase2Queue = shuffledP2
+                batchPhase = 2
+                cursor = 0
+                currentBatchTotal = shuffledP2.size
+                currentPhaseCompletedBase = 0
+                batchRoundTick += 1L
+                day2LockedCount = 0
+                graduatedCount = 0
+                resetCount = 0
+                history = emptyList()
+                reviewIndex = null
+                inSession = true
+                return
+            } else if (nextWords.isNotEmpty()) {
+                launchNewBatch(nextWords, resetCounters = true)
+                return
+            } else {
+                DualTrackQuizEngine.clearFinalCheckCheckpoint(context, wordbookId, scopeKey)
+                checkpointRefreshTick += 1L
+            }
+        }
+        launchNewBatch(scopedSelectedDueWords.ifEmpty { dueWords }, resetCounters = true)
+    }
+
+    LaunchedEffect(sessionKey, autoStart) {
+        if (autoStart && dueWords.isNotEmpty()) {
+            startOrResumeFinalCheck()
+        }
+    }
+
     LaunchedEffect(allPoolWords) {
         latestSnapshot = allPoolWords
     }
@@ -3855,10 +4127,11 @@ private fun FinalCheckTwoPhaseScreen(
     val finalAutoSpeakEnabled = remember(sessionKey) { DualTrackQuizEngine.isAutoSpeakEnabled(context) }
     val finalBaseTrapProb = remember(sessionKey) { DualTrackQuizEngine.getNoneTrapPercent(context) / 100.0 }
 
-    val currentWord = if (inSession) sessionWords.getOrNull(cursor) else null
-    val activeQuestion = remember(currentWord?.id, cursor, phase, useInflection, sessionKey) {
+    val activeQueue = if (batchPhase == 1) phase1Queue else phase2Queue
+    val currentWord = if (inSession) activeQueue.getOrNull(cursor) else null
+    val activeQuestion = remember(currentWord?.id, cursor, batchPhase, batchRoundTick, useInflection, sessionKey) {
         currentWord?.let { target ->
-            if (phase == 1) {
+            if (batchPhase == 1) {
                 DualTrackQuizEngine.buildFinalCheckQuestion(
                     target = target,
                     pool = allPoolWords,
@@ -3877,8 +4150,151 @@ private fun FinalCheckTwoPhaseScreen(
         }
     }
 
-    var remainingMs by remember(currentWord?.id, cursor, phase, timerSeconds, inSession) {
+    var remainingMs by remember(currentWord?.id, cursor, batchPhase, batchRoundTick, timerSeconds, inSession) {
         mutableLongStateOf(if (timerSeconds > 0) timerSeconds * 1000L else 0L)
+    }
+
+    // 实时同步终检分组断点，支持中途退出后无缝续测
+    LaunchedEffect(inSession, batchPhase, cursor, isAnswered, activeQueue.size, phase1PassedWords.size, remainingBatches.size, sessionKey, batchRoundTick) {
+        if (!inSession || activeQueue.isEmpty()) return@LaunchedEffect
+        val nextIdx = if (isAnswered) cursor + 1 else cursor
+        val remainIds = if (nextIdx < activeQueue.size) {
+            activeQueue.subList(nextIdx, activeQueue.size).map { it.id }
+        } else {
+            emptyList()
+        }
+        val completed = (currentPhaseCompletedBase + nextIdx).coerceAtMost(currentBatchTotal.coerceAtLeast(activeQueue.size))
+        if (batchPhase == 1) {
+            DualTrackQuizEngine.saveFinalCheckCheckpoint(
+                context = context,
+                wordbookId = wordbookId,
+                scopeKey = scopeKey,
+                checkpoint = ReadingProxyCheckpoint(
+                    wordbookId = wordbookId,
+                    titleBase = scopeLabel,
+                    stage = 1,
+                    remainingWordIds = remainIds,
+                    totalBatchCount = currentBatchTotal,
+                    completedInBatch = completed,
+                    passedBatchIds = phase1PassedWords.map { it.id },
+                    nextBatchesWordIds = remainingBatches.map { it.id }
+                )
+            )
+        } else {
+            DualTrackQuizEngine.saveFinalCheckCheckpoint(
+                context = context,
+                wordbookId = wordbookId,
+                scopeKey = scopeKey,
+                checkpoint = ReadingProxyCheckpoint(
+                    wordbookId = wordbookId,
+                    titleBase = scopeLabel,
+                    stage = 2,
+                    remainingWordIds = remainIds,
+                    totalBatchCount = currentBatchTotal,
+                    completedInBatch = completed,
+                    passedBatchIds = emptyList(),
+                    nextBatchesWordIds = remainingBatches.map { it.id }
+                )
+            )
+        }
+    }
+
+    fun advanceFinalStep() {
+        if (batchPhase == 1) {
+            if (cursor + 1 < phase1Queue.size) {
+                cursor += 1
+            } else if (phase1PassedWords.isNotEmpty()) {
+                val shuffledP2 = phase1PassedWords.shuffled()
+                phase2Queue = shuffledP2
+                batchPhase = 2
+                cursor = 0
+                currentBatchTotal = shuffledP2.size
+                currentPhaseCompletedBase = 0
+                batchRoundTick += 1L
+                DualTrackQuizEngine.saveFinalCheckCheckpoint(
+                    context = context,
+                    wordbookId = wordbookId,
+                    scopeKey = scopeKey,
+                    checkpoint = ReadingProxyCheckpoint(
+                        wordbookId = wordbookId,
+                        titleBase = scopeLabel,
+                        stage = 2,
+                        remainingWordIds = shuffledP2.map { it.id },
+                        totalBatchCount = shuffledP2.size,
+                        completedInBatch = 0,
+                        passedBatchIds = emptyList(),
+                        nextBatchesWordIds = remainingBatches.map { it.id }
+                    )
+                )
+                Toast.makeText(context, "本组英译汉完成，进入乱序汉译英 (${shuffledP2.size} 词)", Toast.LENGTH_SHORT).show()
+            } else {
+                scope.launch {
+                    pendingPersistJob?.join()
+                    val fresh = repository.getWords(wordbookId)
+                    val finalList = fresh.ifEmpty { latestSnapshot }
+                    latestSnapshot = finalList
+                    if (remainingBatches.isEmpty()) {
+                        DualTrackQuizEngine.clearFinalCheckCheckpoint(context, wordbookId, scopeKey)
+                        checkpointRefreshTick += 1L
+                        cursor += 1
+                        onStageFinished(finalList)
+                    } else {
+                        DualTrackQuizEngine.saveFinalCheckCheckpoint(
+                            context = context,
+                            wordbookId = wordbookId,
+                            scopeKey = scopeKey,
+                            checkpoint = ReadingProxyCheckpoint(
+                                wordbookId = wordbookId,
+                                titleBase = scopeLabel,
+                                stage = 1,
+                                remainingWordIds = emptyList(),
+                                totalBatchCount = 0,
+                                completedInBatch = 0,
+                                passedBatchIds = emptyList(),
+                                nextBatchesWordIds = remainingBatches.map { it.id }
+                            )
+                        )
+                        checkpointRefreshTick += 1L
+                        cursor += 1
+                    }
+                }
+            }
+        } else {
+            if (cursor + 1 < phase2Queue.size) {
+                cursor += 1
+            } else {
+                scope.launch {
+                    pendingPersistJob?.join()
+                    val fresh = repository.getWords(wordbookId)
+                    val finalList = fresh.ifEmpty { latestSnapshot }
+                    latestSnapshot = finalList
+                    if (remainingBatches.isEmpty()) {
+                        DualTrackQuizEngine.clearFinalCheckCheckpoint(context, wordbookId, scopeKey)
+                        checkpointRefreshTick += 1L
+                        cursor += 1
+                        onStageFinished(finalList)
+                    } else {
+                        DualTrackQuizEngine.saveFinalCheckCheckpoint(
+                            context = context,
+                            wordbookId = wordbookId,
+                            scopeKey = scopeKey,
+                            checkpoint = ReadingProxyCheckpoint(
+                                wordbookId = wordbookId,
+                                titleBase = scopeLabel,
+                                stage = 1,
+                                remainingWordIds = emptyList(),
+                                totalBatchCount = 0,
+                                completedInBatch = 0,
+                                passedBatchIds = emptyList(),
+                                nextBatchesWordIds = remainingBatches.map { it.id }
+                            )
+                        )
+                        checkpointRefreshTick += 1L
+                        cursor += 1
+                    }
+                }
+            }
+        }
     }
 
     fun commitFinalFail(
@@ -3950,7 +4366,7 @@ private fun FinalCheckTwoPhaseScreen(
     }
 
     // 高精度倒计时协程（回顾模式时自动暂停）
-    LaunchedEffect(currentWord?.id, cursor, phase, isAnswered, timerSeconds, inSession, reviewIndex) {
+    LaunchedEffect(currentWord?.id, cursor, batchPhase, batchRoundTick, isAnswered, timerSeconds, inSession, reviewIndex) {
         val target = currentWord
         val q = activeQuestion
         if (!inSession || target == null || q == null || isAnswered || timerSeconds <= 0 || reviewIndex != null) {
@@ -3970,48 +4386,36 @@ private fun FinalCheckTwoPhaseScreen(
         }
     }
 
-    // 终检：1/2 英译汉自动秒发音；2/2 汉译英预缓冲所有选项（受设置开关控制）
-    LaunchedEffect(inSession, currentWord?.id, cursor, phase, sessionKey, reviewIndex) {
+    // 终检：1/2 整组英译汉自动秒发音；2/2 整组乱序汉译英预缓冲所有选项（受设置开关控制）
+    LaunchedEffect(inSession, currentWord?.id, cursor, batchPhase, batchRoundTick, sessionKey, reviewIndex) {
         if (!inSession || currentWord == null || reviewIndex != null || !finalAutoSpeakEnabled) return@LaunchedEffect
-        if (phase == 1) {
+        if (batchPhase == 1) {
             onSpeak(currentWord)
-            val upcoming = (1..2).mapNotNull { sessionWords.getOrNull(cursor + it) }
+            val upcoming = (1..2).mapNotNull { activeQueue.getOrNull(cursor + it) }
             onPrebuffer(upcoming)
         } else {
             val targets = buildList {
                 add(currentWord)
                 activeQuestion?.choices.orEmpty().mapNotNull { it.wordItem }.forEach { add(it) }
-                sessionWords.getOrNull(cursor + 1)?.let { add(it) }
+                activeQueue.getOrNull(cursor + 1)?.let { add(it) }
             }
             onPrebuffer(targets)
         }
     }
 
-    // 选对自动推进（1/2 通过 -> 2/2；2/2 通过 -> 下一词；受自动跳转节奏设置控制）
-    LaunchedEffect(cursor, phase, isAnswered, isPhaseSuccess, autoAdvancePaused, reviewIndex, inSession) {
+    // 选对自动推进（整组英译汉内逐词推进，组末自动切整组乱序汉译英；汉译英组末进下一组或完成）
+    LaunchedEffect(cursor, batchPhase, batchRoundTick, isAnswered, isPhaseSuccess, autoAdvancePaused, reviewIndex, inSession) {
         if (!inSession || !isAnswered || !isPhaseSuccess || autoAdvancePaused || reviewIndex != null || finalAutoAdvanceDelayMs <= 0L) {
             return@LaunchedEffect
         }
-        delay(if (phase == 1) finalAutoAdvanceDelayMs else finalAutoAdvanceDelayMs + 250L)
-        if (phase == 1) {
-            phase = 2
-        } else if (cursor + 1 >= sessionWords.size) {
-            pendingPersistJob?.join()
-            val fresh = repository.getWords(wordbookId)
-            val finalList = fresh.ifEmpty { latestSnapshot }
-            latestSnapshot = finalList
-            cursor += 1
-            onStageFinished(finalList)
-        } else {
-            cursor += 1
-            phase = 1
-        }
+        delay(if (batchPhase == 1) finalAutoAdvanceDelayMs else finalAutoAdvanceDelayMs + 250L)
+        advanceFinalStep()
     }
 
     val dueD2Count = remember(dueWords) { dueWords.count { it.finalStreak == 0 } }
     val dueD3Count = remember(dueWords) { dueWords.count { it.finalStreak >= 1 } }
-    val dailyTotal = sessionBaseCompletedCount + sessionWords.size
-    val dailyCurrent = (sessionBaseCompletedCount + cursor + 1).coerceAtMost(dailyTotal)
+    val dailyTotal = currentBatchTotal.coerceAtLeast(currentPhaseCompletedBase + activeQueue.size)
+    val dailyCurrent = (currentPhaseCompletedBase + cursor + 1).coerceAtMost(dailyTotal.coerceAtLeast(1))
     val canStepPrev = when (val rIdx = reviewIndex) {
         null -> history.isNotEmpty()
         else -> rIdx > 0
@@ -4264,23 +4668,18 @@ private fun FinalCheckTwoPhaseScreen(
                         Text(
                             text = when (dayScope) {
                                 FinalCheckDayScope.DAY2 ->
-                                    "规则：第一天通过的词将冻结于此，次日凌晨 4:00 解锁。连过「英译汉 5选1 → 汉译英 4选1」后自动移入「第三天」；任一步答错或超时则打回「在学词书」并记入「错题集合」。"
+                                    "规则：第一天通过的词将移交冻结于此，次日凌晨 4:00 解锁。每 ${configuredChunkSize} 词为一组，整组先完成「英译汉 5选1」，再打乱统一完成「汉译英 4选1」；通过移入「第三天」，任一步答错或超时打回「在学词书」。"
                                 FinalCheckDayScope.DAY3 ->
-                                    "规则：第二天通过的词将冻结于此，次日凌晨 4:00 解锁。连过「英译汉 5选1 → 汉译英 4选1」即正式记为「已标熟 (R)」；任一步答错或超时则进度清零打回「在学词书」并记入「错题集合」。"
+                                    "规则：第二天通过的词将移交冻结于此，次日凌晨 4:00 解锁。每 ${configuredChunkSize} 词为一组，整组先完成「英译汉 5选1」，再打乱统一完成「汉译英 4选1」；通过正式记为「已标熟 (R)」，任一步答错或超时打回「在学词书」。"
                                 FinalCheckDayScope.ALL ->
-                                    "规则：解锁后每词须连过「英译汉 5选1 → 汉译英 4选1」。Day 2 全对次日凌晨 4:00 解锁 Day 3，Day 3 全对正式记为「已标熟 (R)」；任一步答错或超时，进度清零打回「在学词书」并记入「错题集合」。"
+                                    "规则：每 ${configuredChunkSize} 词为一组，整组先完成「英译汉 5选1」，再打乱统一完成「汉译英 4选1」。Day 2 全对次日凌晨 4:00 解锁 Day 3，Day 3 全对记为「已标熟 (R)」；任一步答错或超时打回「在学词书」。"
                             },
                             color = palette.inkSec,
                             fontSize = 12.sp,
                             lineHeight = 18.sp
                         )
 
-                        val canStart = dueWords.isNotEmpty()
-                        val scopeLabel = when (dayScope) {
-                            FinalCheckDayScope.DAY2 -> "第二天"
-                            FinalCheckDayScope.DAY3 -> "第三天"
-                            FinalCheckDayScope.ALL -> "阅读终检"
-                        }
+                        val canStart = scopedSelectedDueWords.isNotEmpty() || (!activeFinalResumeSummary.isNullOrBlank() && dueWords.isNotEmpty())
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -4289,24 +4688,23 @@ private fun FinalCheckTwoPhaseScreen(
                                 .clip(CircleShape)
                                 .background(palette.green)
                                 .clickable(enabled = canStart) {
-                                    sessionBaseCompletedCount = initialCompletedTodayCount
-                                    sessionWords = dueWords
-                                    cursor = 0
-                                    phase = 1
-                                    day2LockedCount = 0
-                                    graduatedCount = 0
-                                    resetCount = 0
-                                    history = emptyList()
-                                    reviewIndex = null
-                                    inSession = true
+                                    if (selectedUnitIds.isNotEmpty()) {
+                                        startOrResumeFinalCheck(customSource = scopedSelectedDueWords)
+                                    } else {
+                                        startOrResumeFinalCheck()
+                                    }
                                 },
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
                                 text = when {
                                     !canStart -> "今日暂无到期${scopeLabel}词汇"
-                                    initialCompletedTodayCount > 0 -> "继续${scopeLabel} (剩 ${dueWords.size} 词 · 已测 $initialCompletedTodayCount 词)"
-                                    else -> "开始${scopeLabel} (${dueWords.size} 词 · 最早到期优先)"
+                                    selectedUnitIds.isEmpty() && !activeFinalResumeSummary.isNullOrBlank() ->
+                                        "继续${scopeLabel}（$activeFinalResumeSummary）"
+                                    selectedUnitIds.isNotEmpty() ->
+                                        "开始已选单元${scopeLabel} (${scopedSelectedDueWords.size} 词 · 每组 ${configuredChunkSize} 词)"
+                                    else ->
+                                        "开始${scopeLabel} (${dueWords.size} 词 · 每组 ${configuredChunkSize} 词)"
                                 },
                                 color = palette.greenInk,
                                 fontSize = 13.5.sp,
@@ -4317,131 +4715,453 @@ private fun FinalCheckTwoPhaseScreen(
                     }
                 }
 
-                if (dueWords.isNotEmpty()) {
-                    item {
-                        Text(
-                            text = "已解锁可测队列 (${dueWords.size})",
-                            color = palette.green,
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            style = TextStyle(fontFeatureSettings = "tnum")
-                        )
+                // Bug 4：小词书式单元筛选控制条（有移交任务的单元亮红标，支持展开查看与单单元开测）
+                val taskBuckets = unitBuckets.filter { it.totalInDay > 0 }
+                val visibleBuckets = unitBuckets.filter { b ->
+                    val matchUnit = selectedUnitIds.isEmpty() || b.chapter.id in selectedUnitIds
+                    val matchStatus = when (overviewStatusFilter) {
+                        1 -> b.dueList.isNotEmpty()
+                        2 -> b.frozenList.isNotEmpty()
+                        else -> b.totalInDay > 0
                     }
-                    items(items = dueWords, key = { "due_${it.id}" }) { item ->
-                        val isDay3Due = item.finalStreak >= 1
-                        val isSpeaking = playingWordId == item.id
+                    matchUnit && matchStatus
+                }
+                val visibleTotalCount = visibleBuckets.sumOf { b ->
+                    when (overviewStatusFilter) {
+                        1 -> b.dueList.size
+                        2 -> b.frozenList.size
+                        else -> b.totalInDay
+                    }
+                }
+
+                item {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(palette.surface)
-                                .border(1.dp, palette.greenBorder, RoundedCornerShape(12.dp))
-                                .clickable { onSpeak(item) }
-                                .padding(horizontal = 14.dp, vertical = 11.dp),
+                            modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(3.dp)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 Row(
+                                    modifier = Modifier
+                                        .height(32.dp)
+                                        .clip(CircleShape)
+                                        .background(if (selectedUnitIds.isNotEmpty() || showUnitPicker) palette.goldSoft else palette.surface)
+                                        .border(
+                                            1.dp,
+                                            if (selectedUnitIds.isNotEmpty() || showUnitPicker) palette.goldBorder else palette.border,
+                                            CircleShape
+                                        )
+                                        .clickable { showUnitPicker = !showUnitPicker }
+                                        .padding(horizontal = 11.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
                                 ) {
+                                    if (taskBuckets.isNotEmpty()) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(6.dp)
+                                                .clip(CircleShape)
+                                                .background(palette.red)
+                                        )
+                                    }
                                     Text(
-                                        text = item.word,
-                                        color = if (isSpeaking) palette.gold else palette.ink,
-                                        fontSize = 15.sp,
-                                        fontWeight = FontWeight.Bold
+                                        text = if (selectedUnitIds.isEmpty()) {
+                                            "全部单元 · $visibleTotalCount 词"
+                                        } else {
+                                            "已选 ${selectedUnitIds.size} 单元 · $visibleTotalCount 词"
+                                        },
+                                        color = if (selectedUnitIds.isNotEmpty()) palette.gold else palette.ink,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        style = TextStyle(fontFeatureSettings = "tnum")
                                     )
-                                    HubSmallTag(
-                                        text = if (isDay3Due) "Day 3 可测" else "Day 2 可测",
-                                        bg = palette.greenSoft,
-                                        border = palette.greenBorder,
-                                        fg = palette.green
+                                    Text(
+                                        text = if (showUnitPicker) "▴" else "▾",
+                                        color = palette.inkMuted,
+                                        fontSize = 11.sp
                                     )
                                 }
-                                Text(
-                                    text = DualTrackQuizEngine.formatDisplayMeaning(item),
-                                    color = palette.inkSec,
-                                    fontSize = 12.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                if (selectedUnitIds.isNotEmpty()) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(26.dp)
+                                            .clip(CircleShape)
+                                            .background(palette.surface)
+                                            .border(1.dp, palette.border, CircleShape)
+                                            .clickable { selectedUnitIds = emptySet() },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(text = "×", color = palette.inkSec, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            }
+
+                            Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                listOf(0 to "全部", 1 to "可测", 2 to "冻结").forEach { (idx, label) ->
+                                    val active = overviewStatusFilter == idx
+                                    Box(
+                                        modifier = Modifier
+                                            .height(28.dp)
+                                            .clip(CircleShape)
+                                            .background(if (active) palette.ink else palette.surface)
+                                            .border(1.dp, if (active) palette.ink else palette.border, CircleShape)
+                                            .clickable { overviewStatusFilter = idx }
+                                            .padding(horizontal = 10.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = label,
+                                            color = if (active) palette.pageBg else palette.inkSec,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        // 可展开单元选择矩阵面板（有移交任务的单元亮红标置顶，无任务单元置灰沉底）
+                        AnimatedVisibility(
+                            visible = showUnitPicker,
+                            enter = expandVertically() + fadeIn(),
+                            exit = shrinkVertically() + fadeOut()
+                        ) {
+                            val sortedBuckets = remember(unitBuckets) {
+                                unitBuckets.sortedWith(
+                                    compareByDescending<FinalCheckUnitBucket> { it.totalInDay > 0 }
+                                        .thenBy { it.origIdx }
                                 )
                             }
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Text(
-                                text = "已解锁",
-                                color = palette.green,
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(palette.surface)
+                                    .border(1.dp, palette.border, RoundedCornerShape(14.dp))
+                                    .padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "按单元筛选（红标 = 已移交至${scopeLabel}）",
+                                        color = palette.inkSec,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Text(
+                                            text = "仅看有任务",
+                                            color = palette.red,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            modifier = Modifier.clickable {
+                                                selectedUnitIds = taskBuckets.map { it.chapter.id }.toSet()
+                                            }
+                                        )
+                                        Text(
+                                            text = "全部",
+                                            color = palette.gold,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            modifier = Modifier.clickable {
+                                                selectedUnitIds = emptySet()
+                                            }
+                                        )
+                                    }
+                                }
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    sortedBuckets.forEach { bucket ->
+                                        val hasTask = bucket.totalInDay > 0
+                                        val isSelected = bucket.chapter.id in selectedUnitIds
+                                        val bgColor = when {
+                                            isSelected -> palette.goldSoft
+                                            hasTask -> palette.redSoft
+                                            else -> palette.subtle
+                                        }
+                                        val borderColor = when {
+                                            isSelected -> palette.gold
+                                            hasTask -> palette.redBorder
+                                            else -> palette.border
+                                        }
+                                        Row(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .background(bgColor)
+                                                .border(1.dp, borderColor, RoundedCornerShape(8.dp))
+                                                .clickable {
+                                                    selectedUnitIds = if (isSelected) {
+                                                        selectedUnitIds - bucket.chapter.id
+                                                    } else {
+                                                        selectedUnitIds + bucket.chapter.id
+                                                    }
+                                                }
+                                                .padding(horizontal = 9.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                        ) {
+                                            if (hasTask) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(6.dp)
+                                                        .clip(CircleShape)
+                                                        .background(palette.red)
+                                                )
+                                            }
+                                            Text(
+                                                text = bucket.code,
+                                                color = if (hasTask) palette.ink else palette.inkMuted,
+                                                fontSize = 11.5.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                fontFamily = FontFamily.Monospace
+                                            )
+                                            Text(
+                                                text = "${bucket.totalInDay}",
+                                                color = if (hasTask) palette.red else palette.inkMuted,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                style = TextStyle(fontFeatureSettings = "tnum")
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
 
-                if (frozenWords.isNotEmpty()) {
+                if (visibleBuckets.isEmpty()) {
                     item {
-                        Text(
-                            text = "凌晨 4:00 待解锁队列 (${frozenWords.size})",
-                            color = palette.inkSec,
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            style = TextStyle(fontFeatureSettings = "tnum")
-                        )
-                    }
-                    items(items = frozenWords, key = { it.id }) { item ->
-                        val isDay3Wait = item.finalStreak >= 1
-                        val isSpeaking = playingWordId == item.id
-                        Row(
+                        Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
+                                .clip(RoundedCornerShape(14.dp))
                                 .background(palette.surface)
-                                .border(1.dp, palette.border, RoundedCornerShape(12.dp))
-                                .clickable { onSpeak(item) }
-                                .padding(horizontal = 14.dp, vertical = 11.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                                .border(1.dp, palette.border, RoundedCornerShape(14.dp))
+                                .padding(vertical = 28.dp, horizontal = 16.dp),
+                            contentAlignment = Alignment.Center
                         ) {
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(3.dp)
+                            Text(
+                                text = "当前筛选下暂无${scopeLabel}词汇",
+                                color = palette.inkMuted,
+                                fontSize = 13.sp
+                            )
+                        }
+                    }
+                } else {
+                    items(items = visibleBuckets, key = { "bucket_${it.chapter.id}" }) { bucket ->
+                        val isExpanded = bucket.chapter.id in expandedUnitIds
+                        val bucketDue = if (overviewStatusFilter == 2) emptyList() else bucket.dueList
+                        val bucketFrozen = if (overviewStatusFilter == 1) emptyList() else bucket.frozenList
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(palette.surface)
+                                .border(1.dp, if (bucket.totalInDay > 0) palette.redBorder else palette.border, RoundedCornerShape(14.dp))
+                        ) {
+                            // 单元头：红点任务标记 + 单元号 + 章节名 + 计数 + 测本单元 + 展开/收起
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        expandedUnitIds = if (isExpanded) {
+                                            expandedUnitIds - bucket.chapter.id
+                                        } else {
+                                            expandedUnitIds + bucket.chapter.id
+                                        }
+                                    }
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
                             ) {
+                                Row(
+                                    modifier = Modifier.weight(1f),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(7.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(7.dp)
+                                            .clip(CircleShape)
+                                            .background(palette.red)
+                                    )
+                                    Text(
+                                        text = bucket.code,
+                                        color = palette.red,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        fontFamily = FontFamily.Monospace
+                                    )
+                                    Text(
+                                        text = bucket.chapter.name,
+                                        color = palette.ink,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
+                                    if (bucket.dueList.isNotEmpty()) {
+                                        Box(
+                                            modifier = Modifier.clickable {
+                                                startOrResumeFinalCheck(customSource = bucket.dueList)
+                                            }
+                                        ) {
+                                            HubSmallTag(
+                                                text = "测本单元 (${bucket.dueList.size})",
+                                                bg = palette.greenSoft,
+                                                border = palette.greenBorder,
+                                                fg = palette.green
+                                            )
+                                        }
+                                    }
+                                    if (bucket.frozenList.isNotEmpty()) {
+                                        HubSmallTag(
+                                            text = "冻 ${bucket.frozenList.size}",
+                                            bg = palette.redSoft,
+                                            border = palette.redBorder,
+                                            fg = palette.red
+                                        )
+                                    }
                                     Text(
-                                        text = item.word,
-                                        color = if (isSpeaking) palette.gold else palette.ink,
-                                        fontSize = 15.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                    HubSmallTag(
-                                        text = if (isDay3Wait) "等 Day 3" else "等 Day 2",
-                                        bg = if (isDay3Wait) palette.goldSoft else palette.subtle,
-                                        border = if (isDay3Wait) palette.goldBorder else palette.border,
-                                        fg = if (isDay3Wait) palette.gold else palette.inkSec
+                                        text = if (isExpanded) "▴" else "▾",
+                                        color = palette.inkMuted,
+                                        fontSize = 13.sp
                                     )
                                 }
-                                Text(
-                                    text = DualTrackQuizEngine.formatDisplayMeaning(item),
-                                    color = palette.inkSec,
-                                    fontSize = 12.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
                             }
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Text(
-                                text = DualTrackQuizEngine.formatRemainingUnlock(DualTrackQuizEngine.effectiveUnlockAt(item)),
-                                color = palette.inkMuted,
-                                fontSize = 11.5.sp,
-                                fontFamily = FontFamily.Monospace,
-                                style = TextStyle(fontFeatureSettings = "tnum")
-                            )
+
+                            if (isExpanded) {
+                                Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(palette.border))
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    bucketDue.forEach { item ->
+                                        val isDay3Due = item.finalStreak >= 1
+                                        val isSpeaking = playingWordId == item.id
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(palette.pageBg)
+                                                .border(1.dp, palette.greenBorder, RoundedCornerShape(10.dp))
+                                                .clickable { onSpeak(item) }
+                                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Column(
+                                                modifier = Modifier.weight(1f),
+                                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                                            ) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                ) {
+                                                    Text(
+                                                        text = item.word,
+                                                        color = if (isSpeaking) palette.gold else palette.ink,
+                                                        fontSize = 14.5.sp,
+                                                        fontWeight = FontWeight.Bold
+                                                    )
+                                                    HubSmallTag(
+                                                        text = if (isDay3Due) "Day 3 可测" else "Day 2 可测",
+                                                        bg = palette.greenSoft,
+                                                        border = palette.greenBorder,
+                                                        fg = palette.green
+                                                    )
+                                                }
+                                                Text(
+                                                    text = DualTrackQuizEngine.formatDisplayMeaning(item),
+                                                    color = palette.inkSec,
+                                                    fontSize = 12.sp,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Text(
+                                                text = "已解锁",
+                                                color = palette.green,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        }
+                                    }
+                                    bucketFrozen.forEach { item ->
+                                        val isDay3Wait = item.finalStreak >= 1
+                                        val isSpeaking = playingWordId == item.id
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(palette.pageBg)
+                                                .border(1.dp, palette.border, RoundedCornerShape(10.dp))
+                                                .clickable { onSpeak(item) }
+                                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Column(
+                                                modifier = Modifier.weight(1f),
+                                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                                            ) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                ) {
+                                                    Text(
+                                                        text = item.word,
+                                                        color = if (isSpeaking) palette.gold else palette.ink,
+                                                        fontSize = 14.5.sp,
+                                                        fontWeight = FontWeight.Bold
+                                                    )
+                                                    HubSmallTag(
+                                                        text = if (isDay3Wait) "等 Day 3" else "等 Day 2",
+                                                        bg = if (isDay3Wait) palette.goldSoft else palette.redSoft,
+                                                        border = if (isDay3Wait) palette.goldBorder else palette.redBorder,
+                                                        fg = if (isDay3Wait) palette.gold else palette.red
+                                                    )
+                                                }
+                                                Text(
+                                                    text = DualTrackQuizEngine.formatDisplayMeaning(item),
+                                                    color = palette.inkSec,
+                                                    fontSize = 12.sp,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Text(
+                                                text = DualTrackQuizEngine.formatRemainingUnlock(DualTrackQuizEngine.effectiveUnlockAt(item)),
+                                                color = palette.inkMuted,
+                                                fontSize = 11.sp,
+                                                fontFamily = FontFamily.Monospace,
+                                                style = TextStyle(fontFeatureSettings = "tnum")
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -4556,23 +5276,38 @@ private fun FinalCheckTwoPhaseScreen(
                 }
             }
         } else if (currentWord == null || activeQuestion == null) {
+            val hasNextBatch = remainingBatches.isNotEmpty()
             CompletionFlatState(
-                badgeText = "本轮阅读终检完成",
+                badgeText = if (hasNextBatch) "本组${scopeLabel}完成" else "本轮${scopeLabel}完成",
                 badgeBg = palette.greenSoft,
                 badgeBorder = palette.greenBorder,
                 badgeFg = palette.green,
-                title = "终检队列已清空 (${sessionWords.size} 词)",
+                title = if (hasNextBatch) {
+                    "本组已完成 · 还有 ${remainingBatches.size} 词待测"
+                } else {
+                    "${scopeLabel}队列已清空"
+                },
                 subtitle = "Day 2 锁至 4:00：$day2LockedCount 词 · Day 3 正式标熟：$graduatedCount 词 · 答错/超时打回重学：$resetCount 词",
-                primaryButtonText = "查看终检与冷冻队列",
-                primaryButtonIsGreen = false,
-                onPrimaryClick = { inSession = false },
+                primaryButtonText = if (hasNextBatch) {
+                    "继续下一组（剩余 ${remainingBatches.size} 词）"
+                } else {
+                    "查看单元与冻结队列"
+                },
+                primaryButtonIsGreen = hasNextBatch,
+                onPrimaryClick = {
+                    if (hasNextBatch) {
+                        launchNewBatch(remainingBatches, resetCounters = false)
+                    } else {
+                        inSession = false
+                    }
+                },
                 secondaryButtonText = "返回词书",
                 onSecondaryClick = onBack,
                 palette = palette
             )
         } else {
             val isDay3 = currentWord.finalStreak >= 1
-            val isPhase1 = phase == 1
+            val isPhase1 = batchPhase == 1
             val cnText = activeQuestion.promptText.ifBlank { DualTrackQuizEngine.formatQuizMeaning(currentWord) }
             val optionKeys = if (isPhase1) listOf("A", "B", "C", "D", "E") else listOf("A", "B", "C", "D")
             val isSpeaking = playingWordId == currentWord.id
@@ -4729,9 +5464,12 @@ private fun FinalCheckTwoPhaseScreen(
                                 val stageLabel = if (isDay3) "Day 3 毕业关" else "Day 2 终检"
                                 val phaseLabel = if (isPhase1) "1/2 英译汉" else "2/2 汉译英"
                                 val okFeedback = when {
-                                    isPhase1 -> "1/2 英译汉通过 · 进入 2/2 汉译英"
+                                    isPhase1 -> "1/2 英译汉通过 · 本组测完后统一考汉译英"
                                     isDay3 -> "Day 3 毕业关全对 · 正式记为「已标熟 (R)」"
                                     else -> "Day 2 终检全对 · 次日凌晨 4:00 解锁 Day 3 毕业关"
+                                }
+                                if (isPhase1 && phase1PassedWords.none { it.id == currentWord.id }) {
+                                    phase1PassedWords = phase1PassedWords + currentWord
                                 }
                                 history = history + QuizHistoryItem(
                                     word = currentWord,
@@ -4828,7 +5566,7 @@ private fun FinalCheckTwoPhaseScreen(
                     }
                     val feedbackText = when {
                         isPhaseSuccess && isPhase1 ->
-                            "1/2 英译汉通过 · 进入 2/2 汉译英"
+                            "1/2 英译汉通过 · 本组测完后统一考汉译英"
                         isPhaseSuccess && !isPhase1 && isDay3 ->
                             "Day 3 毕业关全对 · 正式记为「已标熟 (R)」"
                         isPhaseSuccess && !isPhase1 ->
@@ -4887,10 +5625,13 @@ private fun FinalCheckTwoPhaseScreen(
                             palette = palette
                         )
 
-                        val isLastWord = cursor + 1 >= sessionWords.size
+                        val isLastInQueue = cursor + 1 >= activeQueue.size
                         val ctaText = when {
-                            isPhaseSuccess && isPhase1 -> "进入 2/2 汉译英"
-                            isLastWord -> "完成终检"
+                            isPhase1 && isLastInQueue && phase1PassedWords.isNotEmpty() ->
+                                "进入本组汉译英 (${phase1PassedWords.size} 词)"
+                            !isPhase1 && isLastInQueue && remainingBatches.isNotEmpty() ->
+                                "完成本组（继续下一组）"
+                            isLastInQueue -> "完成本组"
                             else -> "下一词"
                         }
                         Box(
@@ -4899,23 +5640,7 @@ private fun FinalCheckTwoPhaseScreen(
                                 .height(44.dp)
                                 .clip(CircleShape)
                                 .background(if (isPhaseSuccess) palette.green else palette.ink)
-                                .clickable {
-                                    if (isPhaseSuccess && isPhase1) {
-                                        phase = 2
-                                    } else if (isLastWord) {
-                                        scope.launch {
-                                            pendingPersistJob?.join()
-                                            val fresh = repository.getWords(wordbookId)
-                                            val finalList = fresh.ifEmpty { latestSnapshot }
-                                            latestSnapshot = finalList
-                                            cursor += 1
-                                            onStageFinished(finalList)
-                                        }
-                                    } else {
-                                        cursor += 1
-                                        phase = 1
-                                    }
-                                },
+                                .clickable { advanceFinalStep() },
                             contentAlignment = Alignment.Center
                         ) {
                             Text(

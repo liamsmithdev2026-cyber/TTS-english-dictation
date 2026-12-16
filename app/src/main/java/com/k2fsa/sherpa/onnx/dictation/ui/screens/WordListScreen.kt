@@ -398,8 +398,24 @@ fun WordListScreen(
         reloadWords()
     }
 
+    val isPureReadingWordbook = !isReadingProxyMode && trackFilter == DualTrackQuizEngine.TRACK_READ
+
+    fun isWordDoneForUnitBadge(w: WordItem): Boolean {
+        if (w.studyStatus == 3) return true
+        val isRead = DualTrackQuizEngine.effectiveTrack(w) == DualTrackQuizEngine.TRACK_READ
+        return when {
+            isPureReadingWordbook -> DualTrackQuizEngine.isInReadingDay2OrDay3(w)
+            isReadingProxyMode -> if (isRead) {
+                DualTrackQuizEngine.isInReadingDay2OrDay3(w)
+            } else {
+                DualTrackQuizEngine.isWriteReadyForFinalCheck(w, effectiveTargetStreak)
+            }
+            else -> false
+        }
+    }
+
     // 合并词书章节列表
-    val mergedChapters = remember(safeChapters, allWords, trackFilter) {
+    val mergedChapters = remember(safeChapters, allWords, trackFilter, isPureReadingWordbook, isReadingProxyMode, effectiveTargetStreak) {
         val result = mutableListOf<ChapterInfo>()
         val seenIds = mutableSetOf<String>()
         val seenNames = mutableSetOf<String>()
@@ -418,7 +434,7 @@ fun WordListScreen(
                         id = cid,
                         name = cname,
                         wordCount = if (list.isNotEmpty()) list.size else ch.wordCount,
-                        learnedCount = if (list.isNotEmpty()) list.count { it.studyStatus == 3 } else ch.learnedCount
+                        learnedCount = if (list.isNotEmpty()) list.count { isWordDoneForUnitBadge(it) } else ch.learnedCount
                     )
                 )
             }
@@ -435,7 +451,7 @@ fun WordListScreen(
                         id = cid,
                         name = cname,
                         wordCount = list.size,
-                        learnedCount = list.count { it.studyStatus == 3 }
+                        learnedCount = list.count { isWordDoneForUnitBadge(it) }
                     )
                 )
             }
@@ -474,16 +490,16 @@ fun WordListScreen(
         allWords.mapIndexed { index, word -> word.id to index }.toMap()
     }
 
-    // 章节已标熟进度统计 (done = studyStatus == 3, total = list.size)
-    val chapterProgressMap = remember(allWords, mergedChapters) {
+    // 章节进度统计（阅读轨/代刷下已移交第二天/第三天的 R 词也计入已完成，实现“该谁的事谁就管”）
+    val chapterProgressMap = remember(allWords, mergedChapters, isPureReadingWordbook, isReadingProxyMode, effectiveTargetStreak) {
         val groupedById = allWords.groupBy { it.chapterId }
         val groupedByName = allWords.groupBy { it.chapterName.trim() }
         mergedChapters.associate { ch ->
             val list = groupedById[ch.id].takeUnless { it.isNullOrEmpty() }
                 ?: groupedByName[ch.name.trim()].orEmpty()
             val total = if (list.isNotEmpty()) list.size else ch.wordCount
-            val mastered = if (list.isNotEmpty()) list.count { it.studyStatus == 3 } else ch.learnedCount.coerceAtMost(total)
-            ch.id to Pair(mastered, total)
+            val done = if (list.isNotEmpty()) list.count { isWordDoneForUnitBadge(it) } else ch.learnedCount.coerceAtMost(total)
+            ch.id to Pair(done, total)
         }
     }
 
@@ -520,8 +536,11 @@ fun WordListScreen(
         }
     }
 
-    val isPureReadingWordbook = !isReadingProxyMode && trackFilter == DualTrackQuizEngine.TRACK_READ
     val isReadingMistakeTab = isPureReadingWordbook && selectedStatusIndex == 3
+
+    fun isHandedOffReadingWord(w: WordItem): Boolean =
+        DualTrackQuizEngine.effectiveTrack(w) == DualTrackQuizEngine.TRACK_READ &&
+            DualTrackQuizEngine.isInReadingDay2OrDay3(w)
 
     fun isReadingDay2(w: WordItem): Boolean =
         DualTrackQuizEngine.isInReadingDay2OrDay3(w) && w.finalStreak == 0
@@ -638,21 +657,22 @@ fun WordListScreen(
         }.joinToString("\n")
     }
 
-    val statusCounts = remember(scopeWordsIgnoreStatus, isPureReadingWordbook, mistakeTodayUniqueCount) {
+    val statusCounts = remember(scopeWordsIgnoreStatus, isPureReadingWordbook, isReadingProxyMode, mistakeTodayUniqueCount) {
         fun isActiveInBook(w: WordItem): Boolean =
-            w.studyStatus != 3 && (!isPureReadingWordbook || !DualTrackQuizEngine.isInReadingDay2OrDay3(w))
+            w.studyStatus != 3 &&
+                (!(isPureReadingWordbook || isReadingProxyMode) || !isHandedOffReadingWord(w))
 
         listOf(
             scopeWordsIgnoreStatus.count { isActiveInBook(it) },
             if (isPureReadingWordbook) {
                 scopeWordsIgnoreStatus.count { isReadingDay2(it) }
             } else {
-                scopeWordsIgnoreStatus.count { it.studyStatus == 0 }
+                scopeWordsIgnoreStatus.count { it.studyStatus == 0 && (!isReadingProxyMode || !isHandedOffReadingWord(it)) }
             },
             if (isPureReadingWordbook) {
                 scopeWordsIgnoreStatus.count { isReadingDay3(it) }
             } else {
-                scopeWordsIgnoreStatus.count { it.studyStatus == 1 || it.studyStatus == 2 }
+                scopeWordsIgnoreStatus.count { (it.studyStatus == 1 || it.studyStatus == 2) && (!isReadingProxyMode || !isHandedOffReadingWord(it)) }
             },
             if (isPureReadingWordbook) {
                 mistakeTodayUniqueCount
@@ -660,7 +680,7 @@ fun WordListScreen(
                 scopeWordsIgnoreStatus.count { w ->
                     val totalErr = (if (w.wordErrorCount > 0) w.wordErrorCount else w.errorCount) +
                         w.meaningErrorCount + w.posErrorCount
-                    w.studyStatus != 3 && totalErr > 0
+                    isActiveInBook(w) && totalErr > 0
                 }
             },
             scopeWordsIgnoreStatus.count { it.studyStatus == 3 }
@@ -668,15 +688,16 @@ fun WordListScreen(
     }
 
     // 再按学习状态与排序过滤出最终单词列表
-    val filteredWords = remember(scopeWordsIgnoreStatus, selectedStatusIndex, currentSortOrder, randomOrderSeed, originalIndexMap, isPureReadingWordbook) {
+    val filteredWords = remember(scopeWordsIgnoreStatus, selectedStatusIndex, currentSortOrder, randomOrderSeed, originalIndexMap, isPureReadingWordbook, isReadingProxyMode) {
         fun isActiveInBook(w: WordItem): Boolean =
-            w.studyStatus != 3 && (!isPureReadingWordbook || !DualTrackQuizEngine.isInReadingDay2OrDay3(w))
+            w.studyStatus != 3 &&
+                (!(isPureReadingWordbook || isReadingProxyMode) || !isHandedOffReadingWord(w))
 
         val filtered = scopeWordsIgnoreStatus.filter { word ->
             when (selectedStatusIndex) {
                 0 -> isActiveInBook(word)
-                1 -> if (isPureReadingWordbook) isReadingDay2(word) else word.studyStatus == 0
-                2 -> if (isPureReadingWordbook) isReadingDay3(word) else (word.studyStatus == 1 || word.studyStatus == 2)
+                1 -> if (isPureReadingWordbook) isReadingDay2(word) else (word.studyStatus == 0 && (!isReadingProxyMode || !isHandedOffReadingWord(word)))
+                2 -> if (isPureReadingWordbook) isReadingDay3(word) else ((word.studyStatus == 1 || word.studyStatus == 2) && (!isReadingProxyMode || !isHandedOffReadingWord(word)))
                 3 -> {
                     val totalErr = (if (word.wordErrorCount > 0) word.wordErrorCount else word.errorCount) +
                         word.meaningErrorCount + word.posErrorCount
@@ -1573,24 +1594,27 @@ fun WordListScreen(
                                 } ?: -1
                                 fun filterNonGreen(source: List<WordItem>): List<WordItem> {
                                     val strict = source.filter { item ->
-                                        val streak = maxOf(item.seqCorrectStreak, item.consecutiveCorrectCount)
-                                        val isGreenDot = item.studyStatus == 3 || streak >= effectiveTargetStreak
-                                        if (isGreenDot) {
-                                            false
-                                        } else if (DualTrackQuizEngine.effectiveTrack(item) == DualTrackQuizEngine.TRACK_READ) {
-                                            !item.stage1Done
+                                        if (item.studyStatus == 3) return@filter false
+                                        if (DualTrackQuizEngine.effectiveTrack(item) == DualTrackQuizEngine.TRACK_READ) {
+                                            !DualTrackQuizEngine.isInReadingDay2OrDay3(item) && !item.stage1Done
                                         } else {
-                                            !DualTrackQuizEngine.isWriteReadyForFinalCheck(item, effectiveTargetStreak) && !item.wProxyStage1Done
+                                            val streak = maxOf(item.seqCorrectStreak, item.consecutiveCorrectCount)
+                                            val isGreenDot = streak >= effectiveTargetStreak
+                                            !isGreenDot &&
+                                                !DualTrackQuizEngine.isWriteReadyForFinalCheck(item, effectiveTargetStreak) &&
+                                                !item.wProxyStage1Done
                                         }
                                     }
                                     if (strict.isNotEmpty()) return strict
                                     return source.filter { item ->
-                                        val streak = maxOf(item.seqCorrectStreak, item.consecutiveCorrectCount)
-                                        val isGreenDot = item.studyStatus == 3 || streak >= effectiveTargetStreak
-                                        !isGreenDot && (
-                                            DualTrackQuizEngine.effectiveTrack(item) == DualTrackQuizEngine.TRACK_READ ||
+                                        if (item.studyStatus == 3) return@filter false
+                                        if (DualTrackQuizEngine.effectiveTrack(item) == DualTrackQuizEngine.TRACK_READ) {
+                                            !DualTrackQuizEngine.isInReadingDay2OrDay3(item)
+                                        } else {
+                                            val streak = maxOf(item.seqCorrectStreak, item.consecutiveCorrectCount)
+                                            streak < effectiveTargetStreak &&
                                                 !DualTrackQuizEngine.isWriteReadyForFinalCheck(item, effectiveTargetStreak)
-                                            )
+                                        }
                                     }
                                 }
                                 val sliced = if (anchorBaseIdx > 0) baseList.drop(anchorBaseIdx) else baseList
@@ -1689,7 +1713,8 @@ fun WordListScreen(
                     .clickable {
                         openPopover = null
                         if (isProxyQuizAction) {
-                            val baseList = if (filteredWords.isNotEmpty()) filteredWords else allWords
+                            val rawBase = if (filteredWords.isNotEmpty()) filteredWords else allWords
+                            val baseList = rawBase.filter { !isHandedOffReadingWord(it) }
                             val anchorBaseIdx = selectedAnchorWordId?.let { anchorId ->
                                 baseList.indexOfFirst { it.id == anchorId }
                             } ?: -1
@@ -2926,8 +2951,15 @@ private fun MinimalDictionaryRow(
     val posErr = wordItem.posErrorCount
     val hasErrors = !hideGradingRecords && (wordErr > 0 || meanErr > 0 || posErr > 0)
 
+    val isReadTrack = DualTrackQuizEngine.effectiveTrack(wordItem) == DualTrackQuizEngine.TRACK_READ
+    val readingGreenDots = when {
+        wordItem.studyStatus == 3 -> 2
+        DualTrackQuizEngine.isInReadingDay2OrDay3(wordItem) && wordItem.finalStreak >= 1 -> 2
+        DualTrackQuizEngine.isInReadingDay2OrDay3(wordItem) -> 1
+        else -> 0
+    }
     val streak = maxOf(wordItem.seqCorrectStreak, wordItem.consecutiveCorrectCount)
-    val isMastered = wordItem.studyStatus == 3 || streak >= targetStreak
+    val isMastered = wordItem.studyStatus == 3 || (!isReadTrack && streak >= targetStreak)
 
     Row(
         modifier = Modifier
@@ -3116,14 +3148,19 @@ private fun MinimalDictionaryRow(
                 horizontalArrangement = Arrangement.spacedBy(3.5.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                val dotTotal = targetStreak.coerceIn(2, 3)
+                val dotTotal = if (isReadTrack) 2 else targetStreak.coerceIn(2, 3)
                 for (dotIdx in 1..dotTotal) {
-                    StreakDot(
-                        filledColor = when {
+                    val dotColor = if (isReadTrack) {
+                        if (readingGreenDots >= dotIdx) palette.sage else null
+                    } else {
+                        when {
                             isMastered -> palette.sage
                             streak >= dotIdx -> palette.gold
                             else -> null
-                        },
+                        }
+                    }
+                    StreakDot(
+                        filledColor = dotColor,
                         borderColor = palette.border
                     )
                 }
