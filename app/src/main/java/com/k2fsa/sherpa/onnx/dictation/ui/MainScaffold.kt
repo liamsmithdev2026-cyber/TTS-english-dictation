@@ -314,7 +314,8 @@ fun MainScaffold(repository: WordbookRepository) {
         } else if (activeWordListWordbook != null) {
             // 词书详情与章节列表页 (实时订阅最新词书章节，防止增量更新后读取旧快照)
             val liveWordbook = allWordbooks.find { it.id == activeWordListWordbook?.id } ?: activeWordListWordbook!!
-            val readingResumeSummary = remember(liveWordbook.id, activeWordListTrackFilter) {
+            var readingResumeRefreshTick by remember { mutableIntStateOf(0) }
+            val readingResumeSummary = remember(liveWordbook.id, activeWordListTrackFilter, readingResumeRefreshTick) {
                 if (activeWordListTrackFilter != DualTrackQuizEngine.TRACK_READ) {
                     null
                 } else {
@@ -367,6 +368,21 @@ fun MainScaffold(repository: WordbookRepository) {
                         activeWordListTrackFilter = null
                         selectedTab = 2
                         pendingReadingResume = true
+                    }
+                } else null,
+                onClearProxySession = if (activeWordListTrackFilter == DualTrackQuizEngine.TRACK_READ) {
+                    {
+                        DualTrackQuizEngine.clearReadingCheckpoint(context, liveWordbook.id)
+                        readingResumeRefreshTick += 1
+                        scope.launch {
+                            repository.clearPendingStage1Flags(
+                                wordbookId = liveWordbook.id,
+                                clearWriteProxy = false,
+                                clearReadStage1 = true
+                            )
+                            readingResumeRefreshTick += 1
+                        }
+                        android.widget.Toast.makeText(context, "已移除未完成的阅读进度", android.widget.Toast.LENGTH_SHORT).show()
                     }
                 } else null
             )

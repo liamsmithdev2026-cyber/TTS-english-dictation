@@ -1142,6 +1142,56 @@ class WordbookRepository(private val context: Context) {
     }
 
     /**
+     * 取消未完成的阅读/代刷断点时，原子重置半途卡在阶段 1（英译汉已过、汉译英未做）的临时标记，
+     * 绝不影响已移交第二天/第三天、已标熟或 W 轨已累积的顺序连对次数。
+     */
+    suspend fun clearPendingStage1Flags(
+        wordbookId: String,
+        clearWriteProxy: Boolean,
+        clearReadStage1: Boolean
+    ): List<WordItem> = withContext(Dispatchers.IO) {
+        if (wordbookId.isBlank()) return@withContext emptyList()
+        var wbTitle = ""
+        var updatedList: List<WordItem> = emptyList()
+        val touchedItems = mutableListOf<WordItem>()
+
+        mutex.withLock {
+            val file = getWordsFile(wordbookId)
+            if (!file.exists()) return@withContext emptyList()
+            val words = readWordsFromDiskUnsynced(wordbookId)
+            updatedList = words.map { item ->
+                val isRead = DualTrackQuizEngine.effectiveTrack(item) == DualTrackQuizEngine.TRACK_READ
+                when {
+                    clearWriteProxy && !isRead && item.wProxyStage1Done -> {
+                        val next = item.copy(wProxyStage1Done = false)
+                        touchedItems.add(next)
+                        next
+                    }
+                    clearReadStage1 && isRead &&
+                        item.studyStatus != 3 &&
+                        !DualTrackQuizEngine.isInReadingDay2OrDay3(item) &&
+                        item.stage1Done && !item.stage2Done -> {
+                        val next = item.copy(stage1Done = false)
+                        touchedItems.add(next)
+                        next
+                    }
+                    else -> item
+                }
+            }
+            if (touchedItems.isNotEmpty()) {
+                file.writeText(gson.toJson(updatedList))
+                updateWordbookProgress(wordbookId, updatedList)
+                wbTitle = _wordbooksFlow.value.firstOrNull { it.id == wordbookId }?.title ?: ""
+            }
+        }
+
+        if (touchedItems.isNotEmpty()) {
+            LexiconSqliteEngine.batchSyncWordItemsToDb(touchedItems, wbTitle, allowStatusOverwrite = true)
+        }
+        updatedList
+    }
+
+    /**
      * 对词书或指定单元内的未标熟单词批量执行离线 R/W 自动分轨（短语固定为 WRITE，错过的词保留为 WRITE）。
      */
     suspend fun autoClassifyWordbookTracks(

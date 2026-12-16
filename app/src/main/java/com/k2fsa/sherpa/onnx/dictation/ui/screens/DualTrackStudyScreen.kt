@@ -16,9 +16,11 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -44,7 +46,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -253,6 +257,7 @@ private data class QuizHistoryItem(
  * 严格隔离 W/R 轨：仅管 R 词（含 `|[R]` 长短语），全程纯点击选择、零手写。
  * 任何阶段答错或超时，统一重置进度打回 ①「在学词书」并记入 ④「错题集合」，绝不降级流向 W 听写池。
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun DualTrackStudyScreen(
     repository: WordbookRepository,
@@ -492,6 +497,18 @@ fun DualTrackStudyScreen(
     }
 
     // 精确统计四大模块核心数字
+    val allActiveReadingBookWords = remember(allReadingWords) {
+        DualTrackQuizEngine.getReadingActiveWordbookWords(allReadingWords)
+    }
+    val unfinishedReadingUnitCount = remember(readingChapters, allReadingWords) {
+        val byId = allReadingWords.groupBy { it.chapterId }
+        val byName = allReadingWords.groupBy { it.chapterName.trim() }
+        readingChapters.count { ch ->
+            val list = byId[ch.id].takeUnless { it.isNullOrEmpty() }
+                ?: byName[ch.name.trim()].orEmpty()
+            list.any { it.studyStatus != 3 && !DualTrackQuizEngine.isInReadingDay2OrDay3(it) }
+        }
+    }
     val activeReadingBookWords = remember(selectedUnitReadingWords) {
         DualTrackQuizEngine.getReadingActiveWordbookWords(selectedUnitReadingWords)
     }
@@ -788,9 +805,55 @@ fun DualTrackStudyScreen(
         else -> "暂无到期复测词 · 请先在在学词书学新词"
     }
 
+    val allReadingBookRatio = remember(allReadingWords, allActiveReadingBookWords.size) {
+        if (allReadingWords.isEmpty()) 0f
+        else ((allReadingWords.size - allActiveReadingBookWords.size).toFloat() / allReadingWords.size).coerceIn(0f, 1f)
+    }
+
     val unitStep1Ratio = remember(selectedUnitReadingWords, activeReadingBookWords.size) {
         if (selectedUnitReadingWords.isEmpty()) 0f
         else ((selectedUnitReadingWords.size - activeReadingBookWords.size).toFloat() / selectedUnitReadingWords.size).coerceIn(0f, 1f)
+    }
+
+    // null = 不显示; "READING" = 移除阅读未完; "PROXY" = 移除代刷未完
+    var pendingClearResumeType by remember { mutableStateOf<String?>(null) }
+
+    fun clearReadingResumeState() {
+        if (wbId.isBlank()) return
+        DualTrackQuizEngine.clearReadingCheckpoint(context, wbId)
+        readingRemainingQueue = emptyList()
+        step1Session = null
+        step2SessionSpec = null
+        readingCheckpointRefreshTick += 1L
+        scope.launch {
+            val updated = repository.clearPendingStage1Flags(
+                wordbookId = wbId,
+                clearWriteProxy = false,
+                clearReadStage1 = true
+            )
+            if (updated.isNotEmpty()) allWords = updated
+            readingCheckpointRefreshTick += 1L
+        }
+        Toast.makeText(context, "已移除未完成的阅读进度", Toast.LENGTH_SHORT).show()
+    }
+
+    fun clearProxyResumeState() {
+        if (wbId.isBlank()) return
+        DualTrackQuizEngine.clearProxyCheckpoint(context, wbId)
+        proxyRemainingQueue = emptyList()
+        wProxyStage1Session = null
+        wProxyStage2Session = null
+        proxyCheckpointRefreshTick += 1L
+        scope.launch {
+            val updated = repository.clearPendingStage1Flags(
+                wordbookId = wbId,
+                clearWriteProxy = true,
+                clearReadStage1 = true
+            )
+            if (updated.isNotEmpty()) allWords = updated
+            proxyCheckpointRefreshTick += 1L
+        }
+        Toast.makeText(context, "已移除未完成的阅读代刷进度", Toast.LENGTH_SHORT).show()
     }
 
     val confusionMap = remember(allMistakes, wbId) {
@@ -1109,7 +1172,11 @@ fun DualTrackStudyScreen(
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Text(
-                                        text = unitChipLabel,
+                                        text = when {
+                                            readingChapters.isEmpty() -> "全部单元"
+                                            unfinishedReadingUnitCount > 0 -> "剩 $unfinishedReadingUnitCount/${readingChapters.size} 单元"
+                                            else -> "全部 ${readingChapters.size} 单元"
+                                        },
                                         color = palette.ink,
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.SemiBold,
@@ -1118,11 +1185,11 @@ fun DualTrackStudyScreen(
                                     )
                                 }
                             },
-                            count = activeReadingBookWords.size,
+                            count = allActiveReadingBookWords.size,
                             countColor = palette.ink,
                             bottomIcon = { HubOpenBookIcon(color = palette.inkMuted, size = 18.dp) },
                             edgeBarColor = palette.gold,
-                            edgeBarProgress = unitStep1Ratio,
+                            edgeBarProgress = allReadingBookRatio,
                             palette = palette,
                             modifier = Modifier.weight(1f),
                             onClick = {
@@ -1282,10 +1349,15 @@ fun DualTrackStudyScreen(
                                 .clip(resumeBoxShape)
                                 .background(palette.goldSoft)
                                 .border(1.dp, palette.goldBorder, resumeBoxShape)
-                                .clickable {
-                                    pipelineActive = false
-                                    resumeReadingSession()
-                                }
+                                .combinedClickable(
+                                    onClick = {
+                                        pipelineActive = false
+                                        resumeReadingSession()
+                                    },
+                                    onLongClick = {
+                                        pendingClearResumeType = "READING"
+                                    }
+                                )
                                 .padding(horizontal = 14.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
@@ -1484,6 +1556,15 @@ fun DualTrackStudyScreen(
                                         .clip(RoundedCornerShape(5.dp))
                                         .background(palette.surface)
                                         .border(1.dp, palette.goldBorder, RoundedCornerShape(5.dp))
+                                        .combinedClickable(
+                                            onClick = {
+                                                pipelineActive = false
+                                                activePage = ReadingTabPage.W_PROXY_WORDBOOK
+                                            },
+                                            onLongClick = {
+                                                pendingClearResumeType = "PROXY"
+                                            }
+                                        )
                                         .padding(horizontal = 7.dp, vertical = 2.dp)
                                 ) {
                                     Text(
@@ -1507,6 +1588,70 @@ fun DualTrackStudyScreen(
                         )
                     }
                 }
+            }
+
+            if (pendingClearResumeType != null) {
+                val isProxyClear = pendingClearResumeType == "PROXY"
+                val clearLabel = if (isProxyClear) "阅读代刷" else "阅读学习"
+                val clearSummary = if (isProxyClear) {
+                    activeProxyResumeSummary ?: "上次未完 · 剩 $activeProxyResumeRemainingCount 词"
+                } else {
+                    activeReadingResumeSummary.orEmpty()
+                }
+                AlertDialog(
+                    onDismissRequest = { pendingClearResumeType = null },
+                    containerColor = palette.surface,
+                    tonalElevation = 0.dp,
+                    shape = RoundedCornerShape(16.dp),
+                    title = {
+                        Text(
+                            text = "移除未完成的${clearLabel}？",
+                            color = palette.ink,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 17.sp
+                        )
+                    },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text(
+                                text = "将清除当前「${clearSummary}」的续刷进度，方便你重新挑选单元或词数。已通关移交或已标熟的词条不会受影响。",
+                                color = palette.inkSec,
+                                fontSize = 13.sp,
+                                lineHeight = 19.sp
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(40.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(palette.redSoft)
+                                    .border(1.dp, palette.redBorder, RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        pendingClearResumeType = null
+                                        if (isProxyClear) {
+                                            clearProxyResumeState()
+                                        } else {
+                                            clearReadingResumeState()
+                                        }
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "Remove · 移除本次未完进度",
+                                    color = palette.red,
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                    },
+                    confirmButton = {},
+                    dismissButton = {
+                        TextButton(onClick = { pendingClearResumeType = null }) {
+                            Text("取消", color = palette.inkSec)
+                        }
+                    }
+                )
             }
         }
 
@@ -2048,7 +2193,8 @@ fun DualTrackStudyScreen(
                                 Toast.makeText(context, "上次代刷词条已全部处理完毕", Toast.LENGTH_SHORT).show()
                             }
                         }
-                    }
+                    },
+                    onClearProxySession = { clearProxyResumeState() }
                 )
             }
         }

@@ -213,7 +213,7 @@ private fun rememberWordListPalette(): WordListPalette {
 private enum class ActivePopover { UNIT, SORT }
 private enum class UnitViewMode { MATRIX, LIST }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun WordListScreen(
     wordbook: Wordbook,
@@ -225,7 +225,8 @@ fun WordListScreen(
     isReadingProxyMode: Boolean = false,
     onStartReadingProxyQuiz: ((String, List<WordItem>) -> Unit)? = null,
     proxyResumeSummary: String? = null,
-    onResumeProxySession: (() -> Unit)? = null
+    onResumeProxySession: (() -> Unit)? = null,
+    onClearProxySession: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -282,6 +283,7 @@ fun WordListScreen(
     // 底部弹窗
     var showDictationSheet by remember { mutableStateOf(false) }
     var showExportSheet by remember { mutableStateOf(false) }
+    var showClearResumeDialog by remember { mutableStateOf(false) }
 
     // 显示设置
     val hideGradingRecords by DisplaySettingsRepository.hideGradingRecords.collectAsState()
@@ -723,6 +725,19 @@ fun WordListScreen(
                 lazyListState.scrollToItem((targetIdx - 2).coerceAtLeast(0))
                 hasScrolledToInitialAnchor = true
             }
+        }
+    }
+
+    val isProxyQuizAction = isReadingProxyMode && onStartReadingProxyQuiz != null
+    val isReadQuizAction = !isProxyQuizAction && trackFilter == DualTrackQuizEngine.TRACK_READ && onStartReadingQuiz != null
+    val effectiveResumeSummary = remember(proxyResumeSummary, isReadQuizAction, allWords) {
+        if (!proxyResumeSummary.isNullOrBlank()) {
+            proxyResumeSummary
+        } else if (isReadQuizAction) {
+            val pendingStage2 = DualTrackQuizEngine.getStep2ReadingWords(allWords).size
+            if (pendingStage2 > 0) "上次阅读未完 · 汉译英 剩 $pendingStage2 词" else null
+        } else {
+            null
         }
     }
 
@@ -1502,19 +1517,6 @@ fun WordListScreen(
         }
 
         // E. FIXED FLAT BOTTOM ACTION BAR (60.dp)
-        val isProxyQuizAction = isReadingProxyMode && onStartReadingProxyQuiz != null
-        val isReadQuizAction = !isProxyQuizAction && trackFilter == DualTrackQuizEngine.TRACK_READ && onStartReadingQuiz != null
-        val effectiveResumeSummary = remember(proxyResumeSummary, isReadQuizAction, allWords) {
-            if (!proxyResumeSummary.isNullOrBlank()) {
-                proxyResumeSummary
-            } else if (isReadQuizAction) {
-                val pendingStage2 = DualTrackQuizEngine.getStep2ReadingWords(allWords).size
-                if (pendingStage2 > 0) "上次阅读未完 · 汉译英 剩 $pendingStage2 词" else null
-            } else {
-                null
-            }
-        }
-
         if ((isProxyQuizAction || isReadQuizAction) && !effectiveResumeSummary.isNullOrBlank() && onResumeProxySession != null) {
             HorizontalDivider(thickness = 1.dp, color = palette.border)
             Row(
@@ -1522,10 +1524,18 @@ fun WordListScreen(
                     .fillMaxWidth()
                     .height(34.dp)
                     .background(palette.goldTint)
-                    .clickable {
-                        openPopover = null
-                        onResumeProxySession()
-                    }
+                    .combinedClickable(
+                        onClick = {
+                            openPopover = null
+                            onResumeProxySession()
+                        },
+                        onLongClick = if (onClearProxySession != null) {
+                            {
+                                openPopover = null
+                                showClearResumeDialog = true
+                            }
+                        } else null
+                    )
                     .padding(horizontal = 16.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
@@ -1942,6 +1952,65 @@ fun WordListScreen(
             dismissButton = {
                 TextButton(onClick = { activeActionWordItem = null }) {
                     Text("关闭", color = palette.inkSecondary)
+                }
+            }
+        )
+    }
+
+    if (showClearResumeDialog && onClearProxySession != null) {
+        val modeName = if (isProxyQuizAction) "阅读代刷" else "阅读学习"
+        AlertDialog(
+            onDismissRequest = { showClearResumeDialog = false },
+            containerColor = palette.surface,
+            tonalElevation = 0.dp,
+            shape = RoundedCornerShape(16.dp),
+            title = {
+                Text(
+                    text = "移除未完成的${modeName}？",
+                    color = palette.inkPrimary,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 17.sp
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "将清除当前「${effectiveResumeSummary.orEmpty()}」的续刷进度，方便你重新挑选单元或词数。已通关移交或已标熟的词条不会受影响。",
+                        color = palette.inkSecondary,
+                        fontSize = 13.sp,
+                        lineHeight = 19.sp
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(40.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(palette.errBg)
+                            .border(1.dp, palette.errBorder, RoundedCornerShape(10.dp))
+                            .clickable {
+                                showClearResumeDialog = false
+                                onClearProxySession()
+                                reloadWords()
+                                scope.launch {
+                                    delay(250L)
+                                    reloadWords()
+                                }
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "Remove · 移除本次未完进度",
+                            color = palette.errFg,
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { showClearResumeDialog = false }) {
+                    Text("取消", color = palette.inkSecondary)
                 }
             }
         )
