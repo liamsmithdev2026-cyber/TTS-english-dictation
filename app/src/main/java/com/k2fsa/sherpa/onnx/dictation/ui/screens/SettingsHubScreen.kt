@@ -60,10 +60,12 @@ import com.k2fsa.sherpa.onnx.dictation.engine.AppStorageAnalyzer
 import com.k2fsa.sherpa.onnx.dictation.engine.AppStorageReport
 import com.k2fsa.sherpa.onnx.dictation.engine.DictionaryAudioFallback
 import com.k2fsa.sherpa.onnx.dictation.engine.ExternalTtsEngineManager
+import com.k2fsa.sherpa.onnx.dictation.engine.FocusLockManager
 import com.k2fsa.sherpa.onnx.dictation.engine.ModelDirectoryInspector
 import com.k2fsa.sherpa.onnx.dictation.engine.StorageItemBreakdown
 import com.k2fsa.sherpa.onnx.dictation.model.AccentType
 import com.k2fsa.sherpa.onnx.dictation.repository.AppDataBackupManager
+import com.k2fsa.sherpa.onnx.dictation.repository.GeneralSettingsRepository
 import com.k2fsa.sherpa.onnx.dictation.repository.NetworkAudioSettingsRepository
 import com.k2fsa.sherpa.onnx.dictation.repository.WordbookRepository
 import com.k2fsa.sherpa.onnx.dictation.ui.components.EditorialCalendarIcon
@@ -127,6 +129,8 @@ fun SettingsHubScreen(
     val netSettings by NetworkAudioSettingsRepository.settingsFlow.collectAsState()
     val auditLogs by NetworkAudioSettingsRepository.auditLogsFlow.collectAsState()
     val accent by ExternalTtsEngineManager.currentAccent.collectAsState()
+    val focusLockEnabled by GeneralSettingsRepository.focusLockEnabled.collectAsState()
+    val focusLockActive = focusLockEnabled && FocusLockManager.isAccessibilityServiceEnabled(context)
 
     var cacheStats by remember { mutableStateOf(DictionaryAudioFallback.getCacheStats(context)) }
     var isOnline by remember { mutableStateOf(DictionaryAudioFallback.isNetworkAvailable(context)) }
@@ -367,9 +371,16 @@ fun SettingsHubScreen(
 
             SettingsEditorialRow(
                 title = "通用设置",
-                subtitle = "管理【今日完成】跨日队列重置、查看今日召回与明日词单预告",
+                subtitle = "专注防分心锁机、管理【今日完成】跨日队列重置与明日词单预告",
                 iconBg = CardHighlight,
                 iconBorder = CardBorder,
+                badgeText = if (focusLockActive) "锁机已开" else "未开启",
+                badgeBg = if (focusLockActive) {
+                    if (isDark) Color(0xFF162920) else Color(0xFFE7F0EA)
+                } else {
+                    CardHighlight
+                },
+                badgeColor = if (focusLockActive) Color(0xFF2E6A4A) else TextSecondary,
                 onClick = onNavigateToGeneralSettings,
                 icon = { EditorialCalendarIcon(20) }
             )

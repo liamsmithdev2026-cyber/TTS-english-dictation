@@ -7,9 +7,11 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.remember
 import androidx.core.view.WindowCompat
 import com.k2fsa.sherpa.onnx.dictation.engine.ExternalTtsEngineManager
+import com.k2fsa.sherpa.onnx.dictation.engine.FocusLockManager
 import com.k2fsa.sherpa.onnx.dictation.engine.SherpaTtsEngineManager
 import com.k2fsa.sherpa.onnx.dictation.engine.StudyTimeTracker
 import com.k2fsa.sherpa.onnx.dictation.engine.TtsPlaybackCoordinator
+import com.k2fsa.sherpa.onnx.dictation.repository.GeneralSettingsRepository
 import com.k2fsa.sherpa.onnx.dictation.repository.NetworkAudioSettingsRepository
 import com.k2fsa.sherpa.onnx.dictation.repository.WordbookRepository
 import com.k2fsa.sherpa.onnx.dictation.ui.MainScaffold
@@ -24,6 +26,7 @@ class MainActivity : ComponentActivity() {
         // 首帧渲染前极速加载口音、模型能力画像与网络策略（< 2ms），保证首帧直接正确显示无需等待
         ExternalTtsEngineManager.preloadFast(applicationContext)
         NetworkAudioSettingsRepository.initialize(applicationContext)
+        GeneralSettingsRepository.initialize(applicationContext)
 
         setContent {
             val repository = remember { WordbookRepository(applicationContext) }
@@ -44,6 +47,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        FocusLockManager.stopLock()
         StudyTimeTracker.setForegroundActive(applicationContext, false)
         super.onDestroy()
         SherpaTtsEngineManager.stopPlayback()

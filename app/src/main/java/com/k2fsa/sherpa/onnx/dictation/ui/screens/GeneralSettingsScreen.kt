@@ -32,9 +32,12 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -52,8 +55,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.k2fsa.sherpa.onnx.dictation.engine.DailyRecommendationEngine
 import com.k2fsa.sherpa.onnx.dictation.engine.DailyRecommendationPlan
+import com.k2fsa.sherpa.onnx.dictation.engine.FocusLockManager
 import com.k2fsa.sherpa.onnx.dictation.engine.TomorrowForecastItem
 import com.k2fsa.sherpa.onnx.dictation.model.WordItem
 import com.k2fsa.sherpa.onnx.dictation.repository.DictationHistoryRepository
@@ -97,14 +104,46 @@ fun GeneralSettingsScreen(
     val scope = rememberCoroutineScope()
     val dailyProgress by DictationHistoryRepository.dailyProgressFlow.collectAsState()
     val supplementCount by GeneralSettingsRepository.dailyNewWordsSupplement.collectAsState()
+    val focusLockEnabled by GeneralSettingsRepository.focusLockEnabled.collectAsState()
+    val isServiceConnected by FocusLockManager.isServiceConnectedFlow.collectAsState()
+
+    var isAccessibilityEnabled by remember {
+        mutableStateOf(FocusLockManager.isAccessibilityServiceEnabled(context))
+    }
+    var pendingAutoEnableAfterAuth by remember { mutableStateOf(false) }
+    var showFocusLockGuideDialog by remember { mutableStateOf(false) }
 
     var todayPlan by remember { mutableStateOf<DailyRecommendationPlan?>(null) }
     var tomorrowForecast by remember { mutableStateOf<List<TomorrowForecastItem>>(emptyList()) }
     var isLoadingData by remember { mutableStateOf(true) }
     var showClearConfirmDialog by remember { mutableStateOf(false) }
 
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                val enabledNow = FocusLockManager.isAccessibilityServiceEnabled(context)
+                isAccessibilityEnabled = enabledNow
+                if (enabledNow && pendingAutoEnableAfterAuth) {
+                    pendingAutoEnableAfterAuth = false
+                    GeneralSettingsRepository.setFocusLockEnabled(context, true)
+                    Toast.makeText(context, "无障碍已授权，背词专注锁机已开启", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(isServiceConnected) {
+        if (isServiceConnected) {
+            isAccessibilityEnabled = true
+        }
+    }
+
     LaunchedEffect(Unit) {
         GeneralSettingsRepository.initialize(context)
+        isAccessibilityEnabled = FocusLockManager.isAccessibilityServiceEnabled(context)
     }
 
     LaunchedEffect(dailyProgress, supplementCount) {
@@ -114,6 +153,46 @@ fun GeneralSettingsScreen(
         todayPlan = plan
         tomorrowForecast = forecast
         isLoadingData = false
+    }
+
+    if (showFocusLockGuideDialog) {
+        AlertDialog(
+            onDismissRequest = { showFocusLockGuideDialog = false },
+            title = {
+                Text(
+                    text = "开启一次无障碍授权",
+                    color = TextPrimary,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Text(
+                    text = "请在系统「无障碍」设置中找到「背词专注锁机（防分心拉回）」并开启开关。\n\n仅在背单词或听写进行中自动接管，平时未背词时完全静默待命、不读取屏幕文字也不耗电。",
+                    color = TextSecondary,
+                    fontSize = 14.sp,
+                    lineHeight = 20.sp
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showFocusLockGuideDialog = false
+                        pendingAutoEnableAfterAuth = true
+                        FocusLockManager.openAccessibilitySettings(context)
+                    }
+                ) {
+                    Text("前往无障碍设置", color = WarmGold, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showFocusLockGuideDialog = false }) {
+                    Text("取消", color = TextSecondary)
+                }
+            },
+            containerColor = CardBackground,
+            shape = RoundedCornerShape(16.dp)
+        )
     }
 
     if (showClearConfirmDialog) {
@@ -176,9 +255,130 @@ fun GeneralSettingsScreen(
             item {
                 EditorialSubScreenHeader(
                     title = "通用设置",
-                    subtitle = "管理【今日完成】队列与查看日程明细",
+                    subtitle = "管理背词专注锁机、【今日完成】队列与日程明细",
                     onBack = onBack
                 )
+            }
+
+            // ==================== 卡片零：背词专注锁机（无障碍防分心） ====================
+            item {
+                val effectiveLockActive = focusLockEnabled && isAccessibilityEnabled
+                EditorialCard {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "背词专注锁机（防分心拉回）",
+                                    color = TextPrimary,
+                                    fontSize = 15.5.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = "进入背词/听写自动锁机，切出其他应用立即拉回",
+                                    color = TextSecondary,
+                                    fontSize = 12.sp
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(if (isAccessibilityEnabled) EditorialEmeraldSoft else EditorialGoldSoft)
+                                    .border(
+                                        1.dp,
+                                        if (isAccessibilityEnabled) EditorialEmerald.copy(alpha = 0.35f) else WarmGold.copy(alpha = 0.4f),
+                                        RoundedCornerShape(999.dp)
+                                    )
+                                    .clickable {
+                                        if (!isAccessibilityEnabled) {
+                                            pendingAutoEnableAfterAuth = true
+                                        }
+                                        FocusLockManager.openAccessibilitySettings(context)
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                            ) {
+                                Text(
+                                    text = if (isAccessibilityEnabled) "已授权 · 待命中" else "未授权 · 需开启",
+                                    color = if (isAccessibilityEnabled) EditorialEmerald else WarmGoldDark,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(CardHighlight)
+                                .border(1.dp, CardBorder, RoundedCornerShape(12.dp))
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "背词 / 听写时自动锁机",
+                                    color = TextPrimary,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = if (effectiveLockActive) {
+                                        "已开启：本轮背完或听写结束自动解锁"
+                                    } else if (focusLockEnabled && !isAccessibilityEnabled) {
+                                        "开关已开，但尚未授予系统无障碍权限"
+                                    } else {
+                                        "关闭状态：允许自由切换其他应用"
+                                    },
+                                    color = TextSecondary,
+                                    fontSize = 11.5.sp
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Switch(
+                                checked = effectiveLockActive,
+                                onCheckedChange = { checked ->
+                                    if (checked) {
+                                        val authNow = FocusLockManager.isAccessibilityServiceEnabled(context)
+                                        isAccessibilityEnabled = authNow
+                                        if (!authNow) {
+                                            showFocusLockGuideDialog = true
+                                        } else {
+                                            GeneralSettingsRepository.setFocusLockEnabled(context, true)
+                                            Toast.makeText(context, "已开启背词专注锁机", Toast.LENGTH_SHORT).show()
+                                        }
+                                    } else {
+                                        GeneralSettingsRepository.setFocusLockEnabled(context, false)
+                                        FocusLockManager.stopLock()
+                                        Toast.makeText(context, "已关闭背词专注锁机", Toast.LENGTH_SHORT).show()
+                                    }
+                                },
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = Color.White,
+                                    checkedTrackColor = EditorialEmerald,
+                                    uncheckedThumbColor = TextMuted,
+                                    uncheckedTrackColor = CardBackground
+                                )
+                            )
+                        }
+
+                        Text(
+                            text = "仅需在系统无障碍中授权一次；不背词时完全静默待命不耗电；来电、锁屏与输入法自动白名单放行。部分机型若系统拦截拉回，请在应用权限中开启「后台弹出界面」。",
+                            color = TextMuted,
+                            fontSize = 11.5.sp,
+                            lineHeight = 17.sp
+                        )
+                    }
+                }
             }
 
             // ==================== 卡片一：【今日完成】队列控制中心 ====================

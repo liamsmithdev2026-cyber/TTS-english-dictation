@@ -9,4 +9,6 @@
     <string name="sentence_2_text">Mr. Smith bought 3 apples at 5:30 p.m. in the U.S.</string>
     <string name="sentence_3_title">长难句测试</string>
     <string name="sentence_3_text">Artificial intelligence has fundamentally transformed how we process natural language.</string>
+    <string name="focus_lock_service_label">背词专注锁机（防分心拉回）</string>
+    <string name="focus_lock_accessibility_desc">仅在背单词或听写进行中启用：检测到切出到其他应用时自动拉回背词页面。未背词时完全静默待命，不读取屏幕内容、不耗电。</string>
 </resources>

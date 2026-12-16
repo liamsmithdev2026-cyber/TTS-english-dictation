@@ -14,11 +14,15 @@ import kotlinx.coroutines.flow.asStateFlow
 object GeneralSettingsRepository {
     private const val PREFS_NAME = "dictation_general_settings"
     private const val KEY_DAILY_NEW_WORDS_SUPPLEMENT = "daily_new_words_supplement"
+    private const val KEY_FOCUS_LOCK_ENABLED = "focus_lock_enabled"
 
     private var sharedPreferences: SharedPreferences? = null
 
     private val _dailyNewWordsSupplement = MutableStateFlow(0)
     val dailyNewWordsSupplement: StateFlow<Int> = _dailyNewWordsSupplement.asStateFlow()
+
+    private val _focusLockEnabled = MutableStateFlow(false)
+    val focusLockEnabled: StateFlow<Boolean> = _focusLockEnabled.asStateFlow()
 
     @Synchronized
     fun initialize(context: Context) {
@@ -27,6 +31,7 @@ object GeneralSettingsRepository {
             sharedPreferences = prefs
             val savedCount = prefs.getInt(KEY_DAILY_NEW_WORDS_SUPPLEMENT, 0)
             _dailyNewWordsSupplement.value = savedCount
+            _focusLockEnabled.value = prefs.getBoolean(KEY_FOCUS_LOCK_ENABLED, false)
         }
     }
 
@@ -44,5 +49,16 @@ object GeneralSettingsRepository {
         }
         _dailyNewWordsSupplement.value = validCount
         sharedPreferences?.edit()?.putInt(KEY_DAILY_NEW_WORDS_SUPPLEMENT, validCount)?.apply()
+    }
+
+    fun isFocusLockEnabled(context: Context): Boolean {
+        initialize(context)
+        return _focusLockEnabled.value
+    }
+
+    fun setFocusLockEnabled(context: Context, enabled: Boolean) {
+        initialize(context)
+        _focusLockEnabled.value = enabled
+        sharedPreferences?.edit()?.putBoolean(KEY_FOCUS_LOCK_ENABLED, enabled)?.apply()
     }
 }

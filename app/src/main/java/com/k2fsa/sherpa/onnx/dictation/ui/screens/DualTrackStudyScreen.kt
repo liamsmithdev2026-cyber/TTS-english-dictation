@@ -85,6 +85,7 @@ import androidx.compose.ui.unit.sp
 import com.k2fsa.sherpa.onnx.dictation.engine.DatabasePosNormalizer
 import com.k2fsa.sherpa.onnx.dictation.engine.DualTrackQuestion
 import com.k2fsa.sherpa.onnx.dictation.engine.DualTrackQuizEngine
+import com.k2fsa.sherpa.onnx.dictation.engine.FocusLockManager
 import com.k2fsa.sherpa.onnx.dictation.engine.ReadingProxyCheckpoint
 import com.k2fsa.sherpa.onnx.dictation.engine.SherpaTtsEngineManager
 import com.k2fsa.sherpa.onnx.dictation.model.ChapterInfo
@@ -905,32 +906,57 @@ fun DualTrackStudyScreen(
         }
     }
 
+    var pendingFocusExitAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+
+    fun requestExitWithFocusGuard(realExit: () -> Unit) {
+        if (FocusLockManager.isLocking) {
+            pendingFocusExitAction = realExit
+        } else {
+            realExit()
+        }
+    }
+
     BackHandler(enabled = activePage != ReadingTabPage.HOME) {
-        pipelineActive = false
-        when (activePage) {
-            ReadingTabPage.W_PROXY_STEP1 -> {
-                wProxyStage1Session = null
-                proxyCheckpointRefreshTick += 1L
-                activePage = ReadingTabPage.W_PROXY_WORDBOOK
-            }
-            ReadingTabPage.W_PROXY_STEP2 -> {
-                wProxyStage2Session = null
-                proxyCheckpointRefreshTick += 1L
-                activePage = ReadingTabPage.W_PROXY_WORDBOOK
-            }
-            ReadingTabPage.W_PROXY_WORDBOOK -> {
-                proxyRemainingQueue = emptyList()
-                activePage = ReadingTabPage.HOME
-            }
-            else -> {
-                step1Session = null
-                step2SessionSpec = null
-                readingRemainingQueue = emptyList()
-                readingCheckpointRefreshTick += 1L
-                proxyRemainingQueue = emptyList()
-                activePage = ReadingTabPage.HOME
+        requestExitWithFocusGuard {
+            pipelineActive = false
+            when (activePage) {
+                ReadingTabPage.W_PROXY_STEP1 -> {
+                    wProxyStage1Session = null
+                    proxyCheckpointRefreshTick += 1L
+                    activePage = ReadingTabPage.W_PROXY_WORDBOOK
+                }
+                ReadingTabPage.W_PROXY_STEP2 -> {
+                    wProxyStage2Session = null
+                    proxyCheckpointRefreshTick += 1L
+                    activePage = ReadingTabPage.W_PROXY_WORDBOOK
+                }
+                ReadingTabPage.W_PROXY_WORDBOOK -> {
+                    proxyRemainingQueue = emptyList()
+                    activePage = ReadingTabPage.HOME
+                }
+                else -> {
+                    step1Session = null
+                    step2SessionSpec = null
+                    readingRemainingQueue = emptyList()
+                    readingCheckpointRefreshTick += 1L
+                    proxyRemainingQueue = emptyList()
+                    activePage = ReadingTabPage.HOME
+                }
             }
         }
+    }
+
+    if (pendingFocusExitAction != null) {
+        FocusLockExitConfirmDialog(
+            palette = palette,
+            onContinue = { pendingFocusExitAction = null },
+            onForceExit = {
+                FocusLockManager.stopLock()
+                val action = pendingFocusExitAction
+                pendingFocusExitAction = null
+                action?.invoke()
+            }
+        )
     }
 
     if (currentWordbook == null) {
@@ -1693,11 +1719,13 @@ fun DualTrackStudyScreen(
                     repository = repository,
                     onWordsUpdated = { allWords = it },
                     onBack = {
-                        pipelineActive = false
-                        step1Session = null
-                        readingRemainingQueue = emptyList()
-                        readingCheckpointRefreshTick += 1L
-                        activePage = ReadingTabPage.HOME
+                        requestExitWithFocusGuard {
+                            pipelineActive = false
+                            step1Session = null
+                            readingRemainingQueue = emptyList()
+                            readingCheckpointRefreshTick += 1L
+                            activePage = ReadingTabPage.HOME
+                        }
                     },
                     onContinueStep2 = { nextStage2Words ->
                         val fallbackStep2 = DualTrackQuizEngine.getStep2ReadingWords(allReadingWords)
@@ -1832,11 +1860,13 @@ fun DualTrackStudyScreen(
                 repository = repository,
                 onWordsUpdated = { allWords = it },
                 onBack = {
-                    pipelineActive = false
-                    step2SessionSpec = null
-                    readingRemainingQueue = emptyList()
-                    readingCheckpointRefreshTick += 1L
-                    activePage = ReadingTabPage.HOME
+                    requestExitWithFocusGuard {
+                        pipelineActive = false
+                        step2SessionSpec = null
+                        readingRemainingQueue = emptyList()
+                        readingCheckpointRefreshTick += 1L
+                        activePage = ReadingTabPage.HOME
+                    }
                 },
                 onStageFinished = { latestWords ->
                     allWords = latestWords
@@ -2000,8 +2030,10 @@ fun DualTrackStudyScreen(
                     )
                 },
                 onBack = {
-                    pipelineActive = false
-                    activePage = ReadingTabPage.HOME
+                    requestExitWithFocusGuard {
+                        pipelineActive = false
+                        activePage = ReadingTabPage.HOME
+                    }
                 },
                 onStageFinished = { latestWords ->
                     allWords = latestWords
@@ -2219,10 +2251,12 @@ fun DualTrackStudyScreen(
                     repository = repository,
                     onWordsUpdated = { allWords = it },
                     onBack = {
-                        wProxyStage1Session = null
-                        proxyRemainingQueue = emptyList()
-                        proxyCheckpointRefreshTick += 1L
-                        activePage = ReadingTabPage.W_PROXY_WORDBOOK
+                        requestExitWithFocusGuard {
+                            wProxyStage1Session = null
+                            proxyRemainingQueue = emptyList()
+                            proxyCheckpointRefreshTick += 1L
+                            activePage = ReadingTabPage.W_PROXY_WORDBOOK
+                        }
                     },
                     onContinueStep2 = { nextStage2Words ->
                         val fallbackPending = (
@@ -2346,10 +2380,12 @@ fun DualTrackStudyScreen(
                     repository = repository,
                     onWordsUpdated = { allWords = it },
                     onBack = {
-                        wProxyStage2Session = null
-                        proxyRemainingQueue = emptyList()
-                        proxyCheckpointRefreshTick += 1L
-                        activePage = ReadingTabPage.W_PROXY_WORDBOOK
+                        requestExitWithFocusGuard {
+                            wProxyStage2Session = null
+                            proxyRemainingQueue = emptyList()
+                            proxyCheckpointRefreshTick += 1L
+                            activePage = ReadingTabPage.W_PROXY_WORDBOOK
+                        }
                     },
                     onStageFinished = { latestWords ->
                         allWords = latestWords
@@ -2646,6 +2682,10 @@ private fun Step1EnToCnScreen(
     }
 
     val currentWord = queue.getOrNull(cursor)
+    FocusLockGuardEffect(
+        active = currentWord != null,
+        sessionLabel = headerTitle
+    )
     val question = remember(currentWord?.id, cursor, sessionKey) {
         currentWord?.let {
             DualTrackQuizEngine.buildStage1Question(
@@ -3359,6 +3399,10 @@ private fun Step2CnToEnScreen(
     }
 
     val currentWord = shuffledQueue.getOrNull(cursor)
+    FocusLockGuardEffect(
+        active = currentWord != null,
+        sessionLabel = "汉译英"
+    )
     val question = remember(currentWord?.id, cursor, sessionKey) {
         currentWord?.let {
             DualTrackQuizEngine.buildStage2Question(
@@ -4281,6 +4325,10 @@ private fun FinalCheckTwoPhaseScreen(
 
     val activeQueue = if (batchPhase == 1) phase1Queue else phase2Queue
     val currentWord = if (inSession) activeQueue.getOrNull(cursor) else null
+    FocusLockGuardEffect(
+        active = inSession && currentWord != null,
+        sessionLabel = scopeLabel
+    )
     val activeQuestion = remember(currentWord?.id, cursor, batchPhase, batchRoundTick, useInflection, sessionKey) {
         currentWord?.let { target ->
             if (batchPhase == 1) {
@@ -5811,6 +5859,84 @@ private fun FinalCheckTwoPhaseScreen(
             }
         }
     }
+}
+
+@Composable
+private fun FocusLockGuardEffect(
+    active: Boolean,
+    sessionLabel: String
+) {
+    val context = LocalContext.current
+    LaunchedEffect(active, sessionLabel) {
+        if (active) {
+            FocusLockManager.startLock(context, sessionLabel)
+        } else {
+            FocusLockManager.stopLock()
+        }
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            FocusLockManager.stopLock()
+        }
+    }
+}
+
+@Composable
+private fun FocusLockExitConfirmDialog(
+    palette: ReadingHubPalette,
+    onContinue: () -> Unit,
+    onForceExit: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onContinue,
+        containerColor = palette.surface,
+        tonalElevation = 0.dp,
+        shape = RoundedCornerShape(16.dp),
+        title = {
+            Text(
+                text = "正在专注背词，背完自动解锁",
+                color = palette.ink,
+                fontWeight = FontWeight.Bold,
+                fontSize = 16.5.sp
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "当前已开启背词专注锁机，完成本组词后会自动解除锁机。如遇急事需中断，可点击下方紧急解锁退出。",
+                    color = palette.inkSec,
+                    fontSize = 13.sp,
+                    lineHeight = 19.sp
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(40.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(palette.green)
+                        .clickable { onContinue() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "继续背词",
+                        color = palette.greenInk,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            TextButton(onClick = onForceExit) {
+                Text(
+                    text = "紧急放弃并解锁",
+                    color = palette.red,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        }
+    )
 }
 
 @Composable

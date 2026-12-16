@@ -72,6 +72,7 @@ import androidx.compose.ui.unit.sp
 import com.k2fsa.sherpa.onnx.dictation.engine.AutoFamiliarPromotionEngine
 import com.k2fsa.sherpa.onnx.dictation.engine.DictationQueueRunner
 import com.k2fsa.sherpa.onnx.dictation.engine.DualTrackQuizEngine
+import com.k2fsa.sherpa.onnx.dictation.engine.FocusLockManager
 import com.k2fsa.sherpa.onnx.dictation.engine.SherpaTtsEngineManager
 import com.k2fsa.sherpa.onnx.dictation.engine.StudyTimeTracker
 import com.k2fsa.sherpa.onnx.dictation.model.DictationConfig
@@ -214,6 +215,8 @@ fun DictationPlayerScreen(
     var isPeekAnswer by remember { mutableStateOf(false) }
     var showConfigSheet by remember { mutableStateOf(false) }
     var showWordListSheet by remember { mutableStateOf(false) }
+    val isFocusLocking by FocusLockManager.isLockingFlow.collectAsState()
+    var showFocusExitConfirm by remember { mutableStateOf(false) }
 
     val currentWord = currentWordsList.getOrNull(currentIndex)
 
@@ -271,7 +274,8 @@ fun DictationPlayerScreen(
         }
     }
 
-    val handleExit: () -> Unit = {
+    val performRealExit: () -> Unit = {
+        FocusLockManager.stopLock()
         if (sessionMode == AutoFamiliarPromotionEngine.MODE_FINAL_MASTERY_CHECK &&
             wordbookId.isNotBlank() &&
             currentWordsList.isNotEmpty()
@@ -295,8 +299,22 @@ fun DictationPlayerScreen(
         onExit()
     }
 
+    val handleExit: () -> Unit = {
+        if (isFocusLocking && !isCompleted) {
+            showFocusExitConfirm = true
+        } else {
+            performRealExit()
+        }
+    }
+
     BackHandler {
         handleExit()
+    }
+
+    LaunchedEffect(isCompleted) {
+        if (isCompleted) {
+            FocusLockManager.stopLock()
+        }
     }
 
     LaunchedEffect(Unit) {
@@ -326,7 +344,11 @@ fun DictationPlayerScreen(
 
     DisposableEffect(Unit) {
         StudyTimeTracker.startTracking(context)
+        if (!isCompleted && currentWordsList.isNotEmpty()) {
+            FocusLockManager.startLock(context, "听写 · $sessionTitle")
+        }
         onDispose {
+            FocusLockManager.stopLock()
             StudyTimeTracker.stopTracking(context)
             queueRunner.stopAndRelease()
         }
@@ -351,6 +373,8 @@ fun DictationPlayerScreen(
                 currentIndex = currentIndex,
                 totalCount = currentWordsList.size,
                 palette = palette,
+                isFocusLocking = isFocusLocking,
+                onFocusBadgeClick = { showFocusExitConfirm = true },
                 onBack = handleExit,
                 onOpenSettings = { showConfigSheet = true }
             )
@@ -593,6 +617,48 @@ fun DictationPlayerScreen(
                 onDismiss = { showWordListSheet = false }
             )
         }
+
+        if (showFocusExitConfirm) {
+            AlertDialog(
+                onDismissRequest = { showFocusExitConfirm = false },
+                containerColor = palette.surface,
+                shape = RoundedCornerShape(18.dp),
+                title = {
+                    Text(
+                        text = "正在专注听写中",
+                        color = palette.inkPrimary,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 17.sp
+                    )
+                },
+                text = {
+                    Text(
+                        text = "当前已开启背词专注锁机，听写完成后会自动解锁。如果遇到急事，可点击下方按钮紧急放弃并解锁退出。",
+                        color = palette.inkSecondary,
+                        fontSize = 13.5.sp,
+                        lineHeight = 20.sp
+                    )
+                },
+                confirmButton = {
+                    Button(
+                        onClick = { showFocusExitConfirm = false },
+                        colors = ButtonDefaults.buttonColors(containerColor = palette.gold)
+                    ) {
+                        Text("继续听写", color = palette.playIcon, fontWeight = FontWeight.Bold)
+                    }
+                },
+                dismissButton = {
+                    TextButton(
+                        onClick = {
+                            showFocusExitConfirm = false
+                            performRealExit()
+                        }
+                    ) {
+                        Text("紧急放弃并解锁", color = palette.terracotta, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            )
+        }
     }
 }
 
@@ -601,6 +667,8 @@ private fun VelvetTopBar(
     currentIndex: Int,
     totalCount: Int,
     palette: VelvetPalette,
+    isFocusLocking: Boolean = false,
+    onFocusBadgeClick: () -> Unit = {},
     onBack: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
@@ -646,13 +714,33 @@ private fun VelvetTopBar(
             )
         }
 
-        Text(
-            text = "听写",
-            color = palette.inkPrimary,
-            fontSize = 17.sp,
-            fontWeight = FontWeight.Bold,
-            letterSpacing = 0.5.sp
-        )
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(
+                text = "听写",
+                color = palette.inkPrimary,
+                fontSize = 17.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 0.5.sp
+            )
+            if (isFocusLocking) {
+                Spacer(modifier = Modifier.height(2.dp))
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(palette.gold.copy(alpha = 0.14f))
+                        .border(1.dp, palette.gold.copy(alpha = 0.4f), RoundedCornerShape(999.dp))
+                        .clickable { onFocusBadgeClick() }
+                        .padding(horizontal = 7.dp, vertical = 1.dp)
+                ) {
+                    Text(
+                        text = "专注锁机中",
+                        color = palette.gold,
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        }
 
         Box(
             modifier = Modifier.widthIn(min = 78.dp),
