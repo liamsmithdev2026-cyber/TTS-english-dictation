@@ -130,12 +130,17 @@ object ReadingMistakeRepository {
 
     /**
      * 基于历史错题构建「混淆对回炉」映射：目标词(小写) -> 曾误选过的形近英文词集合(小写)
+     * 当 wordbookId 为 null 或空串时，聚合全应用所有历史阅读错题构建全局混淆表。
      */
-    fun buildConfusionMap(wordbookId: String): Map<String, Set<String>> {
-        if (wordbookId.isBlank()) return emptyMap()
+    fun buildConfusionMap(wordbookId: String? = null): Map<String, Set<String>> {
         val result = mutableMapOf<String, MutableSet<String>>()
-        _mistakesFlow.value
-            .filter { it.wordbookId == wordbookId && !it.isTimeout }
+        val scoped = if (wordbookId.isNullOrBlank()) {
+            _mistakesFlow.value
+        } else {
+            _mistakesFlow.value.filter { it.wordbookId == wordbookId }
+        }
+        scoped
+            .filter { !it.isTimeout }
             .forEach { rec ->
                 val targetKey = rec.word.trim().lowercase(Locale.US)
                 if (targetKey.isEmpty()) return@forEach
@@ -188,6 +193,41 @@ object ReadingMistakeRepository {
         }
     }
 
+    /**
+     * 全应用维度消除指定单词的所有未解决阅读错题（解决换书/跨书重刷后旧书错题消不掉问题）
+     */
+    fun markWordResolvedGlobally(context: Context, word: String) {
+        val target = word.trim().lowercase(Locale.US)
+        if (target.isEmpty()) return
+        val appCtx = context.applicationContext
+        val current = _mistakesFlow.value
+        val changed = current.any {
+            !it.resolved && it.word.trim().lowercase(Locale.US) == target
+        }
+        if (!changed) return
+        val updated = current.map { rec ->
+            if (!rec.resolved && rec.word.trim().lowercase(Locale.US) == target) {
+                rec.copy(resolved = true)
+            } else {
+                rec
+            }
+        }
+        _mistakesFlow.value = updated
+        ioScope.launch {
+            mutex.withLock {
+                val latest = _mistakesFlow.value.map { rec ->
+                    if (!rec.resolved && rec.word.trim().lowercase(Locale.US) == target) {
+                        rec.copy(resolved = true)
+                    } else {
+                        rec
+                    }
+                }
+                _mistakesFlow.value = latest
+                runCatching { File(appCtx.filesDir, FILE_NAME).writeText(gson.toJson(latest)) }
+            }
+        }
+    }
+
     suspend fun clearForWordbook(context: Context, wordbookId: String) = withContext(Dispatchers.IO) {
         val appCtx = context.applicationContext
         mutex.withLock {
@@ -216,7 +256,7 @@ object ReadingMistakeRepository {
                 } else {
                     changed = true
                     val key = rec.word.trim().lowercase(Locale.US)
-                    if (!rec.resolved && preservedWordKeys.contains(key)) {
+                    if (preservedWordKeys.contains(key)) {
                         rec.copy(wordbookId = toWordbookId)
                     } else {
                         null

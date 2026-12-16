@@ -224,6 +224,7 @@ internal fun ReadingMistakeRecord.matches(filter: ReadingErrorFilterType, query:
 fun ReadingErrorNotebookScreen(
     wordbookId: String,
     allWordbookWords: List<WordItem>,
+    globalScope: Boolean = false,
     onBack: () -> Unit,
     onPracticeWords: (String, List<WordItem>) -> Unit
 ) {
@@ -273,8 +274,8 @@ fun ReadingErrorNotebookScreen(
         }
     }
 
-    val bookMistakes = remember(allMistakes, wordbookId) {
-        allMistakes.filter { it.wordbookId == wordbookId }
+    val bookMistakes = remember(allMistakes, wordbookId, globalScope) {
+        if (globalScope) allMistakes else allMistakes.filter { it.wordbookId == wordbookId }
     }
 
     val todayEntries = remember(bookMistakes) {

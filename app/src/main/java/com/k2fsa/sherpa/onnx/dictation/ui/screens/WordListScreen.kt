@@ -2640,7 +2640,11 @@ private fun UnitAnchoredPopover(
                         val remainRatio = if (total > 0) (remaining.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
                         val isFull = total > 0 && remaining == 0
                         val stageColor = resolveStageBarColor(done, total)
-                        val numLabel = String.format(Locale.US, "%02d", origIdx)
+                        val numLabel = if (ch.id == WordbookRepository.UNIT_ZERO_DEMOTED_ID) {
+                            "00"
+                        } else {
+                            String.format(Locale.US, "%02d", origIdx)
+                        }
 
                         val tileBg = when {
                             isStart -> palette.goldTint
@@ -2723,8 +2727,16 @@ private fun UnitAnchoredPopover(
                 val indexedMatched = orderedEntries.filter { (origIdx, ch) ->
                     if (q.isEmpty()) true
                     else {
-                        val code = "u" + String.format(Locale.US, "%02d", origIdx)
-                        val numStr = String.format(Locale.US, "%02d", origIdx)
+                        val code = if (ch.id == WordbookRepository.UNIT_ZERO_DEMOTED_ID) {
+                            "u00"
+                        } else {
+                            "u" + String.format(Locale.US, "%02d", origIdx)
+                        }
+                        val numStr = if (ch.id == WordbookRepository.UNIT_ZERO_DEMOTED_ID) {
+                            "00"
+                        } else {
+                            String.format(Locale.US, "%02d", origIdx)
+                        }
                         code.contains(q) || numStr.contains(q) || ch.name.lowercase().contains(q)
                     }
                 }
@@ -2747,7 +2759,11 @@ private fun UnitAnchoredPopover(
                             val remainRatio = if (total > 0) (remaining.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
                             val isFull = total > 0 && remaining == 0
                             val stageColor = resolveStageBarColor(done, total)
-                            val code = "U" + String.format(Locale.US, "%02d", origIdx)
+                            val code = if (ch.id == WordbookRepository.UNIT_ZERO_DEMOTED_ID) {
+                                "U00"
+                            } else {
+                                "U" + String.format(Locale.US, "%02d", origIdx)
+                            }
 
                             Row(
                                 modifier = Modifier

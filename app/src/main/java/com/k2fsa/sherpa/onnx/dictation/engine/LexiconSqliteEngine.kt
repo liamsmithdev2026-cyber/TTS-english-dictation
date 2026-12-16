@@ -1130,7 +1130,7 @@ object LexiconSqliteEngine {
     suspend fun getLearnedEntries(sinceTimestampMs: Long = 0L): List<LexiconSqliteEntry> = withContext(Dispatchers.IO) {
         val db = dbHelper?.readableDatabase ?: return@withContext emptyList()
         val list = mutableListOf<LexiconSqliteEntry>()
-        val baseCond = "($COL_STUDY_STATUS >= 1 OR $COL_LAST_STUDIED_TIME > 0 OR $COL_DICTATION_TOTAL_COUNT > 0 OR $COL_WORD_ERROR_COUNT > 0 OR $COL_POS_ERROR_COUNT > 0 OR $COL_MEANING_ERROR_COUNT > 0)"
+        val baseCond = "($COL_STUDY_STATUS >= 1 OR $COL_LAST_STUDIED_TIME > 0 OR $COL_DICTATION_TOTAL_COUNT > 0 OR $COL_WORD_ERROR_COUNT > 0 OR $COL_POS_ERROR_COUNT > 0 OR $COL_MEANING_ERROR_COUNT > 0 OR $COL_STAGE1_DONE = 1 OR $COL_STAGE2_DONE = 1 OR $COL_FINAL_STREAK > 0 OR $COL_UNLOCK_AT > 0)"
         val selection = if (sinceTimestampMs > 0L) "$baseCond AND $COL_LAST_STUDIED_TIME >= ?" else baseCond
         val args = if (sinceTimestampMs > 0L) arrayOf(sinceTimestampMs.toString()) else null
 

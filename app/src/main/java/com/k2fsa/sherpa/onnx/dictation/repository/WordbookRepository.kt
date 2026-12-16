@@ -27,6 +27,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStream
+import java.util.Locale
 import java.util.UUID
 
 class WordbookRepository(private val context: Context) {
@@ -133,6 +134,7 @@ class WordbookRepository(private val context: Context) {
                     seedMasteredWordsAcrossExistingBooksOnce(currentList)
                 }
                 syncAllExistingBooksToDbOnce(currentList)
+                recoverOrphanReadingProgressFromDb()
                 LexiconSqliteEngine.refreshDbStats(context)
             }
         }
@@ -559,6 +561,244 @@ class WordbookRepository(private val context: Context) {
         return _wordbooksFlow.value.ifEmpty { loadWordbooksFromDisk() }
     }
 
+    private fun dbEntryToReadingWordItem(entry: com.k2fsa.sherpa.onnx.dictation.engine.LexiconSqliteEntry): WordItem {
+        val sourceLabel = listOf(entry.lastWordbookTitle.trim(), entry.lastChapterName.trim())
+            .filter { it.isNotBlank() }
+            .distinct()
+            .joinToString(" · ")
+            .ifBlank { "永久词库记录" }
+        return WordItem(
+            id = "db_r_${entry.text.trim().lowercase(Locale.US)}",
+            word = entry.text.trim(),
+            phonetic = entry.phoneticUs.ifBlank { entry.phoneticUk },
+            meaning = entry.meaningZh.ifBlank { entry.rawDefinition },
+            chapterId = "ch_db_recovered",
+            chapterName = sourceLabel,
+            studyStatus = entry.studyStatus,
+            isFavorite = entry.isFavorite,
+            lastStudiedTime = entry.lastStudiedTime,
+            errorCount = entry.wordErrorCount,
+            ebbinghausStage = entry.ebbinghausStage,
+            lastErrorTime = entry.lastErrorTime,
+            lastErrorReasons = entry.lastErrorReasons,
+            partOfSpeech = entry.pos,
+            pos = entry.pos,
+            wordErrorCount = entry.wordErrorCount,
+            posErrorCount = entry.posErrorCount,
+            meaningErrorCount = entry.meaningErrorCount,
+            memoryStability = entry.memoryStability,
+            dictationTotalCount = entry.dictationTotalCount,
+            consecutiveCorrectCount = entry.consecutiveCorrectCount,
+            seqCorrectStreak = entry.seqCorrectStreak,
+            dailyCorrectDayStreak = entry.dailyCorrectDayStreak,
+            lastDailyCorrectDate = entry.lastDailyCorrectDate,
+            lastDictationContextMode = entry.lastDictationContextMode,
+            isInFinalCheck = entry.isInFinalCheck,
+            isInheritedMasteryCheck = entry.isInheritedMasteryCheck,
+            lastWrongSpelling = entry.lastWrongSpelling,
+            highlightBoldPart = entry.highlightBoldPart,
+            lastWrongPos = entry.lastWrongPos,
+            lastWrongMeaning = entry.lastWrongMeaning,
+            lastErrorExplanation = entry.lastErrorExplanation,
+            trackType = entry.trackType.ifBlank { DualTrackQuizEngine.TRACK_READ },
+            stage1Done = entry.stage1Done,
+            stage2Done = entry.stage2Done,
+            hadMistake = entry.hadMistake,
+            finalStreak = entry.finalStreak,
+            unlockAt = entry.unlockAt,
+            wProxyStage1Done = entry.wProxyStage1Done
+        )
+    }
+
+    /**
+     * 应用级全局阅读轨记忆池：
+     * 聚合「当前词书 + 其他所有现存词书（含 wb_learned_archive）+ SQLite 永久库」中的全部 R 轨词条，
+     * 按 word.trim().lowercase(Locale.US) 合并去重，换书/删书后 Day 2 / Day 3 / 今日已阅 / 已标熟永不归零。
+     */
+    suspend fun getAllGlobalReadingWords(): List<WordItem> = withContext(Dispatchers.IO) {
+        val books = getAllWordbooks()
+        val currentBook = _currentWordbookFlow.value ?: books.firstOrNull { it.isCurrent }
+        val currentId = currentBook?.id
+
+        val orderedBooks = buildList {
+            if (currentBook != null) add(currentBook)
+            books.filter { it.id != currentId }.forEach { add(it) }
+        }
+
+        val mergedMap = LinkedHashMap<String, WordItem>()
+        val isFromCurrentBook = HashSet<String>()
+
+        fun mergeReadingCandidate(key: String, candidate: WordItem, fromCurrent: Boolean) {
+            val prev = mergedMap[key]
+            if (prev == null) {
+                mergedMap[key] = candidate
+                if (fromCurrent) isFromCurrentBook.add(key)
+                return
+            }
+
+            val eitherMastered = prev.studyStatus == 3 || candidate.studyStatus == 3
+            val preferCandidateProgress = !eitherMastered && (
+                candidate.lastStudiedTime > prev.lastStudiedTime ||
+                    (candidate.lastStudiedTime == prev.lastStudiedTime &&
+                        ((if (candidate.stage2Done) 2 else if (candidate.stage1Done) 1 else 0) + candidate.finalStreak * 3) >
+                        ((if (prev.stage2Done) 2 else if (prev.stage1Done) 1 else 0) + prev.finalStreak * 3))
+                )
+
+            val base = if (fromCurrent && key !in isFromCurrentBook) {
+                isFromCurrentBook.add(key)
+                candidate
+            } else {
+                prev
+            }
+            val progressSrc = if (preferCandidateProgress) candidate else prev
+
+            mergedMap[key] = base.copy(
+                phonetic = base.phonetic.ifBlank { candidate.phonetic }.ifBlank { prev.phonetic },
+                pos = base.pos.ifBlank { candidate.pos }.ifBlank { prev.pos },
+                partOfSpeech = base.partOfSpeech.ifBlank { candidate.partOfSpeech }.ifBlank { prev.partOfSpeech },
+                meaning = base.meaning.ifBlank { candidate.meaning }.ifBlank { prev.meaning },
+                studyStatus = if (eitherMastered) 3 else maxOf(prev.studyStatus, candidate.studyStatus),
+                lastStudiedTime = maxOf(prev.lastStudiedTime, candidate.lastStudiedTime),
+                errorCount = maxOf(prev.errorCount, candidate.errorCount),
+                wordErrorCount = maxOf(prev.wordErrorCount, candidate.wordErrorCount),
+                posErrorCount = maxOf(prev.posErrorCount, candidate.posErrorCount),
+                meaningErrorCount = maxOf(prev.meaningErrorCount, candidate.meaningErrorCount),
+                trackType = DualTrackQuizEngine.TRACK_READ,
+                stage1Done = if (eitherMastered) true else progressSrc.stage1Done,
+                stage2Done = if (eitherMastered) true else progressSrc.stage2Done,
+                hadMistake = prev.hadMistake || candidate.hadMistake,
+                finalStreak = if (eitherMastered) 2 else progressSrc.finalStreak,
+                unlockAt = if (eitherMastered) 0L else progressSrc.unlockAt,
+                wProxyStage1Done = if (eitherMastered) false else (prev.wProxyStage1Done || candidate.wProxyStage1Done)
+            )
+        }
+
+        val perBookWords = mutex.withLock {
+            orderedBooks.map { wb -> wb to readWordsFromDiskUnsynced(wb.id) }
+        }
+
+        for ((wb, words) in perBookWords) {
+            val fromCurrent = (wb.id == currentId)
+            for (w in words) {
+                if (DualTrackQuizEngine.effectiveTrack(w) != DualTrackQuizEngine.TRACK_READ) continue
+                val key = w.word.trim().lowercase(Locale.US)
+                if (key.isBlank()) continue
+                val tagged = if (fromCurrent) {
+                    w
+                } else {
+                    val srcPrefix = if (wb.id == LEARNED_ARCHIVE_WORDBOOK_ID) "旧书归档" else wb.title.trim().ifBlank { "其他词书" }
+                    val chLabel = w.chapterName.trim()
+                    val displayChapter = if (chLabel.isNotBlank() && !chLabel.startsWith(srcPrefix)) {
+                        "$srcPrefix · $chLabel"
+                    } else {
+                        chLabel.ifBlank { srcPrefix }
+                    }
+                    w.copy(
+                        chapterId = "ext_${wb.id}_${w.chapterId.ifBlank { "default" }}",
+                        chapterName = displayChapter
+                    )
+                }
+                mergeReadingCandidate(key, tagged, fromCurrent)
+            }
+        }
+
+        // 兜底扫一遍 SQLite 永久库：若某些已学/终检 R 词不在任何 JSON 中，自动补入全局记忆池
+        val dbEntries = runCatching { LexiconSqliteEngine.getLearnedEntries(0L) }.getOrDefault(emptyList())
+        for (entry in dbEntries) {
+            val key = entry.text.trim().lowercase(Locale.US)
+            if (key.isBlank()) continue
+            val isReadTrack = entry.trackType.equals(DualTrackQuizEngine.TRACK_READ, ignoreCase = true) ||
+                entry.stage1Done || entry.stage2Done || entry.finalStreak > 0 || entry.unlockAt > 0L
+            if (!isReadTrack) continue
+            val dbItem = dbEntryToReadingWordItem(entry)
+            if (DualTrackQuizEngine.effectiveTrack(dbItem) != DualTrackQuizEngine.TRACK_READ) continue
+            mergeReadingCandidate(key, dbItem, fromCurrent = false)
+        }
+
+        mergedMap.values.toList()
+    }
+
+    /**
+     * 启动自愈：将仅存在于 SQLite 永久库、却不在任何词书 JSON 中的 Day 2 / Day 3 待检 R 词补写入归档词库
+     */
+    private suspend fun recoverOrphanReadingProgressFromDb() {
+        val dbEntries = runCatching { LexiconSqliteEngine.getLearnedEntries(0L) }.getOrDefault(emptyList())
+        if (dbEntries.isEmpty()) return
+        val books = getAllWordbooks()
+        val existingKeys = mutex.withLock {
+            books.flatMap { wb -> readWordsFromDiskUnsynced(wb.id) }
+                .map { it.word.trim().lowercase(Locale.US) }
+                .filter { it.isNotBlank() }
+                .toHashSet()
+        }
+        val orphans = dbEntries.mapNotNull { entry ->
+            val key = entry.text.trim().lowercase(Locale.US)
+            if (key.isBlank() || key in existingKeys) return@mapNotNull null
+            val isDay2Or3 = entry.studyStatus != 3 && entry.stage1Done && entry.stage2Done &&
+                (entry.trackType.equals(DualTrackQuizEngine.TRACK_READ, ignoreCase = true) || entry.finalStreak > 0 || entry.unlockAt > 0L)
+            if (!isDay2Or3) return@mapNotNull null
+            dbEntryToReadingWordItem(entry).copy(
+                id = UUID.randomUUID().toString(),
+                chapterId = "ch_arch_db_recovered",
+                trackType = DualTrackQuizEngine.TRACK_READ
+            )
+        }
+        if (orphans.isEmpty()) return
+
+        mutex.withLock {
+            val existingArchive = readWordsFromDiskUnsynced(LEARNED_ARCHIVE_WORDBOOK_ID).toMutableList()
+            val merged = LinkedHashMap<String, WordItem>()
+            existingArchive.forEach { w ->
+                val k = w.word.trim().lowercase(Locale.US)
+                if (k.isNotBlank()) merged[k] = w
+            }
+            orphans.forEach { w ->
+                val k = w.word.trim().lowercase(Locale.US)
+                val prev = merged[k]
+                merged[k] = if (prev == null) w else mergePreservedWord(prev, w)
+            }
+            val finalArchiveWords = merged.values.toList()
+            getWordsFile(LEARNED_ARCHIVE_WORDBOOK_ID).writeText(gson.toJson(finalArchiveWords))
+
+            val list = _wordbooksFlow.value.toMutableList()
+            val chapters = finalArchiveWords
+                .groupBy { it.chapterId.ifBlank { "ch_arch_default" } }
+                .map { (cid, items) ->
+                    ChapterInfo(
+                        id = cid,
+                        name = items.firstOrNull()?.chapterName?.ifBlank { "已学归档" } ?: "已学归档",
+                        wordCount = items.size
+                    )
+                }
+            val masteredCount = finalArchiveWords.count { it.studyStatus == 3 }
+            val archiveIdx = list.indexOfFirst { it.id == LEARNED_ARCHIVE_WORDBOOK_ID }
+            if (archiveIdx >= 0) {
+                list[archiveIdx] = list[archiveIdx].copy(
+                    totalWords = finalArchiveWords.size,
+                    learnedWords = masteredCount,
+                    chapters = chapters
+                )
+            } else {
+                list.add(
+                    Wordbook(
+                        id = LEARNED_ARCHIVE_WORDBOOK_ID,
+                        title = LEARNED_ARCHIVE_WORDBOOK_TITLE,
+                        subtitle = "删书保留的已学与待终检词条",
+                        totalWords = finalArchiveWords.size,
+                        learnedWords = masteredCount,
+                        chapters = chapters,
+                        isCurrent = list.isEmpty()
+                    )
+                )
+            }
+            persistWordbooksToDisk(list)
+            _wordbooksFlow.value = list
+            if (_currentWordbookFlow.value == null) {
+                _currentWordbookFlow.value = list.firstOrNull { it.isCurrent }
+            }
+        }
+    }
+
     suspend fun findWordInWordbooks(wordText: String): Pair<Wordbook, WordItem>? = withContext(Dispatchers.IO) {
         val clean = wordText.trim().lowercase()
         val current = _currentWordbookFlow.value
@@ -795,7 +1035,12 @@ class WordbookRepository(private val context: Context) {
                     lastDictationContextMode = "SEQUENTIAL",
                     isInFinalCheck = false,
                     isInheritedMasteryCheck = false,
-                    wProxyStage1Done = false
+                    wProxyStage1Done = false,
+                    stage1Done = false,
+                    stage2Done = false,
+                    hadMistake = false,
+                    finalStreak = 0,
+                    unlockAt = 0L
                 )
             }
             file.writeText(gson.toJson(resetWords))
@@ -1192,6 +1437,277 @@ class WordbookRepository(private val context: Context) {
     }
 
     /**
+     * 全应用跨书同步更新指定 R 轨词条状态（按英文词条小写同步全部现存词书与归档库 + SQLite 永久库）。
+     * 返回当前激活词书的最新词表。
+     */
+    suspend fun syncGlobalReadingWordUpdate(
+        activeWordbookId: String,
+        targetWord: WordItem,
+        transform: (WordItem) -> WordItem
+    ): List<WordItem> = withContext(Dispatchers.IO) {
+        val targetKey = targetWord.word.trim().lowercase(Locale.US)
+        if (targetKey.isBlank()) return@withContext emptyList()
+
+        var activeWordsSnapshot: List<WordItem> = emptyList()
+        var syncedItem: WordItem? = null
+        var syncedBookTitle = ""
+        var becameMastered = false
+
+        mutex.withLock {
+            val books = _wordbooksFlow.value.ifEmpty { loadWordbooksFromDisk() }.toMutableList()
+            var matchedAnyBook = false
+
+            for (wb in books) {
+                val file = getWordsFile(wb.id)
+                if (!file.exists()) continue
+                val words = readWordsFromDiskUnsynced(wb.id).toMutableList()
+                var bookChanged = false
+                for (i in words.indices) {
+                    val w = words[i]
+                    if (w.word.trim().lowercase(Locale.US) == targetKey) {
+                        matchedAnyBook = true
+                        val next = transform(w)
+                        if (w.studyStatus != 3 && next.studyStatus == 3) {
+                            becameMastered = true
+                        }
+                        words[i] = next
+                        bookChanged = true
+                        if (syncedItem == null || wb.id == activeWordbookId) {
+                            syncedItem = next
+                            syncedBookTitle = wb.title
+                        }
+                    }
+                }
+                if (bookChanged) {
+                    file.writeText(gson.toJson(words))
+                    updateWordbookProgress(wb.id, words)
+                }
+                if (wb.id == activeWordbookId) {
+                    activeWordsSnapshot = words
+                }
+            }
+
+            if (!matchedAnyBook) {
+                val updated = transform(targetWord).copy(
+                    id = UUID.randomUUID().toString(),
+                    chapterId = "ch_arch_global_sync",
+                    chapterName = targetWord.chapterName.ifBlank { "永久词库记录" },
+                    trackType = DualTrackQuizEngine.TRACK_READ
+                )
+                if (targetWord.studyStatus != 3 && updated.studyStatus == 3) {
+                    becameMastered = true
+                }
+                syncedItem = updated
+                syncedBookTitle = LEARNED_ARCHIVE_WORDBOOK_TITLE
+
+                val archiveWords = readWordsFromDiskUnsynced(LEARNED_ARCHIVE_WORDBOOK_ID).toMutableList()
+                val archIdx = archiveWords.indexOfFirst { it.word.trim().lowercase(Locale.US) == targetKey }
+                if (archIdx >= 0) {
+                    archiveWords[archIdx] = updated
+                } else {
+                    archiveWords.add(0, updated)
+                }
+                getWordsFile(LEARNED_ARCHIVE_WORDBOOK_ID).writeText(gson.toJson(archiveWords))
+                val archChapters = archiveWords
+                    .groupBy { it.chapterId.ifBlank { "ch_arch_default" } }
+                    .map { (cid, items) ->
+                        ChapterInfo(
+                            id = cid,
+                            name = items.firstOrNull()?.chapterName?.ifBlank { "已学归档" } ?: "已学归档",
+                            wordCount = items.size
+                        )
+                    }
+                val masteredCount = archiveWords.count { it.studyStatus == 3 }
+                val idx = books.indexOfFirst { it.id == LEARNED_ARCHIVE_WORDBOOK_ID }
+                if (idx >= 0) {
+                    books[idx] = books[idx].copy(totalWords = archiveWords.size, learnedWords = masteredCount, chapters = archChapters)
+                } else {
+                    books.add(
+                        Wordbook(
+                            id = LEARNED_ARCHIVE_WORDBOOK_ID,
+                            title = LEARNED_ARCHIVE_WORDBOOK_TITLE,
+                            subtitle = "删书保留的已学与待终检词条",
+                            totalWords = archiveWords.size,
+                            learnedWords = masteredCount,
+                            chapters = archChapters,
+                            isCurrent = books.isEmpty()
+                        )
+                    )
+                }
+                persistWordbooksToDisk(books)
+                _wordbooksFlow.value = books
+            }
+
+            if (activeWordsSnapshot.isEmpty() && activeWordbookId.isNotBlank()) {
+                activeWordsSnapshot = readWordsFromDiskUnsynced(activeWordbookId)
+            }
+        }
+
+        val item = syncedItem
+        if (item != null) {
+            LexiconSqliteEngine.syncWordItemToDb(item, syncedBookTitle, allowStatusOverwrite = true)
+            if (becameMastered) {
+                MasteredWordsRegistry.markMastered(context, item.word)
+                DailyStudyLogRepository.recordLearned(context, 1)
+                CoroutineScope(Dispatchers.IO).launch {
+                    syncMasteredWordAcrossOtherWordbooks(activeWordbookId, item.word)
+                }
+            }
+        }
+        activeWordsSnapshot
+    }
+
+    /**
+     * 「第二天 / 第三天」失败打回统一归入当前词书「第 0 单元 · 终检打回」：
+     * 1. 全库清零所有非当前词书（含归档库）中该词的 Day 2/3 待检态，彻底杜绝跨书幽灵残留；
+     * 2. 当前词书已有该词则移入第 0 单元并置顶，没有则完整克隆一条词条落户到第 0 单元；
+     * 3. 将「第 0 单元 · 终检打回」置顶到当前词书 chapters[0]；若用户勾选了局部单元，自动追加第 0 单元立即可见；
+     * 4. 同步写入 SQLite 永久库。
+     */
+    suspend fun demoteGlobalReadingWordToUnitZero(
+        activeWordbookId: String,
+        targetWord: WordItem,
+        nowMs: Long = System.currentTimeMillis()
+    ): List<WordItem> = withContext(Dispatchers.IO) {
+        val targetKey = targetWord.word.trim().lowercase(Locale.US)
+        if (targetKey.isBlank()) return@withContext emptyList()
+        val effectiveActiveId = activeWordbookId.ifBlank { _currentWordbookFlow.value?.id.orEmpty() }
+        if (effectiveActiveId.isBlank()) return@withContext emptyList()
+
+        var activeWordsSnapshot: List<WordItem> = emptyList()
+        var demotedItem: WordItem? = null
+        var activeBookTitle = ""
+
+        mutex.withLock {
+            val books = _wordbooksFlow.value.ifEmpty { loadWordbooksFromDisk() }.toMutableList()
+
+            // 1. 清零其他词书（含归档库）中该词的终检态
+            for (wb in books) {
+                if (wb.id == effectiveActiveId) {
+                    activeBookTitle = wb.title
+                    continue
+                }
+                val file = getWordsFile(wb.id)
+                if (!file.exists()) continue
+                val words = readWordsFromDiskUnsynced(wb.id).toMutableList()
+                var changed = false
+                for (i in words.indices) {
+                    val w = words[i]
+                    if (w.word.trim().lowercase(Locale.US) == targetKey) {
+                        words[i] = w.copy(
+                            stage1Done = false,
+                            stage2Done = false,
+                            finalStreak = 0,
+                            unlockAt = 0L,
+                            hadMistake = true,
+                            studyStatus = if (w.studyStatus == 3) 1 else maxOf(w.studyStatus, 1),
+                            lastStudiedTime = nowMs
+                        )
+                        changed = true
+                    }
+                }
+                if (changed) {
+                    file.writeText(gson.toJson(words))
+                    updateWordbookProgress(wb.id, words)
+                }
+            }
+
+            // 2. 在当前激活词书中归入「第 0 单元 · 终检打回」并置顶到词表最前
+            val activeFile = getWordsFile(effectiveActiveId)
+            val activeWords = if (activeFile.exists()) {
+                readWordsFromDiskUnsynced(effectiveActiveId).toMutableList()
+            } else {
+                mutableListOf()
+            }
+            val existingIdx = activeWords.indexOfFirst { it.word.trim().lowercase(Locale.US) == targetKey }
+            val unitZeroWord = if (existingIdx >= 0) {
+                val old = activeWords.removeAt(existingIdx)
+                old.copy(
+                    phonetic = old.phonetic.ifBlank { targetWord.phonetic },
+                    pos = old.pos.ifBlank { targetWord.pos },
+                    partOfSpeech = old.partOfSpeech.ifBlank { targetWord.partOfSpeech },
+                    meaning = old.meaning.ifBlank { targetWord.meaning },
+                    chapterId = UNIT_ZERO_DEMOTED_ID,
+                    chapterName = UNIT_ZERO_DEMOTED_NAME,
+                    trackType = DualTrackQuizEngine.TRACK_READ,
+                    stage1Done = false,
+                    stage2Done = false,
+                    finalStreak = 0,
+                    unlockAt = 0L,
+                    hadMistake = true,
+                    studyStatus = if (old.studyStatus == 3) 1 else maxOf(old.studyStatus, 1),
+                    errorCount = maxOf(old.errorCount, targetWord.errorCount) + 1,
+                    wordErrorCount = maxOf(old.wordErrorCount, targetWord.wordErrorCount) + 1,
+                    lastErrorTime = nowMs,
+                    lastStudiedTime = nowMs
+                )
+            } else {
+                targetWord.copy(
+                    id = UUID.randomUUID().toString(),
+                    chapterId = UNIT_ZERO_DEMOTED_ID,
+                    chapterName = UNIT_ZERO_DEMOTED_NAME,
+                    trackType = DualTrackQuizEngine.TRACK_READ,
+                    stage1Done = false,
+                    stage2Done = false,
+                    finalStreak = 0,
+                    unlockAt = 0L,
+                    hadMistake = true,
+                    studyStatus = 1,
+                    errorCount = targetWord.errorCount + 1,
+                    wordErrorCount = targetWord.wordErrorCount + 1,
+                    lastErrorTime = nowMs,
+                    lastStudiedTime = nowMs
+                )
+            }
+            activeWords.add(0, unitZeroWord)
+            demotedItem = unitZeroWord
+            activeFile.writeText(gson.toJson(activeWords))
+
+            // 3. 将「第 0 单元 · 终检打回」置顶到当前词书 chapters[0]
+            val freshBooks = _wordbooksFlow.value.toMutableList()
+            val activeBookIdx = freshBooks.indexOfFirst { it.id == effectiveActiveId }
+            if (activeBookIdx >= 0) {
+                val oldWb = freshBooks[activeBookIdx]
+                val unitZeroCount = activeWords.count { it.chapterId == UNIT_ZERO_DEMOTED_ID }
+                val unitZeroLearned = activeWords.count { it.chapterId == UNIT_ZERO_DEMOTED_ID && it.studyStatus >= 1 }
+                val otherChapters = oldWb.chapters.filterNot { it.id == UNIT_ZERO_DEMOTED_ID }
+                val updatedChapters = listOf(
+                    ChapterInfo(
+                        id = UNIT_ZERO_DEMOTED_ID,
+                        name = UNIT_ZERO_DEMOTED_NAME,
+                        wordCount = unitZeroCount,
+                        learnedCount = unitZeroLearned
+                    )
+                ) + otherChapters
+                freshBooks[activeBookIdx] = oldWb.copy(chapters = updatedChapters)
+                persistWordbooksToDisk(freshBooks)
+                _wordbooksFlow.value = freshBooks
+                if (_currentWordbookFlow.value?.id == effectiveActiveId) {
+                    _currentWordbookFlow.value = freshBooks[activeBookIdx]
+                }
+            }
+            updateWordbookProgress(effectiveActiveId, activeWords)
+            activeWordsSnapshot = activeWords
+        }
+
+        // 4. 若用户当前在阅读轨勾选了局部单元，自动追加第 0 单元，确保切回在学词书立刻可见
+        val filterKey = "${effectiveActiveId}_${DualTrackQuizEngine.TRACK_READ}"
+        val savedFilter = WordListFilterStateStore.getFilterState(context, filterKey)
+        if (savedFilter.selectedChapterIds.isNotEmpty() && UNIT_ZERO_DEMOTED_ID !in savedFilter.selectedChapterIds) {
+            WordListFilterStateStore.saveFilterState(
+                context,
+                filterKey,
+                savedFilter.copy(selectedChapterIds = savedFilter.selectedChapterIds + UNIT_ZERO_DEMOTED_ID)
+            )
+        }
+
+        demotedItem?.let {
+            LexiconSqliteEngine.syncWordItemToDb(it, activeBookTitle, allowStatusOverwrite = true)
+        }
+        activeWordsSnapshot
+    }
+
+    /**
      * 对词书或指定单元内的未标熟单词批量执行离线 R/W 自动分轨（短语固定为 WRITE，错过的词保留为 WRITE）。
      */
     suspend fun autoClassifyWordbookTracks(
@@ -1403,6 +1919,8 @@ class WordbookRepository(private val context: Context) {
     companion object {
         const val LEARNED_ARCHIVE_WORDBOOK_ID = "wb_learned_archive"
         const val LEARNED_ARCHIVE_WORDBOOK_TITLE = "已学归档词库"
+        const val UNIT_ZERO_DEMOTED_ID = "ch_unit_0_demoted"
+        const val UNIT_ZERO_DEMOTED_NAME = "第0单元 · 终检打回"
 
         /**
          * 判断词条是否存在任何真实学习/记忆进度（覆盖听写轨 W 与阅读轨 R）
@@ -1501,6 +2019,7 @@ class WordbookRepository(private val context: Context) {
         // 清理与被删词书绑定的临时会话断点
         DictationHistoryRepository.clearFinalCheckActiveBatch(context, wordbookId)
         com.k2fsa.sherpa.onnx.dictation.engine.DualTrackQuizEngine.clearProxyCheckpoint(context, wordbookId)
+        com.k2fsa.sherpa.onnx.dictation.engine.DualTrackQuizEngine.clearReadingCheckpoint(context, wordbookId)
 
         val shouldArchiveIntoBook = learnedWords.isNotEmpty() && wordbookId != LEARNED_ARCHIVE_WORDBOOK_ID
         val preservedWordKeys = learnedWords.map { it.word.trim().lowercase() }.filter { it.isNotBlank() }.toSet()

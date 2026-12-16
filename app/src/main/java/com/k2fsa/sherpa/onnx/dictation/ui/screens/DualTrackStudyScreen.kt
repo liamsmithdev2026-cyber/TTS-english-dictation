@@ -280,6 +280,7 @@ fun DualTrackStudyScreen(
     val effectiveWriteM = targetConsecutiveCorrect.coerceIn(2, 3)
 
     var allWords by remember { mutableStateOf<List<WordItem>>(emptyList()) }
+    var globalReadingWords by remember { mutableStateOf<List<WordItem>>(emptyList()) }
     var isLoading by remember { mutableStateOf(true) }
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
 
@@ -304,15 +305,13 @@ fun DualTrackStudyScreen(
     var playingWordId by remember { mutableStateOf<String?>(null) }
     var playJob by remember { mutableStateOf<Job?>(null) }
     var prefetchJob by remember { mutableStateOf<Job?>(null) }
-    var todayCompletedFinalIds by remember(currentWordbook?.id) {
-        val id = currentWordbook?.id.orEmpty()
-        mutableStateOf(DualTrackQuizEngine.getTodayFinalCompletedIds(context, id))
+    var todayCompletedFinalIds by remember {
+        mutableStateOf(DualTrackQuizEngine.getTodayFinalCompletedIds(context, "GLOBAL_R_TRACK"))
     }
 
     LaunchedEffect(activePage, currentWordbook?.id) {
         nowMs = System.currentTimeMillis()
-        val id = currentWordbook?.id.orEmpty()
-        todayCompletedFinalIds = DualTrackQuizEngine.getTodayFinalCompletedIds(context, id, DualTrackQuizEngine.todayDateKey(nowMs))
+        todayCompletedFinalIds = DualTrackQuizEngine.getTodayFinalCompletedIds(context, "GLOBAL_R_TRACK", DualTrackQuizEngine.todayDateKey(nowMs))
         onFullScreenSubPageChange(activePage != ReadingTabPage.HOME)
     }
 
@@ -399,12 +398,14 @@ fun DualTrackStudyScreen(
         if (wb == null) {
             loadedWordbookId = ""
             allWords = emptyList()
+            globalReadingWords = repository.getAllGlobalReadingWords()
             isLoading = false
         } else {
             if (loadedWordbookId != wb.id || allWords.isEmpty()) {
                 isLoading = true
             }
             allWords = repository.getWords(wb.id)
+            globalReadingWords = repository.getAllGlobalReadingWords()
             loadedWordbookId = wb.id
             nowMs = System.currentTimeMillis()
             isLoading = false
@@ -519,31 +520,30 @@ fun DualTrackStudyScreen(
     val step2Words = remember(allReadingWords) {
         DualTrackQuizEngine.getStep2ReadingWords(allReadingWords)
     }
-    val dueD2Words = remember(allReadingWords, nowMs) {
-        DualTrackQuizEngine.getDueDay2ReadingWords(allReadingWords, nowMs)
+    val dueD2Words = remember(globalReadingWords, nowMs) {
+        DualTrackQuizEngine.getDueDay2ReadingWords(globalReadingWords, nowMs)
     }
-    val dueD3Words = remember(allReadingWords, nowMs) {
-        DualTrackQuizEngine.getDueDay3ReadingWords(allReadingWords, nowMs)
+    val dueD3Words = remember(globalReadingWords, nowMs) {
+        DualTrackQuizEngine.getDueDay3ReadingWords(globalReadingWords, nowMs)
     }
-    val frozenD2Words = remember(allReadingWords, nowMs) {
-        DualTrackQuizEngine.getFrozenDay2ReadingWords(allReadingWords, nowMs)
+    val frozenD2Words = remember(globalReadingWords, nowMs) {
+        DualTrackQuizEngine.getFrozenDay2ReadingWords(globalReadingWords, nowMs)
     }
-    val frozenD3Words = remember(allReadingWords, nowMs) {
-        DualTrackQuizEngine.getFrozenDay3ReadingWords(allReadingWords, nowMs)
+    val frozenD3Words = remember(globalReadingWords, nowMs) {
+        DualTrackQuizEngine.getFrozenDay3ReadingWords(globalReadingWords, nowMs)
     }
     val allD2Count = dueD2Words.size + frozenD2Words.size
     val allD3Count = dueD3Words.size + frozenD3Words.size
-    val dueFinalWords = remember(allReadingWords, nowMs) {
-        DualTrackQuizEngine.getDueReadingFinalWords(allReadingWords, nowMs)
+    val dueFinalWords = remember(globalReadingWords, nowMs) {
+        DualTrackQuizEngine.getDueReadingFinalWords(globalReadingWords, nowMs)
     }
-    val frozenFinalWords = remember(allReadingWords, nowMs) {
-        DualTrackQuizEngine.getFrozenReadingFinalWords(allReadingWords, nowMs)
+    val frozenFinalWords = remember(globalReadingWords, nowMs) {
+        DualTrackQuizEngine.getFrozenReadingFinalWords(globalReadingWords, nowMs)
     }
-    val activeMistakeUniqueCount = remember(allMistakes, wbId) {
-        if (wbId.isBlank()) 0
-        else allMistakes
+    val activeMistakeUniqueCount = remember(allMistakes) {
+        allMistakes
             .asSequence()
-            .filter { it.wordbookId == wbId && !it.resolved }
+            .filter { !it.resolved }
             .map { it.word.trim().lowercase(Locale.US) }
             .distinct()
             .count()
@@ -561,11 +561,11 @@ fun DualTrackStudyScreen(
             }
         }.timeInMillis
     }
-    val todayStudiedRWords = remember(allReadingWords, todayStartMs) {
-        allReadingWords.filter { it.lastStudiedTime >= todayStartMs }
+    val todayStudiedRWords = remember(globalReadingWords, todayStartMs) {
+        globalReadingWords.filter { it.lastStudiedTime >= todayStartMs }
     }
-    val masteredRWords = remember(allReadingWords) {
-        allReadingWords.filter { it.studyStatus == 3 }
+    val masteredRWords = remember(globalReadingWords) {
+        globalReadingWords.filter { it.studyStatus == 3 }
     }
 
     // 独立 W 轨统计（直接读写同一份听写库词条与 seqCorrectStreak，与 R 轨彻底隔离）
@@ -857,8 +857,8 @@ fun DualTrackStudyScreen(
         Toast.makeText(context, "已移除未完成的阅读代刷进度", Toast.LENGTH_SHORT).show()
     }
 
-    val confusionMap = remember(allMistakes, wbId) {
-        ReadingMistakeRepository.buildConfusionMap(wbId)
+    val confusionMap = remember(allMistakes) {
+        ReadingMistakeRepository.buildConfusionMap(null)
     }
     val timerSec = remember(activePage) { DualTrackQuizEngine.getTimerSeconds(context) }
 
@@ -880,9 +880,9 @@ fun DualTrackStudyScreen(
 
     fun launchHeroFinalCheck() {
         nowMs = System.currentTimeMillis()
-        todayCompletedFinalIds = DualTrackQuizEngine.getTodayFinalCompletedIds(context, wbId, DualTrackQuizEngine.todayDateKey(nowMs))
-        val latestDue = DualTrackQuizEngine.getDueReadingFinalWords(allReadingWords, nowMs)
-        val latestFrozen = DualTrackQuizEngine.getFrozenReadingFinalWords(allReadingWords, nowMs)
+        todayCompletedFinalIds = DualTrackQuizEngine.getTodayFinalCompletedIds(context, "GLOBAL_R_TRACK", DualTrackQuizEngine.todayDateKey(nowMs))
+        val latestDue = DualTrackQuizEngine.getDueReadingFinalWords(globalReadingWords, nowMs)
+        val latestFrozen = DualTrackQuizEngine.getFrozenReadingFinalWords(globalReadingWords, nowMs)
         pipelineActive = false
         finalCheckScope = FinalCheckDayScope.ALL
         when {
@@ -2002,6 +2002,9 @@ fun DualTrackStudyScreen(
                 FinalCheckDayScope.DAY3 -> frozenD3Words
                 FinalCheckDayScope.ALL -> frozenFinalWords
             }
+            val globalDistractorPool = remember(allWords, globalReadingWords) {
+                (allWords + globalReadingWords).distinctBy { it.word.trim().lowercase(Locale.US) }
+            }
             FinalCheckTwoPhaseScreen(
                 wordbookId = wbId,
                 sessionKey = finalCheckSessionKey,
@@ -2011,7 +2014,7 @@ fun DualTrackStudyScreen(
                 initialCompletedTodayCount = todayFinalDoneCount,
                 dueWords = scopedDueWords,
                 frozenWords = scopedFrozenWords,
-                allPoolWords = allWords,
+                allPoolWords = globalDistractorPool,
                 confusionHistory = confusionMap,
                 playingWordId = playingWordId,
                 onSpeak = { speakWord(it) },
@@ -2021,11 +2024,14 @@ fun DualTrackStudyScreen(
                 onWordsUpdated = {
                     allWords = it
                     nowMs = System.currentTimeMillis()
+                    scope.launch {
+                        globalReadingWords = repository.getAllGlobalReadingWords()
+                    }
                 },
                 onFinalWordCompleted = { completedWordId ->
                     todayCompletedFinalIds = DualTrackQuizEngine.recordTodayFinalCompleted(
                         context = context,
-                        wordbookId = wbId,
+                        wordbookId = "GLOBAL_R_TRACK",
                         wordId = completedWordId
                     )
                 },
@@ -2039,6 +2045,9 @@ fun DualTrackStudyScreen(
                     allWords = latestWords
                     nowMs = System.currentTimeMillis()
                     pipelineActive = false
+                    scope.launch {
+                        globalReadingWords = repository.getAllGlobalReadingWords()
+                    }
                 }
             )
         }
@@ -2046,7 +2055,8 @@ fun DualTrackStudyScreen(
         ReadingTabPage.ERRORS -> {
             ReadingErrorNotebookScreen(
                 wordbookId = wbId,
-                allWordbookWords = allReadingWords,
+                allWordbookWords = globalReadingWords,
+                globalScope = true,
                 onBack = { activePage = ReadingTabPage.HOME },
                 onPracticeWords = { title, words ->
                     val rWords = words.filter { DualTrackQuizEngine.effectiveTrack(it) == DualTrackQuizEngine.TRACK_READ }
@@ -3086,10 +3096,10 @@ private fun Step1EnToCnScreen(
                                     }
                                 } else {
                                     if (isMistakeReview) {
-                                        ReadingMistakeRepository.markWordResolved(context, wordbookId, currentWord.word)
+                                        ReadingMistakeRepository.markWordResolvedGlobally(context, currentWord.word)
                                     }
                                     pendingPersistJob = scope.launch {
-                                        val updated = repository.updateWordDualTrack(wordbookId, currentWord.id) { item ->
+                                        val updated = repository.syncGlobalReadingWordUpdate(wordbookId, currentWord) { item ->
                                             if (item.studyStatus == 3 || DualTrackQuizEngine.isInReadingDay2OrDay3(item)) {
                                                 item.copy(lastStudiedTime = now)
                                             } else if (!item.stage1Done || mode == DrillTrackMode.PROXY_MIXED) {
@@ -3136,7 +3146,7 @@ private fun Step1EnToCnScreen(
                                     )
                                     queue = queue + currentWord
                                     pendingPersistJob = scope.launch {
-                                        val updated = repository.updateWordDualTrack(wordbookId, currentWord.id) { item ->
+                                        val updated = repository.syncGlobalReadingWordUpdate(wordbookId, currentWord) { item ->
                                             if (item.studyStatus == 3) {
                                                 item
                                             } else {
@@ -3211,7 +3221,7 @@ private fun Step1EnToCnScreen(
                                 )
                                 queue = queue + currentWord
                                 pendingPersistJob = scope.launch {
-                                    val updated = repository.updateWordDualTrack(wordbookId, currentWord.id) { item ->
+                                    val updated = repository.syncGlobalReadingWordUpdate(wordbookId, currentWord) { item ->
                                         if (item.studyStatus == 3) {
                                             item
                                         } else {
@@ -3780,10 +3790,10 @@ private fun Step2CnToEnScreen(
                                     }
                                 } else {
                                     rLockedCount += 1
-                                    ReadingMistakeRepository.markWordResolved(context, wordbookId, currentWord.word)
+                                    ReadingMistakeRepository.markWordResolvedGlobally(context, currentWord.word)
                                     val lockUntil = DualTrackQuizEngine.lock24HoursMillis(now)
                                     pendingPersistJob = scope.launch {
-                                        val updated = repository.updateWordDualTrack(wordbookId, currentWord.id) { item ->
+                                        val updated = repository.syncGlobalReadingWordUpdate(wordbookId, currentWord) { item ->
                                             if (item.studyStatus == 3 || DualTrackQuizEngine.isInReadingDay2OrDay3(item)) {
                                                 item.copy(lastStudiedTime = now)
                                             } else {
@@ -3829,7 +3839,7 @@ private fun Step2CnToEnScreen(
                                         isTimeout = false
                                     )
                                     pendingPersistJob = scope.launch {
-                                        val updated = repository.updateWordDualTrack(wordbookId, currentWord.id) { item ->
+                                        val updated = repository.syncGlobalReadingWordUpdate(wordbookId, currentWord) { item ->
                                             item.copy(
                                                 stage1Done = false,
                                                 stage2Done = false,
@@ -3899,7 +3909,7 @@ private fun Step2CnToEnScreen(
                                     isTimeout = false
                                 )
                                 pendingPersistJob = scope.launch {
-                                    val updated = repository.updateWordDualTrack(wordbookId, currentWord.id) { item ->
+                                    val updated = repository.syncGlobalReadingWordUpdate(wordbookId, currentWord) { item ->
                                         item.copy(
                                             stage1Done = false,
                                             stage2Done = false,
@@ -4113,52 +4123,56 @@ private fun FinalCheckTwoPhaseScreen(
 
     val unitBuckets = remember(chapters, dueWords, frozenWords) {
         val dueById = dueWords.groupBy { it.chapterId }
-        val dueByName = dueWords.groupBy { it.chapterName.trim() }
         val frozenById = frozenWords.groupBy { it.chapterId }
-        val frozenByName = frozenWords.groupBy { it.chapterName.trim() }
         val result = mutableListOf<FinalCheckUnitBucket>()
         val seenIds = mutableSetOf<String>()
-        val seenNames = mutableSetOf<String>()
         val assignedDueIds = mutableSetOf<String>()
         val assignedFrozenIds = mutableSetOf<String>()
 
+        // 当前词书章节严格按 chapterId 匹配，绝不用 chapterName 模糊合并，彻底杜绝跨书同名单元串台
         chapters.forEachIndexed { idx, ch ->
             val cid = ch.id.ifBlank { "ch_$idx" }
             val cname = ch.name.ifBlank { "默认章节" }
             if (seenIds.add(cid)) {
-                seenNames.add(cname.trim())
-                val dList = (dueById[cid].orEmpty() + dueByName[cname.trim()].orEmpty())
+                val dList = dueById[cid].orEmpty()
                     .distinctBy { it.id }
                     .filter { assignedDueIds.add(it.id) }
-                val fList = (frozenById[cid].orEmpty() + frozenByName[cname.trim()].orEmpty())
+                val fList = frozenById[cid].orEmpty()
                     .distinctBy { it.id }
                     .filter { assignedFrozenIds.add(it.id) }
+                val unitCode = if (cid == WordbookRepository.UNIT_ZERO_DEMOTED_ID) {
+                    "U00"
+                } else {
+                    "U" + String.format(Locale.US, "%02d", result.size)
+                }
                 result.add(
                     FinalCheckUnitBucket(
                         origIdx = result.size,
                         chapter = ch.copy(id = cid, name = cname),
-                        code = "U" + String.format(Locale.US, "%02d", result.size),
+                        code = unitCode,
                         dueList = dList,
                         frozenList = fList
                     )
                 )
             }
         }
+        // 来自其他现存词书或已删归档词书的词归入明确来源分组，带「外」或「旧」标识
         val leftoverDue = dueWords.filter { it.id !in assignedDueIds }
         val leftoverFrozen = frozenWords.filter { it.id !in assignedFrozenIds }
-        val extraGroups = (leftoverDue + leftoverFrozen).groupBy { it.chapterId.ifBlank { it.chapterName.ifBlank { "ch_default" } } }
+        val extraGroups = (leftoverDue + leftoverFrozen).groupBy { it.chapterId.ifBlank { it.chapterName.ifBlank { "ch_external" } } }
         extraGroups.forEach { (key, list) ->
             val first = list.first()
             val cid = first.chapterId.ifBlank { key }
-            val cname = first.chapterName.ifBlank { "默认章节" }
+            val cname = first.chapterName.ifBlank { "跨书词条" }
             if (seenIds.add(cid)) {
-                val dList = leftoverDue.filter { it.chapterId.ifBlank { it.chapterName.ifBlank { "ch_default" } } == key }
-                val fList = leftoverFrozen.filter { it.chapterId.ifBlank { it.chapterName.ifBlank { "ch_default" } } == key }
+                val dList = leftoverDue.filter { it.chapterId.ifBlank { it.chapterName.ifBlank { "ch_external" } } == key }
+                val fList = leftoverFrozen.filter { it.chapterId.ifBlank { it.chapterName.ifBlank { "ch_external" } } == key }
+                val isArchived = cid.startsWith("ch_arch_") || cid.startsWith("ch_db_") || cname.startsWith("旧书归档") || cname.startsWith("永久词库")
                 result.add(
                     FinalCheckUnitBucket(
                         origIdx = result.size,
                         chapter = ChapterInfo(id = cid, name = cname, wordCount = list.size),
-                        code = "U" + String.format(Locale.US, "%02d", result.size),
+                        code = if (isArchived) "旧" else "外",
                         dueList = dList,
                         frozenList = fList
                     )
@@ -4185,15 +4199,18 @@ private fun FinalCheckTwoPhaseScreen(
         else unitBuckets.filter { it.chapter.id in selectedUnitIds }.flatMap { it.dueList }
     }
 
-    val activeFinalCheckpoint = remember(wordbookId, scopeKey, dueWords.size, inSession, checkpointRefreshTick) {
-        DualTrackQuizEngine.getFinalCheckCheckpoint(context, wordbookId, scopeKey)
+    val globalFinalCpKey = "GLOBAL_R_TRACK"
+    val activeFinalCheckpoint = remember(globalFinalCpKey, scopeKey, dueWords.size, inSession, checkpointRefreshTick) {
+        DualTrackQuizEngine.getFinalCheckCheckpoint(context, globalFinalCpKey, scopeKey)
     }
     val activeFinalResumeSummary = remember(activeFinalCheckpoint, dueWords) {
         val cp = activeFinalCheckpoint ?: return@remember null
         val dueById = dueWords.associateBy { it.id }
-        val curRemain = cp.remainingWordIds.count { it in dueById }
-        val passedRemain = cp.passedBatchIds.count { it in dueById }
-        val nextRemain = cp.nextBatchesWordIds.count { it in dueById }
+        val dueByWord = dueWords.associateBy { it.word.trim().lowercase(Locale.US) }
+        fun matchToken(token: String): Boolean = token in dueById || token.trim().lowercase(Locale.US) in dueByWord
+        val curRemain = cp.remainingWordIds.count { matchToken(it) }
+        val passedRemain = cp.passedBatchIds.count { matchToken(it) }
+        val nextRemain = cp.nextBatchesWordIds.count { matchToken(it) }
         val stageText = if (cp.stage == 2) "汉译英" else "英译汉"
         when {
             curRemain > 0 -> "上次未完 · $stageText 剩 $curRemain 词"
@@ -4226,17 +4243,17 @@ private fun FinalCheckTwoPhaseScreen(
         inSession = true
         DualTrackQuizEngine.saveFinalCheckCheckpoint(
             context = context,
-            wordbookId = wordbookId,
+            wordbookId = globalFinalCpKey,
             scopeKey = scopeKey,
             checkpoint = ReadingProxyCheckpoint(
-                wordbookId = wordbookId,
+                wordbookId = globalFinalCpKey,
                 titleBase = scopeLabel,
                 stage = 1,
-                remainingWordIds = firstBatch.map { it.id },
+                remainingWordIds = firstBatch.map { it.word.trim().lowercase(Locale.US) },
                 totalBatchCount = firstBatch.size,
                 completedInBatch = 0,
                 passedBatchIds = emptyList(),
-                nextBatchesWordIds = rest.map { it.id }
+                nextBatchesWordIds = rest.map { it.word.trim().lowercase(Locale.US) }
             )
         )
         checkpointRefreshTick += 1L
@@ -4247,12 +4264,14 @@ private fun FinalCheckTwoPhaseScreen(
             launchNewBatch(customSource, resetCounters = true)
             return
         }
-        val cp = DualTrackQuizEngine.getFinalCheckCheckpoint(context, wordbookId, scopeKey)
+        val cp = DualTrackQuizEngine.getFinalCheckCheckpoint(context, globalFinalCpKey, scopeKey)
         val dueById = dueWords.associateBy { it.id }
+        val dueByWord = dueWords.associateBy { it.word.trim().lowercase(Locale.US) }
+        fun resolveToken(token: String): WordItem? = dueById[token] ?: dueByWord[token.trim().lowercase(Locale.US)]
         if (cp != null) {
-            val curWords = cp.remainingWordIds.mapNotNull { dueById[it] }
-            val passedWords = cp.passedBatchIds.mapNotNull { dueById[it] }
-            val nextWords = cp.nextBatchesWordIds.mapNotNull { dueById[it] }
+            val curWords = cp.remainingWordIds.mapNotNull { resolveToken(it) }.distinctBy { it.word.trim().lowercase(Locale.US) }
+            val passedWords = cp.passedBatchIds.mapNotNull { resolveToken(it) }.distinctBy { it.word.trim().lowercase(Locale.US) }
+            val nextWords = cp.nextBatchesWordIds.mapNotNull { resolveToken(it) }.distinctBy { it.word.trim().lowercase(Locale.US) }
             if (curWords.isNotEmpty()) {
                 remainingBatches = nextWords
                 if (cp.stage == 2) {
@@ -4302,7 +4321,7 @@ private fun FinalCheckTwoPhaseScreen(
                 launchNewBatch(nextWords, resetCounters = true)
                 return
             } else {
-                DualTrackQuizEngine.clearFinalCheckCheckpoint(context, wordbookId, scopeKey)
+                DualTrackQuizEngine.clearFinalCheckCheckpoint(context, globalFinalCpKey, scopeKey)
                 checkpointRefreshTick += 1L
             }
         }
@@ -4354,12 +4373,12 @@ private fun FinalCheckTwoPhaseScreen(
         mutableLongStateOf(if (timerSeconds > 0) timerSeconds * 1000L else 0L)
     }
 
-    // 实时同步终检分组断点，支持中途退出后无缝续测
+    // 实时同步终检分组断点（按全局作用域与英文词条小写持久化，切书后不断档）
     LaunchedEffect(inSession, batchPhase, cursor, isAnswered, activeQueue.size, phase1PassedWords.size, remainingBatches.size, sessionKey, batchRoundTick) {
         if (!inSession || activeQueue.isEmpty()) return@LaunchedEffect
         val nextIdx = if (isAnswered) cursor + 1 else cursor
-        val remainIds = if (nextIdx < activeQueue.size) {
-            activeQueue.subList(nextIdx, activeQueue.size).map { it.id }
+        val remainKeys = if (nextIdx < activeQueue.size) {
+            activeQueue.subList(nextIdx, activeQueue.size).map { it.word.trim().lowercase(Locale.US) }
         } else {
             emptyList()
         }
@@ -4367,33 +4386,33 @@ private fun FinalCheckTwoPhaseScreen(
         if (batchPhase == 1) {
             DualTrackQuizEngine.saveFinalCheckCheckpoint(
                 context = context,
-                wordbookId = wordbookId,
+                wordbookId = globalFinalCpKey,
                 scopeKey = scopeKey,
                 checkpoint = ReadingProxyCheckpoint(
-                    wordbookId = wordbookId,
+                    wordbookId = globalFinalCpKey,
                     titleBase = scopeLabel,
                     stage = 1,
-                    remainingWordIds = remainIds,
+                    remainingWordIds = remainKeys,
                     totalBatchCount = currentBatchTotal,
                     completedInBatch = completed,
-                    passedBatchIds = phase1PassedWords.map { it.id },
-                    nextBatchesWordIds = remainingBatches.map { it.id }
+                    passedBatchIds = phase1PassedWords.map { it.word.trim().lowercase(Locale.US) },
+                    nextBatchesWordIds = remainingBatches.map { it.word.trim().lowercase(Locale.US) }
                 )
             )
         } else {
             DualTrackQuizEngine.saveFinalCheckCheckpoint(
                 context = context,
-                wordbookId = wordbookId,
+                wordbookId = globalFinalCpKey,
                 scopeKey = scopeKey,
                 checkpoint = ReadingProxyCheckpoint(
-                    wordbookId = wordbookId,
+                    wordbookId = globalFinalCpKey,
                     titleBase = scopeLabel,
                     stage = 2,
-                    remainingWordIds = remainIds,
+                    remainingWordIds = remainKeys,
                     totalBatchCount = currentBatchTotal,
                     completedInBatch = completed,
                     passedBatchIds = emptyList(),
-                    nextBatchesWordIds = remainingBatches.map { it.id }
+                    nextBatchesWordIds = remainingBatches.map { it.word.trim().lowercase(Locale.US) }
                 )
             )
         }
@@ -4413,17 +4432,17 @@ private fun FinalCheckTwoPhaseScreen(
                 batchRoundTick += 1L
                 DualTrackQuizEngine.saveFinalCheckCheckpoint(
                     context = context,
-                    wordbookId = wordbookId,
+                    wordbookId = globalFinalCpKey,
                     scopeKey = scopeKey,
                     checkpoint = ReadingProxyCheckpoint(
-                        wordbookId = wordbookId,
+                        wordbookId = globalFinalCpKey,
                         titleBase = scopeLabel,
                         stage = 2,
-                        remainingWordIds = shuffledP2.map { it.id },
+                        remainingWordIds = shuffledP2.map { it.word.trim().lowercase(Locale.US) },
                         totalBatchCount = shuffledP2.size,
                         completedInBatch = 0,
                         passedBatchIds = emptyList(),
-                        nextBatchesWordIds = remainingBatches.map { it.id }
+                        nextBatchesWordIds = remainingBatches.map { it.word.trim().lowercase(Locale.US) }
                     )
                 )
                 Toast.makeText(context, "本组英译汉完成，进入乱序汉译英 (${shuffledP2.size} 词)", Toast.LENGTH_SHORT).show()
@@ -4434,24 +4453,24 @@ private fun FinalCheckTwoPhaseScreen(
                     val finalList = fresh.ifEmpty { latestSnapshot }
                     latestSnapshot = finalList
                     if (remainingBatches.isEmpty()) {
-                        DualTrackQuizEngine.clearFinalCheckCheckpoint(context, wordbookId, scopeKey)
+                        DualTrackQuizEngine.clearFinalCheckCheckpoint(context, globalFinalCpKey, scopeKey)
                         checkpointRefreshTick += 1L
                         cursor += 1
                         onStageFinished(finalList)
                     } else {
                         DualTrackQuizEngine.saveFinalCheckCheckpoint(
                             context = context,
-                            wordbookId = wordbookId,
+                            wordbookId = globalFinalCpKey,
                             scopeKey = scopeKey,
                             checkpoint = ReadingProxyCheckpoint(
-                                wordbookId = wordbookId,
+                                wordbookId = globalFinalCpKey,
                                 titleBase = scopeLabel,
                                 stage = 1,
                                 remainingWordIds = emptyList(),
                                 totalBatchCount = 0,
                                 completedInBatch = 0,
                                 passedBatchIds = emptyList(),
-                                nextBatchesWordIds = remainingBatches.map { it.id }
+                                nextBatchesWordIds = remainingBatches.map { it.word.trim().lowercase(Locale.US) }
                             )
                         )
                         checkpointRefreshTick += 1L
@@ -4469,24 +4488,24 @@ private fun FinalCheckTwoPhaseScreen(
                     val finalList = fresh.ifEmpty { latestSnapshot }
                     latestSnapshot = finalList
                     if (remainingBatches.isEmpty()) {
-                        DualTrackQuizEngine.clearFinalCheckCheckpoint(context, wordbookId, scopeKey)
+                        DualTrackQuizEngine.clearFinalCheckCheckpoint(context, globalFinalCpKey, scopeKey)
                         checkpointRefreshTick += 1L
                         cursor += 1
                         onStageFinished(finalList)
                     } else {
                         DualTrackQuizEngine.saveFinalCheckCheckpoint(
                             context = context,
-                            wordbookId = wordbookId,
+                            wordbookId = globalFinalCpKey,
                             scopeKey = scopeKey,
                             checkpoint = ReadingProxyCheckpoint(
-                                wordbookId = wordbookId,
+                                wordbookId = globalFinalCpKey,
                                 titleBase = scopeLabel,
                                 stage = 1,
                                 remainingWordIds = emptyList(),
                                 totalBatchCount = 0,
                                 completedInBatch = 0,
                                 passedBatchIds = emptyList(),
-                                nextBatchesWordIds = remainingBatches.map { it.id }
+                                nextBatchesWordIds = remainingBatches.map { it.word.trim().lowercase(Locale.US) }
                             )
                         )
                         checkpointRefreshTick += 1L
@@ -4533,7 +4552,7 @@ private fun FinalCheckTwoPhaseScreen(
             selectedIdx = selIdx,
             isCorrect = false,
             isTimeout = timeout,
-            feedbackText = "$failReason · 终检进度清零，已打回「在学词书」并记入「错题集合」（正解：$answerText）",
+            feedbackText = "$failReason · 终检进度清零，已打回当前词书「第0单元」并记入「错题集合」（正解：$answerText）",
             stageBadge = stageLabel,
             phaseBadge = phaseLabel
         )
@@ -4545,19 +4564,14 @@ private fun FinalCheckTwoPhaseScreen(
             wrongOptionText = wrongOption,
             isTimeout = timeout
         )
-        onFinalWordCompleted(target.id)
+        onFinalWordCompleted(target.word.trim().lowercase(Locale.US))
         val now = System.currentTimeMillis()
         pendingPersistJob = scope.launch {
-            val updated = repository.updateWordDualTrack(wordbookId, target.id) { item ->
-                item.copy(
-                    stage1Done = false,
-                    stage2Done = false,
-                    finalStreak = 0,
-                    unlockAt = 0L,
-                    hadMistake = true,
-                    lastStudiedTime = now
-                )
-            }
+            val updated = repository.demoteGlobalReadingWordToUnitZero(
+                activeWordbookId = wordbookId,
+                targetWord = target,
+                nowMs = now
+            )
             if (updated.isNotEmpty()) {
                 latestSnapshot = updated
                 onWordsUpdated(updated)
@@ -5696,13 +5710,13 @@ private fun FinalCheckTwoPhaseScreen(
                                     phaseBadge = phaseLabel
                                 )
                                 if (!isPhase1) {
-                                    onFinalWordCompleted(currentWord.id)
+                                    onFinalWordCompleted(currentWord.word.trim().lowercase(Locale.US))
                                     val now = System.currentTimeMillis()
                                     if (isDay3) {
                                         graduatedCount += 1
-                                        ReadingMistakeRepository.markWordResolved(context, wordbookId, currentWord.word)
+                                        ReadingMistakeRepository.markWordResolvedGlobally(context, currentWord.word)
                                         pendingPersistJob = scope.launch {
-                                            val updated = repository.updateWordDualTrack(wordbookId, currentWord.id) { item ->
+                                            val updated = repository.syncGlobalReadingWordUpdate(wordbookId, currentWord) { item ->
                                                 item.copy(
                                                     stage1Done = true,
                                                     stage2Done = true,
@@ -5721,7 +5735,7 @@ private fun FinalCheckTwoPhaseScreen(
                                         day2LockedCount += 1
                                         val nextLock = DualTrackQuizEngine.lock24HoursMillis(now)
                                         pendingPersistJob = scope.launch {
-                                            val updated = repository.updateWordDualTrack(wordbookId, currentWord.id) { item ->
+                                            val updated = repository.syncGlobalReadingWordUpdate(wordbookId, currentWord) { item ->
                                                 item.copy(
                                                     stage1Done = true,
                                                     stage2Done = true,
@@ -5786,7 +5800,7 @@ private fun FinalCheckTwoPhaseScreen(
                         isPhaseSuccess && !isPhase1 ->
                             "Day 2 终检全对 · 次日凌晨 4:00 解锁 Day 3 毕业关"
                         else ->
-                            "$failReason · 终检进度清零，已打回「在学词书」并记入「错题集合」（正解：$answerText）"
+                            "$failReason · 终检进度清零，已打回当前词书「第0单元」并记入「错题集合」（正解：$answerText）"
                     }
 
                     Row(
