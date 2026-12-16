@@ -46,8 +46,12 @@ object SherpaTtsEngineManager : ISherpaTtsEngine {
         ExternalTtsEngineManager.stopPlayback()
     }
 
-    suspend fun preSynthesizeToMemory(text: String, speedOverride: Float? = null) {
-        ExternalTtsEngineManager.preSynthesizeToMemory(text, speedOverride)
+    suspend fun preSynthesizeToMemory(
+        text: String,
+        speedOverride: Float? = null,
+        contextOverride: Context? = null
+    ) {
+        ExternalTtsEngineManager.preSynthesizeToMemory(text, speedOverride, contextOverride)
     }
 
     suspend fun synthesizePhraseGuaranteed(

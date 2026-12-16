@@ -27,6 +27,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -68,7 +69,62 @@ object ExternalTtsEngineManager : ISherpaTtsEngine {
     private var loadedModelKey: String = "" // ":asset:..." 或 ":external:..."
 
     val ttsMutex = Mutex()
+    private val foregroundPendingCount = java.util.concurrent.atomic.AtomicInteger(0)
     private val singleThreadDispatcher = Dispatchers.IO.limitedParallelism(1)
+
+    private fun buildMemoryCacheKey(clean: String, sid: Int, speed: Float): String {
+        return "v9_${clean}_sid${sid}_spd${speed}"
+    }
+
+    private fun synthesizeLockedInternal(
+        clean: String,
+        isPhrase: Boolean,
+        sid: Int,
+        speed: Float
+    ): TtsAudioResult? {
+        val tts = offlineTts
+        if (tts == null || _engineState.value == EngineState.UNINITIALIZED || _engineState.value == EngineState.ERROR) {
+            return null
+        }
+        val maxSid = (_numSpeakers.value - 1).coerceAtLeast(0)
+        val effectiveSid = sid.coerceIn(0, maxSid)
+        return if (isPhrase) {
+            val res = runCatching {
+                PhraseTtsSynthesizer.synthesizePhraseGuaranteed(
+                    tts = tts,
+                    rawPhrase = clean,
+                    effectiveSid,
+                    speed,
+                    ::isWordCoveredByLoadedLexicon
+                )
+            }.getOrNull()
+            if (res != null && res.first.isNotEmpty() && res.second > 0) {
+                TtsAudioResult(
+                    requestId = clean,
+                    samples = res.first,
+                    sampleRate = res.second,
+                    wavFile = null
+                )
+            } else null
+        } else {
+            val generated = runCatching {
+                generateAudioWithRetry(
+                    tts = tts,
+                    text = clean,
+                    sid = effectiveSid,
+                    speed = speed
+                )
+            }.getOrNull()
+            if (generated != null && generated.samples.isNotEmpty() && generated.sampleRate > 0) {
+                TtsAudioResult(
+                    requestId = clean,
+                    samples = generated.samples,
+                    sampleRate = generated.sampleRate,
+                    wavFile = null
+                )
+            } else null
+        }
+    }
 
     private val activeTrackRef = java.util.concurrent.atomic.AtomicReference<AudioTrack?>(null)
     private var playbackJob: Job? = null
@@ -820,39 +876,71 @@ object ExternalTtsEngineManager : ISherpaTtsEngine {
     }
 
     /**
-     * 提前在后台预合成单词/短语音频并存入有界内存缓存
-     * 若当前引擎锁正被前景播放占用，立即让出，避免抢锁导致交互卡顿
+     * 提前在后台预合成单词/短语音频并存入有界内存缓存（支持前景礼让等待、不静默丢弃、OOV/原声后台预拉取）
      */
-    suspend fun preSynthesizeToMemory(text: String, speedOverride: Float? = null) = withContext(Dispatchers.IO) {
-        if (text.isBlank() || ttsMutex.isLocked) return@withContext
+    suspend fun preSynthesizeToMemory(
+        text: String,
+        speedOverride: Float? = null,
+        contextOverride: Context? = null
+    ) = withContext(Dispatchers.IO) {
+        if (text.isBlank()) return@withContext
+        val ctx = contextOverride?.applicationContext ?: appContext
+        if (appContext == null && ctx != null) {
+            appContext = ctx
+        }
         val clean = PhraseTextPreprocessor.prepareTextForTts(text)
+        if (clean.isBlank()) return@withContext
+        val isPhrase = clean.contains(" ")
+        val isUk = _currentAccent.value == AccentType.UK
+
+        // 若用户偏好已缓存联网原声，或单词为本地词典 OOV，不占 ttsMutex，直接后台提前下好 MP3
+        if (ctx != null && !isPhrase) {
+            val preferOnline = DictionaryAudioFallback.shouldPreferCachedOnlineAudio(ctx, text)
+            val isOov = loadedLexiconWords.isNotEmpty() && !isWordCoveredByLoadedLexicon(clean)
+            if (preferOnline || isOov) {
+                runCatching {
+                    DictionaryAudioFallback.downloadAudio(ctx, clean, isUk)
+                }
+                return@withContext
+            }
+        }
+
         val settings = TtsSettingsRepository.getSettings()
         val activeSlot = settings.getActiveSlot()
-        val isPhrase = clean.contains(" ")
         val speed = speedOverride ?: if (isPhrase) 1.05f else settings.advancedParams.speed
-        val cacheKey = "v9_${clean}_sid${activeSlot.speakerId}_spd${speed}"
+        val sid = activeSlot.speakerId
+        val cacheKey = buildMemoryCacheKey(clean, sid, speed)
 
-        if (getCachedAudio(cacheKey) == null) {
-            if (isPhrase) {
-                val res = runCatching {
-                    synthesizePhraseGuaranteed(clean, activeSlot.speakerId, speed)
-                }.getOrNull()
-                if (res != null && res.first.isNotEmpty() && res.second > 0) {
-                    putCachedAudio(
-                        cacheKey,
-                        TtsAudioResult(
-                            requestId = clean,
-                            samples = res.first,
-                            sampleRate = res.second,
-                            wavFile = null
-                        )
-                    )
-                }
-            } else {
-                val result = synthesize(clean, activeSlot.speakerId, speed).getOrNull()
-                if (result != null) {
-                    putCachedAudio(cacheKey, result)
-                }
+        if (getCachedAudio(cacheKey) != null) return@withContext
+
+        // 前景正在合成或占用锁时礼让等待（最多等 ~6s），绝不直接丢弃预热任务
+        var waited = 0
+        while (isActive && (foregroundPendingCount.get() > 0 || ttsMutex.isLocked) && waited < 100) {
+            delay(60L)
+            waited++
+        }
+        if (!isActive || getCachedAudio(cacheKey) != null) return@withContext
+
+        var needOnlinePrefetch = false
+        ttsMutex.withLock {
+            if (!isActive || foregroundPendingCount.get() > 0 || getCachedAudio(cacheKey) != null) {
+                return@withLock
+            }
+            val result = synthesizeLockedInternal(clean, isPhrase, sid, speed)
+            val isValid = result != null &&
+                result.samples.isNotEmpty() &&
+                result.sampleRate > 0 &&
+                (isPhrase || AudioSignalProcessor.isAudioTrulyValid(result.samples, result.sampleRate, clean))
+            if (isValid && result != null) {
+                putCachedAudio(cacheKey, result)
+            } else if (!isPhrase && ctx != null) {
+                needOnlinePrefetch = true
+            }
+        }
+
+        if (needOnlinePrefetch && ctx != null && isActive) {
+            runCatching {
+                DictionaryAudioFallback.downloadAudio(ctx, clean, isUk)
             }
         }
     }
@@ -901,13 +989,13 @@ object ExternalTtsEngineManager : ISherpaTtsEngine {
             }
         }
 
-        val isPhrase = text.trim().contains(" ")
         val clean = PhraseTextPreprocessor.prepareTextForTts(text)
+        val isPhrase = clean.contains(" ")
         val settings = TtsSettingsRepository.getSettings()
         val activeSlot = settings.getActiveSlot()
         val speed = speedOverride ?: if (isPhrase) 1.05f else settings.advancedParams.speed
         val sid = activeSlot.speakerId
-        val cacheKey = "v9_${clean}_sid${sid}_spd${speed}"
+        val cacheKey = buildMemoryCacheKey(clean, sid, speed)
 
         // 1. 优先从内存预合成缓存取，命中即 0ms 瞬间秒播！
         val cachedAudio = getCachedAudio(cacheKey)
@@ -918,43 +1006,31 @@ object ExternalTtsEngineManager : ISherpaTtsEngine {
             return@withContext
         }
 
-        if (isPhrase) {
-            try {
-                val (phraseSamples, phraseSr) = synthesizePhraseGuaranteed(clean, sid, speed)
-                if (phraseSamples.isNotEmpty() && phraseSr > 0) {
-                    putCachedAudio(
-                        cacheKey,
-                        TtsAudioResult(
-                            requestId = clean,
-                            samples = phraseSamples,
-                            sampleRate = phraseSr,
-                            wavFile = null
-                        )
-                    )
-                    val durMs = AudioSignalProcessor.calculateActiveDurationMs(phraseSamples, phraseSr)
-                    TtsDiagnosticState.recordLocalModelSuccess(text, clean, durMs)
-                    playFullAudioReliably(phraseSamples, phraseSr)
-                    return@withContext
-                }
-            } catch (e: Exception) {
-                Log.e(TAG, "短语专属合成异常: '$text'", e)
+        // 2. 前景优先抢锁合成（拿锁后先二次查缓存，避免后台刚合成完又重复合成一遍；播音在锁外执行，释放锁后后台可立刻预热下词）
+        foregroundPendingCount.incrementAndGet()
+        val audioResult = try {
+            ttsMutex.withLock {
+                getCachedAudio(cacheKey)?.takeIf { it.samples.isNotEmpty() && it.sampleRate > 0 }
+                    ?: synthesizeLockedInternal(clean, isPhrase, sid, speed)?.also {
+                        if (isPhrase || AudioSignalProcessor.isAudioTrulyValid(it.samples, it.sampleRate, clean)) {
+                            putCachedAudio(cacheKey, it)
+                        }
+                    }
             }
-        }
-
-        val audioResult = synthesize(clean, sid, speed).getOrNull()?.also {
-            putCachedAudio(cacheKey, it)
+        } finally {
+            foregroundPendingCount.decrementAndGet()
         }
 
         val samples = audioResult?.samples
         val sampleRate = audioResult?.sampleRate ?: 0
-        val isTrulyValid = samples != null && sampleRate > 0 && AudioSignalProcessor.isAudioTrulyValid(samples, sampleRate, clean)
+        val isTrulyValid = samples != null && sampleRate > 0 &&
+            (isPhrase || AudioSignalProcessor.isAudioTrulyValid(samples, sampleRate, clean))
 
         if (!isTrulyValid) {
-            val ctx = appContext
-            if (ctx != null) {
-                val isUk = _currentAccent.value == AccentType.UK
+            val fallbackCtx = ctx ?: appContext
+            if (fallbackCtx != null) {
                 Log.w(TAG, "Sherpa-onnx 本地合成未达标: '$clean'，启动外部双重保底防线(isUk=$isUk)...")
-                TtsPlaybackCoordinator.playFallbackAudio(ctx, clean, isUk)
+                TtsPlaybackCoordinator.playFallbackAudio(fallbackCtx, clean, isUk)
             }
             return@withContext
         }

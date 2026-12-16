@@ -459,17 +459,6 @@ fun WordListScreen(
         result
     }
 
-    val chapterCodeMap = remember(mergedChapters) {
-        val byId = mutableMapOf<String, String>()
-        val byName = mutableMapOf<String, String>()
-        mergedChapters.forEachIndexed { idx, ch ->
-            val code = "U" + String.format(Locale.US, "%02d", idx)
-            byId[ch.id] = code
-            byName[ch.name.trim()] = code
-        }
-        byId to byName
-    }
-
     val selectedChapterNames = remember(selectedChapterIds, mergedChapters) {
         mergedChapters.filter { selectedChapterIds.contains(it.id) }.map { it.name.trim() }.toSet()
     }
@@ -1429,12 +1418,8 @@ fun WordListScreen(
                         key = { it.id },
                         contentType = { "dict_row" }
                     ) { wordItem ->
-                        val unitCode = chapterCodeMap.first[wordItem.chapterId]
-                            ?: chapterCodeMap.second[wordItem.chapterName.trim()]
-                            ?: ""
                         MinimalDictionaryRow(
                             wordItem = wordItem,
-                            unitCode = unitCode,
                             palette = palette,
                             isMeaningVisible = isMeaningVisible,
                             isPeeked = wordItem.id in peekedWordIds,
@@ -2915,7 +2900,6 @@ private fun SortAnchoredPopover(
 @Composable
 private fun MinimalDictionaryRow(
     wordItem: WordItem,
-    unitCode: String,
     palette: WordListPalette,
     isMeaningVisible: Boolean,
     isPeeked: Boolean,
@@ -3003,18 +2987,6 @@ private fun MinimalDictionaryRow(
                         fontFamily = FontFamily.Monospace,
                         color = palette.inkMuted,
                         fontSize = 12.5.sp,
-                        modifier = Modifier.align(Alignment.CenterVertically)
-                    )
-                }
-                if (unitCode.isNotBlank()) {
-                    Text(
-                        text = unitCode,
-                        style = TextStyle(
-                            fontFamily = FontFamily.Monospace,
-                            fontFeatureSettings = "tnum"
-                        ),
-                        color = palette.inkMuted.copy(alpha = 0.8f),
-                        fontSize = 10.sp,
                         modifier = Modifier.align(Alignment.CenterVertically)
                     )
                 }

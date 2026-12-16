@@ -182,6 +182,104 @@ object DatabasePosNormalizer {
         return hasValid
     }
 
+    private val POS_CANONICAL_ORDER = listOf(
+        "n.", "v.", "vt.", "vi.", "adj.", "adv.", "prep.", "conj.",
+        "pron.", "art.", "num.", "int.", "aux.", "phr."
+    )
+
+    private fun canonicalizePosSet(tokens: Collection<String>): String {
+        val clean = linkedSetOf<String>()
+        for (t in tokens) {
+            parsePosTokensFromExplicitField(t, clean)
+        }
+        if (clean.isEmpty()) return ""
+        return clean.sortedWith(
+            compareBy<String> {
+                val idx = POS_CANONICAL_ORDER.indexOf(it)
+                if (idx >= 0) idx else Int.MAX_VALUE
+            }.thenBy { it }
+        ).joinToString("/")
+    }
+
+    private fun normalizeMeaningKey(text: String): String {
+        return text.trim()
+            .replace('，', ',')
+            .replace('；', ';')
+            .replace('、', ',')
+            .replace('：', ':')
+            .replace(Regex("""\s+"""), "")
+            .trim(',', ';', '.', '。')
+            .lowercase()
+    }
+
+    private fun deduplicateSenses(rawBody: String): List<String> {
+        val result = mutableListOf<String>()
+        val seenKeys = hashSetOf<String>()
+        rawBody.split('；', ';', '\n').forEach { part ->
+            val trimmed = part.trim().trimEnd(';', '；', ',', '，', '、')
+            if (trimmed.isBlank()) return@forEach
+            val key = normalizeMeaningKey(trimmed)
+            if (key.isNotBlank() && seenKeys.add(key)) {
+                result.add(trimmed)
+            }
+        }
+        return result
+    }
+
+    private fun consolidateSegments(rawSegments: List<PosMeaningSegment>): List<PosMeaningSegment> {
+        if (rawSegments.isEmpty()) return emptyList()
+
+        // 第 1 步：把“完全相同中文释义”但词性分散/倒序的段落合并（如 vi. / n. / n./vi. / vi./n. -> n./vi.）
+        data class MeaningBucket(
+            val posTokens: LinkedHashSet<String>,
+            var displayMeaning: String
+        )
+        val byMeaning = linkedMapOf<String, MeaningBucket>()
+        val emptyMeaningPos = linkedSetOf<String>()
+
+        for (seg in rawSegments) {
+            val senses = deduplicateSenses(seg.meaning)
+            val posSet = linkedSetOf<String>()
+            parsePosTokensFromExplicitField(seg.pos, posSet)
+            if (senses.isEmpty()) {
+                emptyMeaningPos.addAll(posSet)
+                continue
+            }
+            val joined = senses.joinToString("；")
+            val mKey = normalizeMeaningKey(joined)
+            val existing = byMeaning[mKey]
+            if (existing != null) {
+                existing.posTokens.addAll(posSet)
+            } else {
+                byMeaning[mKey] = MeaningBucket(posTokens = posSet, displayMeaning = joined)
+            }
+        }
+
+        if (byMeaning.isEmpty()) {
+            val fallbackPos = canonicalizePosSet(emptyMeaningPos)
+            return if (fallbackPos.isNotBlank()) listOf(PosMeaningSegment(fallbackPos, "")) else emptyList()
+        }
+
+        // 第 2 步：对规范化后词性键相同的段落再聚合子义项（如多个 n./vi. 合并为一行）
+        val byCanonicalPos = linkedMapOf<String, LinkedHashSet<String>>()
+        val byPosSeenKeys = hashMapOf<String, HashSet<String>>()
+        for (bucket in byMeaning.values) {
+            val posKey = canonicalizePosSet(bucket.posTokens)
+            val senseSet = byCanonicalPos.getOrPut(posKey) { linkedSetOf() }
+            val keySet = byPosSeenKeys.getOrPut(posKey) { hashSetOf() }
+            deduplicateSenses(bucket.displayMeaning).forEach { s ->
+                val sk = normalizeMeaningKey(s)
+                if (sk.isNotBlank() && keySet.add(sk)) {
+                    senseSet.add(s)
+                }
+            }
+        }
+
+        return byCanonicalPos.map { (posKey, senses) ->
+            PosMeaningSegment(pos = posKey, meaning = senses.joinToString("；"))
+        }
+    }
+
     /**
      * 全方位词性提取与释义清洗 (带内存高速缓存)
      */
@@ -296,13 +394,17 @@ object DatabasePosNormalizer {
             finalPos = "phr."
         }
 
-        // 5. 剥离释义前缀中冗余的词性标签，得到纯净释义（仅当确认为合法词性标签时剥离）
+        // 5. 剥离释义前缀中冗余的词性标签（仅当不含多段内联词性标记时剥离，防止破坏多词性结构引发二次反猜）
         var cleanMeaning = meaningInput
-        val cleanMatch = LEADING_POS_CLEAN_REGEX.find(meaningInput)
-        if (cleanMatch != null && isValidLeadingPosGroup(cleanMatch.groupValues[1])) {
-            val candidate = cleanMatch.groupValues[2].trim()
-            if (candidate.isNotBlank()) {
-                cleanMeaning = candidate
+        val inlineMarkerCount = INLINE_POS_MARKER_REGEX.findAll(meaningInput)
+            .count { isValidLeadingPosGroup(it.groupValues[1].trim()) }
+        if (inlineMarkerCount <= 1) {
+            val cleanMatch = LEADING_POS_CLEAN_REGEX.find(meaningInput)
+            if (cleanMatch != null && isValidLeadingPosGroup(cleanMatch.groupValues[1])) {
+                val candidate = cleanMatch.groupValues[2].trim()
+                if (candidate.isNotBlank()) {
+                    cleanMeaning = candidate
+                }
             }
         }
 
@@ -391,10 +493,11 @@ object DatabasePosNormalizer {
             }
         }
 
-        val finalSegments = if (segments.isEmpty()) {
+        val consolidated = consolidateSegments(segments)
+        val finalSegments = if (consolidated.isEmpty()) {
             listOf(PosMeaningSegment(overall.pos, overall.cleanMeaning.ifBlank { meaningInput }))
         } else {
-            segments
+            consolidated
         }
 
         segmentMemoryCache.put(cacheKey, finalSegments)
@@ -503,57 +606,23 @@ object DatabasePosNormalizer {
         val incomingSegs = extractPosSegments(cleanWord, inPos, inMeaning)
             .filter { it.meaning !in placeholderTexts }
 
-        val grouped = linkedMapOf<String, LinkedHashSet<String>>()
+        val consolidated = consolidateSegments(existingSegs + incomingSegs)
         val allPosSet = linkedSetOf<String>()
-
-        fun addSegments(segs: List<PosMeaningSegment>, fallbackPos: String) {
-            if (segs.isEmpty() && fallbackPos.isNotBlank()) {
-                parsePosTokensFromExplicitField(fallbackPos, allPosSet)
-                return
-            }
-            for (seg in segs) {
-                val segPosKey = extractAndNormalize(cleanWord, seg.pos, "", allowDbLookup = false).pos
-                if (segPosKey.isNotBlank()) {
-                    parsePosTokensFromExplicitField(segPosKey, allPosSet)
-                }
-                val bucketKey = segPosKey.ifBlank { "" }
-                val senseSet = grouped.getOrPut(bucketKey) { linkedSetOf() }
-                val rawBody = seg.meaning.trim()
-                if (rawBody.isNotBlank()) {
-                    rawBody.split('；', ';', '\n').forEach { part ->
-                        val cleanPart = part.trim()
-                        if (cleanPart.isNotBlank() && cleanPart !in placeholderTexts) {
-                            // 避免同一词义重复添加（允许补充不同义项）
-                            if (!senseSet.any { it.equals(cleanPart, ignoreCase = true) }) {
-                                senseSet.add(cleanPart)
-                            }
-                        }
-                    }
-                }
-            }
+        consolidated.forEach { parsePosTokensFromExplicitField(it.pos, allPosSet) }
+        if (consolidated.isEmpty()) {
+            parsePosTokensFromExplicitField(exPos, allPosSet)
+            parsePosTokensFromExplicitField(inPos, allPosSet)
         }
-
-        addSegments(existingSegs, exPos)
-        addSegments(incomingSegs, inPos)
-
-        parsePosTokensFromExplicitField(exPos, allPosSet)
-        parsePosTokensFromExplicitField(inPos, allPosSet)
-
         if (cleanWord.contains(" ") && allPosSet.isEmpty()) {
             allPosSet.add("phr.")
         }
 
-        val finalPos = allPosSet.joinToString("/")
-        val nonEmptyBuckets = grouped.filterValues { it.isNotEmpty() }
-
+        val finalPos = canonicalizePosSet(allPosSet)
         val mergedMeaning = when {
-            nonEmptyBuckets.isEmpty() -> exMeaning.ifBlank { inMeaning }
-            nonEmptyBuckets.size == 1 -> nonEmptyBuckets.values.first().joinToString("；")
-            else -> {
-                nonEmptyBuckets.entries.mapIndexed { index, (segPos, senses) ->
-                    val body = senses.joinToString("；")
-                    if (index == 0 || segPos.isBlank()) body else "$segPos $body"
-                }.joinToString("；")
+            consolidated.isEmpty() -> exMeaning.ifBlank { inMeaning }
+            consolidated.size == 1 -> consolidated.first().meaning
+            else -> consolidated.joinToString("；") { seg ->
+                if (seg.pos.isBlank()) seg.meaning else "${seg.pos} ${seg.meaning}"
             }
         }
 
@@ -656,7 +725,8 @@ object DatabasePosNormalizer {
                         val meaning = cursor.getString(2) ?: ""
                         val rawDef = cursor.getString(3) ?: ""
 
-                        val result = extractAndNormalize(word, currentPos, meaning, rawDef)
+                        val extracted = extractAndNormalize(word, currentPos, meaning, rawDef)
+                        val result = mergePosAndMeaning(word, extracted.pos.ifBlank { currentPos }, extracted.cleanMeaning.ifBlank { meaning }, "", "")
                         val needsUpdate = (result.pos != currentPos && result.pos.isNotBlank()) ||
                                 (result.cleanMeaning != meaning && result.cleanMeaning.isNotBlank())
 
@@ -702,7 +772,8 @@ object DatabasePosNormalizer {
                         val meaning = pCursor.getString(2) ?: ""
                         val rawDef = pCursor.getString(3) ?: ""
 
-                        val result = extractAndNormalize(phrase, currentPos, meaning, rawDef)
+                        val extracted = extractAndNormalize(phrase, currentPos, meaning, rawDef)
+                        val result = mergePosAndMeaning(phrase, extracted.pos.ifBlank { currentPos }, extracted.cleanMeaning.ifBlank { meaning }, "", "")
                         val targetPos = if (result.pos.isNotBlank()) result.pos else "phr."
                         val needsUpdate = targetPos != currentPos || (result.cleanMeaning != meaning && result.cleanMeaning.isNotBlank())
 
@@ -743,7 +814,19 @@ object DatabasePosNormalizer {
                     var bookModified = false
                     val updatedList = words.map { wItem ->
                         val initialPos = wItem.pos.ifBlank { wItem.partOfSpeech }
-                        val normalized = normalizeWordItem(wItem, dbLookupFallback = true)
+                        val normalizedBase = normalizeWordItem(wItem, dbLookupFallback = true)
+                        val cleaned = mergePosAndMeaning(
+                            wItem.word,
+                            normalizedBase.pos.ifBlank { initialPos },
+                            normalizedBase.meaning,
+                            "",
+                            ""
+                        )
+                        val normalized = normalizedBase.copy(
+                            pos = cleaned.pos.ifBlank { normalizedBase.pos },
+                            partOfSpeech = cleaned.pos.ifBlank { normalizedBase.partOfSpeech },
+                            meaning = cleaned.cleanMeaning.ifBlank { normalizedBase.meaning }
+                        )
                         if (normalized.pos != initialPos || normalized.meaning != wItem.meaning) {
                             bookModified = true
                             wordbookWordsUpdated++
@@ -764,7 +847,9 @@ object DatabasePosNormalizer {
             }
         }
 
-        // 刷新引擎统计
+        // 清理内存缓存并刷新引擎统计
+        normMemoryCache.evictAll()
+        segmentMemoryCache.evictAll()
         LexiconSqliteEngine.refreshDbStats(context)
 
         val duration = System.currentTimeMillis() - startTime

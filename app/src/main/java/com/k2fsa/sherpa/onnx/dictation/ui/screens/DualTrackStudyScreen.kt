@@ -95,6 +95,7 @@ import com.k2fsa.sherpa.onnx.dictation.ui.theme.LocalAppColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.util.Calendar
 import java.util.Locale
@@ -318,6 +319,25 @@ fun DualTrackStudyScreen(
         }
     }
 
+    fun prebufferWords(words: List<WordItem>) {
+        val candidates = words
+            .asSequence()
+            .filter { it.word.isNotBlank() }
+            .distinctBy { it.word.trim().lowercase(Locale.US) }
+            .take(4)
+            .toList()
+        if (candidates.isEmpty()) return
+        prefetchJob?.cancel()
+        prefetchJob = scope.launch(Dispatchers.IO) {
+            for (w in candidates) {
+                if (!isActive) break
+                runCatching {
+                    SherpaTtsEngineManager.preSynthesizeToMemory(w.word, contextOverride = context)
+                }
+            }
+        }
+    }
+
     LaunchedEffect(externalQuizLaunch) {
         if (externalQuizLaunch != null) {
             val (title, words) = externalQuizLaunch
@@ -360,6 +380,7 @@ fun DualTrackStudyScreen(
                 initialCompletedCount = 0,
                 initialBatchTotal = firstBatch.size
             )
+            prebufferWords(firstBatch.take(4))
             pipelineActive = false
             activePage = ReadingTabPage.STEP1_DRILL
             onConsumeExternalQuizLaunch()
@@ -789,26 +810,6 @@ fun DualTrackStudyScreen(
             } catch (_: Exception) {
             } finally {
                 if (playingWordId == item.id) playingWordId = null
-            }
-        }
-    }
-
-    fun prebufferWords(words: List<WordItem>) {
-        val candidates = words
-            .asSequence()
-            .filter { it.word.isNotBlank() }
-            .distinctBy { it.word.trim().lowercase(Locale.US) }
-            .take(5)
-            .toList()
-        if (candidates.isEmpty()) return
-        prefetchJob?.cancel()
-        prefetchJob = scope.launch(Dispatchers.IO) {
-            // 错开 120ms，确保当前单词前景秒播永远优先获取 ttsMutex
-            delay(120L)
-            for (w in candidates) {
-                runCatching {
-                    SherpaTtsEngineManager.preSynthesizeToMemory(w.word)
-                }
             }
         }
     }
@@ -1946,6 +1947,7 @@ fun DualTrackStudyScreen(
                             initialCompletedCount = 0,
                             initialBatchTotal = firstBatch.size
                         )
+                        prebufferWords(firstBatch.take(4))
                         activePage = ReadingTabPage.W_PROXY_STEP1
                     },
                     proxyResumeSummary = activeProxyResumeSummary,
@@ -2530,12 +2532,16 @@ private fun Step1EnToCnScreen(
         }
     }
 
-    // 切到新词自动秒发音 + 后台预合成缓冲下 3 词（受「阅读与代刷设置」开关控制）
+    // 切到新词自动秒发音 + 后台预合成缓冲下 4 词（即使关闭自动发音也预热当前词与后续词，确保手点秒播）
     LaunchedEffect(currentWord?.id, cursor, sessionKey, reviewIndex) {
-        if (currentWord != null && reviewIndex == null && autoSpeakEnabled) {
-            onSpeak(currentWord)
-            val upcoming = (1..3).mapNotNull { queue.getOrNull(cursor + it) }
-            onPrebuffer(upcoming)
+        if (currentWord != null && reviewIndex == null) {
+            val upcoming = (1..4).mapNotNull { queue.getOrNull(cursor + it) }
+            if (autoSpeakEnabled) {
+                onSpeak(currentWord)
+                onPrebuffer(upcoming)
+            } else {
+                onPrebuffer(listOf(currentWord) + upcoming)
+            }
         }
     }
 
@@ -4386,13 +4392,17 @@ private fun FinalCheckTwoPhaseScreen(
         }
     }
 
-    // 终检：1/2 整组英译汉自动秒发音；2/2 整组乱序汉译英预缓冲所有选项（受设置开关控制）
+    // 终检：1/2 整组英译汉自动秒发音 + 预热下 4 词；2/2 整组乱序汉译英预缓冲所有选项（关闭自动发音时仍预热，保障手点秒播）
     LaunchedEffect(inSession, currentWord?.id, cursor, batchPhase, batchRoundTick, sessionKey, reviewIndex) {
-        if (!inSession || currentWord == null || reviewIndex != null || !finalAutoSpeakEnabled) return@LaunchedEffect
+        if (!inSession || currentWord == null || reviewIndex != null) return@LaunchedEffect
         if (batchPhase == 1) {
-            onSpeak(currentWord)
-            val upcoming = (1..2).mapNotNull { activeQueue.getOrNull(cursor + it) }
-            onPrebuffer(upcoming)
+            val upcoming = (1..4).mapNotNull { activeQueue.getOrNull(cursor + it) }
+            if (finalAutoSpeakEnabled) {
+                onSpeak(currentWord)
+                onPrebuffer(upcoming)
+            } else {
+                onPrebuffer(listOf(currentWord) + upcoming)
+            }
         } else {
             val targets = buildList {
                 add(currentWord)
