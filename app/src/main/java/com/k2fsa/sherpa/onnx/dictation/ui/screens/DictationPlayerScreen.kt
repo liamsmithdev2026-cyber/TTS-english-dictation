@@ -217,6 +217,9 @@ fun DictationPlayerScreen(
     var showWordListSheet by remember { mutableStateOf(false) }
     val isFocusLocking by FocusLockManager.isLockingFlow.collectAsState()
     var showFocusExitConfirm by remember { mutableStateOf(false) }
+    var hasReachedLastWord by remember(words) {
+        mutableStateOf(words.size <= 1 || startIndex >= words.lastIndex)
+    }
 
     val currentWord = currentWordsList.getOrNull(currentIndex)
 
@@ -311,8 +314,10 @@ fun DictationPlayerScreen(
         handleExit()
     }
 
-    LaunchedEffect(isCompleted) {
-        if (isCompleted) {
+    LaunchedEffect(isCompleted, currentIndex, currentWordsList.size) {
+        val atLastWord = currentWordsList.isNotEmpty() && currentIndex >= currentWordsList.lastIndex
+        if (isCompleted || atLastWord) {
+            if (atLastWord) hasReachedLastWord = true
             FocusLockManager.stopLock()
         }
     }
@@ -344,7 +349,7 @@ fun DictationPlayerScreen(
 
     DisposableEffect(Unit) {
         StudyTimeTracker.startTracking(context)
-        if (!isCompleted && currentWordsList.isNotEmpty()) {
+        if (!isCompleted && currentWordsList.size > 1 && !hasReachedLastWord) {
             FocusLockManager.startLock(context, "听写 · $sessionTitle")
         }
         onDispose {
@@ -509,6 +514,10 @@ fun DictationPlayerScreen(
                     TextButton(
                         onClick = {
                             isPeekAnswer = false
+                            hasReachedLastWord = currentWordsList.size <= 1
+                            if (currentWordsList.size > 1) {
+                                FocusLockManager.startLock(context, "听写 · $sessionTitle")
+                            }
                             queueRunner.jumpToIndex(
                                 words = currentWordsList,
                                 targetIndex = 0,

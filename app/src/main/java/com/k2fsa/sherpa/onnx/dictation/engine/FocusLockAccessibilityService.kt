@@ -9,6 +9,7 @@ import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.PixelFormat
+import android.graphics.Rect
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
@@ -24,7 +25,6 @@ import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityWindowInfo
 import android.widget.LinearLayout
 import android.widget.TextView
-import android.widget.Toast
 import com.k2fsa.sherpa.onnx.MainActivity
 
 /**
@@ -39,29 +39,50 @@ class FocusLockAccessibilityService : AccessibilityService() {
     private val mainHandler = Handler(Looper.getMainLooper())
 
     @Volatile private var lastPullBackElapsedMs = 0L
-    @Volatile private var lastToastElapsedMs = 0L
     @Volatile private var permissionJumpGraceUntilMs = 0L
+    @Volatile private var isMiniWindowMode = false
 
     private var shieldView: View? = null
+    private var shieldTitleTextView: TextView? = null
     private var shieldSessionTextView: TextView? = null
+    private var shieldDescTextView: TextView? = null
+    private var shieldPrimaryBtn: TextView? = null
+    private var shieldSecondaryBtn: TextView? = null
 
     private val watchdogRunnable = object : Runnable {
         override fun run() {
-            if (!FocusLockManager.isLocking || FocusLockManager.isAppInForeground) {
-                removeBlockingShieldOverlay()
-                return
-            }
-            if (!isScreenInteractive()) {
+            if (!FocusLockManager.isLocking || !isScreenInteractive()) {
                 removeBlockingShieldOverlay()
                 return
             }
             val now = SystemClock.elapsedRealtime()
             if (now < permissionJumpGraceUntilMs) {
                 removeBlockingShieldOverlay()
-                mainHandler.postDelayed(this, 1200L)
+                val remain = (permissionJumpGraceUntilMs - now + 120L).coerceIn(400L, 1200L)
+                mainHandler.postDelayed(this, remain)
                 return
             }
 
+            // 1. 全窗口扫描：检测是否有自由小窗 / 分屏第三方 App（无论底层背词页是否仍在前台）
+            val forbiddenPkg = findVisibleForbiddenAppPackage(null)
+            if (forbiddenPkg.isNotEmpty()) {
+                val miniMode = FocusLockManager.isAppInForeground
+                showBlockingShieldOverlay(miniWindowDetected = miniMode)
+                if (!miniMode && now - lastPullBackElapsedMs >= 1100L) {
+                    lastPullBackElapsedMs = now
+                    bringWordAppToFront()
+                }
+                mainHandler.postDelayed(this, if (miniMode) 800L else 1200L)
+                return
+            }
+
+            // 2. 无任何第三方小窗，且背词页正在前台：立即撤盾结束看门狗
+            if (FocusLockManager.isAppInForeground) {
+                removeBlockingShieldOverlay()
+                return
+            }
+
+            // 3. 背词页不在前台：检查当前顶层窗口是否白名单（来电 / 权限 / 输入法）
             val topPkg = resolveCurrentForegroundPackage(null)
             if (topPkg.isNotEmpty() && FocusLockManager.isSelfPackage(this@FocusLockAccessibilityService, topPkg)) {
                 removeBlockingShieldOverlay()
@@ -73,11 +94,11 @@ class FocusLockAccessibilityService : AccessibilityService() {
                 return
             }
 
-            // 仍处于外部 App / 桌面 / 多任务中：立即盖上全屏拦截盾牌并补拉一次
-            showBlockingShieldOverlay()
+            // 4. 仍处于外部 App / 桌面 / 多任务中：立即盖上全屏拦截盾牌并静默补拉
+            showBlockingShieldOverlay(miniWindowDetected = false)
             if (now - lastPullBackElapsedMs >= 1100L) {
                 lastPullBackElapsedMs = now
-                bringWordAppToFront(showToast = false)
+                bringWordAppToFront()
             }
             mainHandler.postDelayed(this, 1200L)
         }
@@ -101,8 +122,22 @@ class FocusLockAccessibilityService : AccessibilityService() {
 
     fun onWordAppReturnedToForeground() {
         mainHandler.post {
-            mainHandler.removeCallbacks(watchdogRunnable)
-            removeBlockingShieldOverlay()
+            if (!FocusLockManager.isLocking || !isScreenInteractive()) {
+                mainHandler.removeCallbacks(watchdogRunnable)
+                removeBlockingShieldOverlay()
+                return@post
+            }
+            if (SystemClock.elapsedRealtime() < permissionJumpGraceUntilMs) {
+                return@post
+            }
+            // 若屏幕上依然浮着第三方自由小窗/分屏，绝不撤盾
+            val intruder = findVisibleForbiddenAppPackage(null)
+            if (intruder.isEmpty()) {
+                mainHandler.removeCallbacks(watchdogRunnable)
+                removeBlockingShieldOverlay()
+            } else {
+                handleMiniWindowOrIntruder(miniWindow = true)
+            }
         }
     }
 
@@ -111,6 +146,31 @@ class FocusLockAccessibilityService : AccessibilityService() {
         if (!isScreenInteractive()) return
         if (SystemClock.elapsedRealtime() < permissionJumpGraceUntilMs) return
         triggerPullBackAndWatchdog()
+    }
+
+    fun onWindowFocusLostWhileLocking() {
+        if (!FocusLockManager.isLocking || !isScreenInteractive()) return
+        if (SystemClock.elapsedRealtime() < permissionJumpGraceUntilMs) return
+        mainHandler.postDelayed({
+            if (!FocusLockManager.isLocking || !isScreenInteractive()) return@postDelayed
+            if (SystemClock.elapsedRealtime() < permissionJumpGraceUntilMs) return@postDelayed
+            val intruder = findVisibleForbiddenAppPackage(null)
+            if (intruder.isNotEmpty()) {
+                handleMiniWindowOrIntruder(miniWindow = FocusLockManager.isAppInForeground)
+            }
+        }, 180L)
+    }
+
+    fun checkMiniWindowImmediately() {
+        if (!FocusLockManager.isLocking || !isScreenInteractive()) return
+        mainHandler.postDelayed({
+            if (!FocusLockManager.isLocking || !isScreenInteractive()) return@postDelayed
+            if (SystemClock.elapsedRealtime() < permissionJumpGraceUntilMs) return@postDelayed
+            val intruder = findVisibleForbiddenAppPackage(null)
+            if (intruder.isNotEmpty()) {
+                handleMiniWindowOrIntruder(miniWindow = FocusLockManager.isAppInForeground)
+            }
+        }, 150L)
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -125,7 +185,8 @@ class FocusLockAccessibilityService : AccessibilityService() {
 
         // 2. 息屏状态放行，允许正常关屏休息
         if (!isScreenInteractive()) {
-            onWordAppReturnedToForeground()
+            mainHandler.removeCallbacks(watchdogRunnable)
+            removeBlockingShieldOverlay()
             return
         }
 
@@ -133,17 +194,34 @@ class FocusLockAccessibilityService : AccessibilityService() {
             return
         }
 
-        val topPkg = resolveCurrentForegroundPackage(event)
-        if (topPkg.isEmpty()) {
-            if (!FocusLockManager.isAppInForeground) {
+        // 3. 优先全窗口扫描自由小窗 / 分屏入侵（无论底层背词页是否仍在前台）
+        val forbiddenPkg = findVisibleForbiddenAppPackage(event)
+        if (forbiddenPkg.isNotEmpty()) {
+            if (FocusLockManager.isAppInForeground) {
+                handleMiniWindowOrIntruder(miniWindow = true)
+            } else {
                 triggerPullBackAndWatchdog()
             }
             return
         }
 
+        // 4. 无第三方小窗且背词页就在前台：小窗已关闭，立即撤盾
+        if (FocusLockManager.isAppInForeground) {
+            mainHandler.removeCallbacks(watchdogRunnable)
+            removeBlockingShieldOverlay()
+            return
+        }
+
+        val topPkg = resolveCurrentForegroundPackage(event)
+        if (topPkg.isEmpty()) {
+            triggerPullBackAndWatchdog()
+            return
+        }
+
         // 回到背词 App 本身：立即撤掉盾牌和看门狗
         if (FocusLockManager.isSelfPackage(this, topPkg)) {
-            onWordAppReturnedToForeground()
+            mainHandler.removeCallbacks(watchdogRunnable)
+            removeBlockingShieldOverlay()
             return
         }
 
@@ -152,18 +230,75 @@ class FocusLockAccessibilityService : AccessibilityService() {
             return
         }
 
-        // 状态栏/音量条过渡包：仅在背词 App 仍处前台时放行；离开前台后不放行
-        if (FocusLockManager.isSystemTransitionPackage(topPkg) && FocusLockManager.isAppInForeground) {
-            return
-        }
-
-        // 命中非白名单应用（桌面 / 多任务 / Spotify / 视频等）：拉回 + 启动看门狗
+        // 命中非白名单应用（桌面 / 多任务 / Spotify / 视频等）：静默拉回 + 启动看门狗
         triggerPullBackAndWatchdog()
     }
 
     private fun isScreenInteractive(): Boolean {
         val pm = getSystemService(PowerManager::class.java)
         return pm == null || pm.isInteractive
+    }
+
+    /**
+     * 扫描当前屏幕所有可见的应用窗口（含 MIUI/HyperOS 自由小窗与分屏）：
+     * 只要发现任何一个面积 >= 90dp x 90dp 的非白名单第三方 TYPE_APPLICATION 窗口，即返回其包名。
+     * （忽略 < 90dp 的小米收起态迷你贴边球，避免误锁）
+     */
+    private fun findVisibleForbiddenAppPackage(event: AccessibilityEvent?): String {
+        val minFloatingPx = dp(90)
+        val bounds = Rect()
+        val intruderFromWindows = runCatching {
+            val allWins = windows.orEmpty()
+            allWins
+                .filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
+                .sortedByDescending { it.layer }
+                .firstNotNullOfOrNull { win ->
+                    val pkg = win.root?.packageName?.toString()?.trim().orEmpty()
+                    if (pkg.isEmpty() ||
+                        FocusLockManager.isSelfPackage(this, pkg) ||
+                        FocusLockManager.isWhitelistedPackage(this, pkg) ||
+                        FocusLockManager.isSystemTransitionPackage(pkg)
+                    ) {
+                        return@firstNotNullOfOrNull null
+                    }
+                    win.getBoundsInScreen(bounds)
+                    val isTinyBubble = bounds.width() in 1 until minFloatingPx && bounds.height() in 1 until minFloatingPx
+                    if (isTinyBubble) null else pkg
+                }
+        }.getOrNull().orEmpty()
+        if (intruderFromWindows.isNotEmpty()) return intruderFromWindows
+
+        val eventPkg = event?.packageName?.toString()?.trim().orEmpty()
+        if (eventPkg.isNotEmpty() &&
+            !FocusLockManager.isSelfPackage(this, eventPkg) &&
+            !FocusLockManager.isWhitelistedPackage(this, eventPkg) &&
+            !FocusLockManager.isSystemTransitionPackage(eventPkg)
+        ) {
+            return eventPkg
+        }
+        return ""
+    }
+
+    private fun handleMiniWindowOrIntruder(miniWindow: Boolean) {
+        val runBlock = {
+            if (FocusLockManager.isLocking &&
+                isScreenInteractive() &&
+                SystemClock.elapsedRealtime() >= permissionJumpGraceUntilMs
+            ) {
+                if (miniWindow) {
+                    showBlockingShieldOverlay(miniWindowDetected = true)
+                    mainHandler.removeCallbacks(watchdogRunnable)
+                    mainHandler.postDelayed(watchdogRunnable, 800L)
+                } else {
+                    triggerPullBackAndWatchdog()
+                }
+            }
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            runBlock()
+        } else {
+            mainHandler.post(runBlock)
+        }
     }
 
     private fun resolveCurrentForegroundPackage(event: AccessibilityEvent?): String {
@@ -196,15 +331,15 @@ class FocusLockAccessibilityService : AccessibilityService() {
         val now = SystemClock.elapsedRealtime()
         if (now - lastPullBackElapsedMs >= 450L) {
             lastPullBackElapsedMs = now
-            bringWordAppToFront(showToast = true)
+            bringWordAppToFront()
         }
         mainHandler.removeCallbacks(watchdogRunnable)
         mainHandler.postDelayed(watchdogRunnable, 450L)
     }
 
     @Suppress("DEPRECATION")
-    private fun bringWordAppToFront(showToast: Boolean) {
-        // 通道 1：优先把现有背词任务栈直接提至前台（不重建页面、零闪屏）
+    private fun bringWordAppToFront() {
+        // 通道 1：优先把现有背词任务栈直接提至前台（不重建页面、零闪屏、静默无 Toast）
         val taskId = FocusLockManager.mainTaskId
         if (taskId > 0) {
             runCatching {
@@ -247,21 +382,6 @@ class FocusLockAccessibilityService : AccessibilityService() {
         if (!launchedByPending) {
             runCatching { startActivity(intent) }
         }
-
-        if (showToast) {
-            val now = SystemClock.elapsedRealtime()
-            if (now - lastToastElapsedMs >= 2500L) {
-                lastToastElapsedMs = now
-                mainHandler.post {
-                    val label = FocusLockManager.activeSessionLabel.value.ifBlank { "当前单词" }
-                    Toast.makeText(
-                        applicationContext,
-                        "专注锁机中：请先完成「$label」再切出手机",
-                        Toast.LENGTH_SHORT
-                    ).show()
-                }
-            }
-        }
     }
 
     private fun dp(value: Int): Int {
@@ -272,10 +392,50 @@ class FocusLockAccessibilityService : AccessibilityService() {
         ).toInt()
     }
 
-    private fun showBlockingShieldOverlay() {
+    private fun applyShieldContent(miniWindowDetected: Boolean) {
+        isMiniWindowMode = miniWindowDetected
         val label = FocusLockManager.activeSessionLabel.value.ifBlank { "当前单词" }
+        shieldSessionTextView?.text = "当前任务：$label"
+        if (miniWindowDetected) {
+            shieldTitleTextView?.text = "检测到悬浮小窗 / 分屏"
+            shieldDescTextView?.text = "专注背词期间禁止通过小窗查看视频或音乐软件，请收起小窗后自动恢复背词。"
+            shieldPrimaryBtn?.text = "尝试收起小窗并返回"
+            shieldPrimaryBtn?.setOnClickListener {
+                runCatching { performGlobalAction(GLOBAL_ACTION_HOME) }
+                mainHandler.postDelayed({
+                    bringWordAppToFront()
+                }, 280L)
+                mainHandler.removeCallbacks(watchdogRunnable)
+                mainHandler.postDelayed(watchdogRunnable, 750L)
+            }
+            shieldSecondaryBtn?.text = "放行 3 秒去手动关闭小窗 ›"
+            shieldSecondaryBtn?.setOnClickListener {
+                permissionJumpGraceUntilMs = SystemClock.elapsedRealtime() + 3000L
+                removeBlockingShieldOverlay()
+                mainHandler.removeCallbacks(watchdogRunnable)
+                mainHandler.postDelayed(watchdogRunnable, 3100L)
+            }
+        } else {
+            shieldTitleTextView?.text = "专注背词锁机中"
+            shieldDescTextView?.text = "本轮背词或听写完成后会自动解锁。请先回到背词页面完成当前进度。"
+            shieldPrimaryBtn?.text = "立即返回背单词"
+            shieldPrimaryBtn?.setOnClickListener {
+                // 用户直接点击无障碍遮罩按钮属于前台交互，100% 穿透小米等 ROM 后台拉起拦截
+                bringWordAppToFront()
+            }
+            shieldSecondaryBtn?.text = "开启「后台弹出界面」实现无感自动秒拉回 ›"
+            shieldSecondaryBtn?.setOnClickListener {
+                // 给 15 秒缓冲让用户在系统权限页开启「后台弹出界面」
+                permissionJumpGraceUntilMs = SystemClock.elapsedRealtime() + 15_000L
+                removeBlockingShieldOverlay()
+                FocusLockManager.openAppPermissionSettings(this@FocusLockAccessibilityService)
+            }
+        }
+    }
+
+    private fun showBlockingShieldOverlay(miniWindowDetected: Boolean = false) {
         if (shieldView != null) {
-            shieldSessionTextView?.text = "当前任务：$label"
+            applyShieldContent(miniWindowDetected)
             return
         }
         val wm = getSystemService(WindowManager::class.java) ?: return
@@ -324,16 +484,15 @@ class FocusLockAccessibilityService : AccessibilityService() {
         }
 
         val titleView = TextView(this).apply {
-            text = "专注背词锁机中"
             setTextColor(inkColor)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
             setTypeface(null, Typeface.BOLD)
             gravity = Gravity.CENTER
             setPadding(0, dp(14), 0, dp(6))
         }
+        shieldTitleTextView = titleView
 
         val sessionView = TextView(this).apply {
-            text = "当前任务：$label"
             setTextColor(inkSec)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
             gravity = Gravity.CENTER
@@ -342,15 +501,14 @@ class FocusLockAccessibilityService : AccessibilityService() {
         shieldSessionTextView = sessionView
 
         val descView = TextView(this).apply {
-            text = "本轮背词或听写完成后会自动解锁。请先回到背词页面完成当前进度。"
             setTextColor(inkSec)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
             gravity = Gravity.CENTER
             setPadding(0, 0, 0, dp(20))
         }
+        shieldDescTextView = descView
 
         val returnBtn = TextView(this).apply {
-            text = "立即返回背单词"
             setTextColor(Color.WHITE)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
             setTypeface(null, Typeface.BOLD)
@@ -360,25 +518,18 @@ class FocusLockAccessibilityService : AccessibilityService() {
                 cornerRadius = dp(999).toFloat()
             }
             setPadding(dp(20), dp(13), dp(20), dp(13))
-            setOnClickListener {
-                // 用户直接点击无障碍遮罩按钮属于前台交互，100% 穿透小米等 ROM 后台拉起拦截
-                bringWordAppToFront(showToast = false)
-            }
         }
+        shieldPrimaryBtn = returnBtn
 
         val permHintBtn = TextView(this).apply {
-            text = "开启「后台弹出界面」实现无感自动秒拉回 ›"
             setTextColor(inkSec)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             gravity = Gravity.CENTER
             setPadding(dp(8), dp(16), dp(8), dp(4))
-            setOnClickListener {
-                // 给 15 秒缓冲让用户在系统权限页开启「后台弹出界面」
-                permissionJumpGraceUntilMs = SystemClock.elapsedRealtime() + 15_000L
-                removeBlockingShieldOverlay()
-                FocusLockManager.openAppPermissionSettings(this@FocusLockAccessibilityService)
-            }
         }
+        shieldSecondaryBtn = permHintBtn
+
+        applyShieldContent(miniWindowDetected)
 
         card.addView(badgeView)
         card.addView(titleView)
@@ -428,7 +579,12 @@ class FocusLockAccessibilityService : AccessibilityService() {
     private fun removeBlockingShieldOverlay() {
         val view = shieldView ?: return
         shieldView = null
+        shieldTitleTextView = null
         shieldSessionTextView = null
+        shieldDescTextView = null
+        shieldPrimaryBtn = null
+        shieldSecondaryBtn = null
+        isMiniWindowMode = false
         runCatching {
             val wm = getSystemService(WindowManager::class.java)
             wm?.removeViewImmediate(view)

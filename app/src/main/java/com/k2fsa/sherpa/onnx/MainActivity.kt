@@ -52,6 +52,11 @@ class MainActivity : ComponentActivity() {
         FocusLockManager.onAppForegroundChanged(inForeground = false, taskId = taskId)
     }
 
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        FocusLockManager.onWindowFocusChanged(hasFocus, taskId)
+    }
+
     override fun onDestroy() {
         FocusLockManager.stopLock()
         StudyTimeTracker.setForegroundActive(applicationContext, false)

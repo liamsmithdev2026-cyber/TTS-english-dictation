@@ -186,9 +186,15 @@ class DictationQueueRunner(
                         break
                     }
                 } else {
-                    // 开关关闭：读完当前词规定的遍数后，自动暂停，等待用户手动点“下一词 →”按钮
-                    Log.i(TAG, "autoPlayNext is false, stopping at index $index")
+                    // 开关关闭：读完当前词规定的遍数后自动暂停；若已读完最后一词则同步结算完成
                     _isPlaying.value = false
+                    if (index >= words.lastIndex) {
+                        _isCompleted.value = true
+                        Log.i(TAG, "Last word finished with autoPlayNext=false!")
+                        withContext(Dispatchers.Main) { onAllFinished() }
+                    } else {
+                        Log.i(TAG, "autoPlayNext is false, stopping at index $index")
+                    }
                     break
                 }
             }

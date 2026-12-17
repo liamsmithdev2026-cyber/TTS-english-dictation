@@ -33,6 +33,10 @@ object FocusLockManager {
         private set
 
     @Volatile
+    var hasWindowFocus: Boolean = true
+        private set
+
+    @Volatile
     private var activeServiceRef: WeakReference<FocusLockAccessibilityService>? = null
 
     private val _isLockingFlow = MutableStateFlow(false)
@@ -75,6 +79,20 @@ object FocusLockManager {
         }
     }
 
+    fun onWindowFocusChanged(hasFocus: Boolean, taskId: Int = -1) {
+        hasWindowFocus = hasFocus
+        if (taskId > 0) {
+            mainTaskId = taskId
+        }
+        val svc = activeServiceRef?.get() ?: return
+        if (!hasFocus && isLocking) {
+            // 小窗弹出或用户操作小窗时，Activity 未 onStop 但会立即失去窗口焦点 -> 触发小窗专项检测
+            svc.onWindowFocusLostWhileLocking()
+        } else if (hasFocus) {
+            svc.onWordAppReturnedToForeground()
+        }
+    }
+
     fun startLock(context: Context, sessionLabel: String) {
         val appCtx = context.applicationContext
         if (!GeneralSettingsRepository.isFocusLockEnabled(appCtx) || !isAccessibilityServiceEnabled(appCtx)) {
@@ -85,6 +103,7 @@ object FocusLockManager {
         _activeSessionLabel.value = label
         isLocking = true
         _isLockingFlow.value = true
+        activeServiceRef?.get()?.checkMiniWindowImmediately()
     }
 
     fun stopLock() {
