@@ -350,7 +350,8 @@ fun DualTrackStudyScreen(
     onConsumeExternalQuizLaunch: () -> Unit = {},
     externalResumeReading: Boolean = false,
     onConsumeExternalResumeReading: () -> Unit = {},
-    onFullScreenSubPageChange: (Boolean) -> Unit = {}
+    onFullScreenSubPageChange: (Boolean) -> Unit = {},
+    onOpenWordDictionary: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -2372,7 +2373,8 @@ fun DualTrackStudyScreen(
                             }
                         }
                     },
-                    onClearProxySession = { clearProxyResumeState() }
+                    onClearProxySession = { clearProxyResumeState() },
+                    onOpenWordDictionary = onOpenWordDictionary
                 )
             }
         }

@@ -21,21 +21,39 @@ data class WordSearchMatch(
     val inCurrentWordbook: Boolean = false
 )
 
-data class WordFamilyNode(
+data class WordFamilyAncestor(
     val word: String,
-    val affixTag: String,        // 如 "-er", "-ment", "-ing", "un-", "re-"
+    val pos: String,
+    val meaning: String
+)
+
+data class WordFamilyNode(
+    val id: String,
+    val word: String,
+    val affixTag: String,        // 如 "-er", "+in-chief", "+ly", "in+", "de+"
     val pos: String,
     val meaning: String,
     val phonetic: String = "",
-    val depth: Int = 1,          // 1 = 一级派生, 2 = 二级派生（阶梯缩进）
-    val inUserWordbook: Boolean = false
+    val depth: Int = 1,          // 1, 2, 3, 4... 无限层级
+    val inUserWordbook: Boolean = false,
+    val children: List<WordFamilyNode> = emptyList()
 )
 
 data class WordFamilyTree(
-    val rootWord: String,
-    val rootPos: String,
-    val rootMeaning: String,
-    val nodes: List<WordFamilyNode>
+    val centerWord: String,                   // 永远是当前查询的中心词（如点 commander 后即变为 commander）
+    val centerPos: String,
+    val centerMeaning: String,
+    val parentAncestor: WordFamilyAncestor?,  // 若当前词本身是派生词，记录其上位词根（如 command），点此可回溯
+    val isSiblingFallback: Boolean = false,   // 当叶节点自身无下级派生时，展示同根兄弟词并标注
+    val branches: List<WordFamilyNode>        // 无限级递归分支
+)
+
+data class CommonPhraseItem(
+    val phrase: String,
+    val meaning: String,
+    val matchRange: IntRange?,   // 短语中命中中心词的高亮区间
+    val wordbookTag: String = "",// 如 "U03 · 4级的-1"，空串表示来自总库/内置搭配
+    val inUserWordbook: Boolean = false
 )
 
 data class ConfusableWordItem(
@@ -57,11 +75,12 @@ data class WordDictionaryDetail(
     val unitCode: String = "",
     val studyStatus: Int = 0,
     val familyTree: WordFamilyTree?,
+    val commonPhrases: List<CommonPhraseItem> = emptyList(),
     val confusables: List<ConfusableWordItem>
 )
 
 /**
- * 离线单词快搜 + 词干家族进化树 + 拼写相近词辨析引擎
+ * 离线单词快搜 + 无限级递归中心家族进化树 + 常用短语 + 拼写相近词辨析引擎
  */
 object WordFamilyAndConfusableEngine {
 
@@ -90,7 +109,7 @@ object WordFamilyAndConfusableEngine {
         "ancy", "ency", "ally", "sive", "tive", "ship", "hood", "less",
         "ious", "eous", "uous", "ical", "ous", "ive", "ise", "ize",
         "ity", "ing", "acy", "ary", "ory", "ful", "ent", "ant", "ist",
-        "ism", "ion", "ial", "ian", "eer", "ery", "ory", "er", "or",
+        "ism", "ion", "ial", "ian", "eer", "ery", "ate", "er", "or",
         "al", "ly", "ic", "ed", "en", "y"
     )
 
@@ -99,7 +118,7 @@ object WordFamilyAndConfusableEngine {
         "pre", "sub", "out", "un", "re", "in", "im", "ir", "il", "de", "co"
     )
 
-    // 高频四六级 / 雅思经典形近易混词速记辨析表（双向/组内查询）
+    // 高频四六级 / 雅思经典形近易混词速记辨析表
     private val CURATED_CONFUSABLE_TIPS: Map<String, String> = mapOf(
         "commend" to "e = excellent（优秀 → 称赞，表扬）",
         "command" to "a = authority（权威 → 命令，指挥）",
@@ -230,6 +249,377 @@ object WordFamilyAndConfusableEngine {
         "tribute" to "颂词，致敬，贡品"
     )
 
+    // 高频核心词的经典多级派生补充（确保即使离线词表缺稀缺连字符或二级词，阶梯进化树依然饱满完整）
+    private val CURATED_FAMILY_SUPPLEMENTS: Map<String, List<Triple<String, String, String>>> = mapOf(
+        "command" to listOf(
+            Triple("commander", "n.", "指挥官，司令官"),
+            Triple("commandment", "n.", "戒律，法令"),
+            Triple("commanding", "adj.", "威严的，居高临下的"),
+            Triple("commander-in-chief", "n.", "总司令，最高统帅"),
+            Triple("commandership", "n.", "指挥官职位，统帅权")
+        ),
+        "commander" to listOf(
+            Triple("commander-in-chief", "n.", "总司令，最高统帅"),
+            Triple("commandership", "n.", "指挥官职位，统帅权")
+        ),
+        "act" to listOf(
+            Triple("active", "adj.", "积极的，活跃的"),
+            Triple("action", "n.", "行动，作用"),
+            Triple("actor", "n.", "男演员，行动者"),
+            Triple("actively", "adv.", "积极地，活跃地"),
+            Triple("activity", "n.", "活动，活跃度"),
+            Triple("inactive", "adj.", "不活跃的，闲置的"),
+            Triple("activate", "v.", "激活，启动"),
+            Triple("activation", "n.", "激活，活化"),
+            Triple("deactivate", "v.", "停用，使无效"),
+            Triple("react", "v.", "反应，回应"),
+            Triple("reaction", "n.", "反应，反作用"),
+            Triple("interact", "v.", "互动，相互作用"),
+            Triple("interaction", "n.", "互动，交流"),
+            Triple("interactive", "adj.", "交互式的，互动的")
+        ),
+        "active" to listOf(
+            Triple("actively", "adv.", "积极地，活跃地"),
+            Triple("activity", "n.", "活动，活跃度"),
+            Triple("inactive", "adj.", "不活跃的，闲置的"),
+            Triple("activate", "v.", "激活，启动"),
+            Triple("activation", "n.", "激活，活化"),
+            Triple("deactivate", "v.", "停用，使无效")
+        ),
+        "activate" to listOf(
+            Triple("activation", "n.", "激活，活化"),
+            Triple("deactivate", "v.", "停用，使无效"),
+            Triple("reactivate", "v.", "重新激活，重启")
+        ),
+        "apply" to listOf(
+            Triple("applicant", "n.", "申请人"),
+            Triple("application", "n.", "申请；应用，程序"),
+            Triple("applicable", "adj.", "适用的，可应用的"),
+            Triple("inapplicable", "adj.", "不适用的"),
+            Triple("applicability", "n.", "适用性")
+        ),
+        "adapt" to listOf(
+            Triple("adaptation", "n.", "适应；改编本"),
+            Triple("adaptable", "adj.", "能适应的，适应性强的"),
+            Triple("adaptability", "n.", "适应能力"),
+            Triple("adaptive", "adj.", "自适应的，适应性的"),
+            Triple("adapter", "n.", "适配器，转接器")
+        ),
+        "approve" to listOf(
+            Triple("approval", "n.", "批准，赞成"),
+            Triple("disapprove", "v.", "不赞成，反对"),
+            Triple("disapproval", "n.", "不赞成，反对"),
+            Triple("approved", "adj.", "经核准的，公认的")
+        )
+    )
+
+    // 高频四六级 / 雅思核心词常用短语搭配兜底表
+    private val CURATED_COMMON_PHRASES: Map<String, List<Pair<String, String>>> = mapOf(
+        "command" to listOf(
+            "in command of" to "掌控，指挥，控制",
+            "at one's command" to "听某人支配；熟练掌握",
+            "have a good command of" to "精通，熟练掌握（语言/技能）",
+            "take command of" to "接管指挥权，开始领导"
+        ),
+        "commander" to listOf(
+            "commander-in-chief" to "总司令，最高统帅",
+            "field commander" to "战地指挥官",
+            "deputy commander" to "副司令，副指挥官"
+        ),
+        "act" to listOf(
+            "act as" to "充当，担任，起……作用",
+            "act on" to "按照……行事；对……起作用",
+            "in the act of" to "正在做……的过程中",
+            "act out" to "把……演出来；付诸行动"
+        ),
+        "active" to listOf(
+            "take an active part in" to "积极参与",
+            "active role" to "积极作用，主动角色",
+            "stay active" to "保持活跃"
+        ),
+        "apply" to listOf(
+            "apply for" to "申请（职位、签证、奖学金等）",
+            "apply to" to "适用于；向……提出申请",
+            "apply oneself to" to "致力于，专心于"
+        ),
+        "adapt" to listOf(
+            "adapt to" to "适应（新环境、变化）",
+            "adapt ... for" to "把……改编成",
+            "adapt ... from" to "根据……改编"
+        ),
+        "approve" to listOf(
+            "approve of" to "赞成，同意，认可",
+            "meet with approval" to "获得批准/赞许"
+        ),
+        "affect" to listOf(
+            "adversely affect" to "产生不利影响",
+            "be deeply affected by" to "深受……感动/影响"
+        ),
+        "effect" to listOf(
+            "take effect" to "生效，起作用",
+            "in effect" to "实际上；正在实施中",
+            "come into effect" to "开始生效，正式实施",
+            "side effect" to "副作用"
+        ),
+        "alter" to listOf(
+            "alter one's mind" to "改变主意",
+            "alter the course of" to "改变……的进程"
+        ),
+        "commit" to listOf(
+            "commit oneself to" to "致力于，承诺做某事",
+            "commit a crime" to "犯罪",
+            "commit to memory" to "牢记，背熟"
+        ),
+        "conform" to listOf(
+            "conform to" to "遵守，符合（规则/标准）",
+            "conform with" to "与……一致"
+        ),
+        "confirm" to listOf(
+            "confirm a reservation" to "确认预订",
+            "confirm one's suspicion" to "证实某人的怀疑"
+        ),
+        "credit" to listOf(
+            "give credit to" to "称赞，归功于；相信",
+            "to one's credit" to "值得赞扬的是",
+            "on credit" to "赊账，分期付款"
+        ),
+        "campaign" to listOf(
+            "launch a campaign" to "发起运动/活动",
+            "election campaign" to "竞选活动",
+            "advertising campaign" to "广告宣传活动"
+        ),
+        "charge" to listOf(
+            "in charge of" to "负责，主管",
+            "take charge of" to "接管，负责",
+            "free of charge" to "免费",
+            "charge sb. with" to "指控某人犯有……"
+        ),
+        "account" to listOf(
+            "take into account" to "考虑到，顾及",
+            "on account of" to "由于，因为",
+            "account for" to "解释说明；占（比例）",
+            "on no account" to "绝不，切勿"
+        ),
+        "accord" to listOf(
+            "in accordance with" to "依照，与……一致",
+            "of one's own accord" to "自愿地，主动地",
+            "with one accord" to "一致地"
+        ),
+        "access" to listOf(
+            "have access to" to "有权使用，有机会接触",
+            "gain access to" to "获得进入/访问权限",
+            "easy of access" to "容易接近的"
+        ),
+        "advantage" to listOf(
+            "take advantage of" to "充分利用；占……便宜",
+            "have an advantage over" to "比……更有优势",
+            "to one's advantage" to "对某人有利"
+        ),
+        "attention" to listOf(
+            "pay attention to" to "注意，关注",
+            "draw attention to" to "引起对……的注意",
+            "bring to one's attention" to "提请某人注意"
+        ),
+        "base" to listOf(
+            "be based on" to "以……为基础，基于",
+            "on a regular basis" to "定期地，按常规"
+        ),
+        "bear" to listOf(
+            "bear in mind" to "牢记在心",
+            "bear out" to "证实，支持",
+            "bear with" to "忍耐，容忍"
+        ),
+        "break" to listOf(
+            "break down" to "出故障；崩溃；分解",
+            "break out" to "爆发，突发",
+            "break through" to "突破，冲破",
+            "break up" to "分手；解散；打碎"
+        ),
+        "bring" to listOf(
+            "bring about" to "引起，导致",
+            "bring up" to "抚养；提出（话题）",
+            "bring out" to "出版；使显现",
+            "bring forward" to "提前；提出（建议）"
+        ),
+        "call" to listOf(
+            "call off" to "取消",
+            "call for" to "需要，要求；呼吁",
+            "call on" to "拜访；号召"
+        ),
+        "carry" to listOf(
+            "carry out" to "执行，实施，贯彻",
+            "carry on" to "继续进行",
+            "carry through" to "完成，度过难关"
+        ),
+        "catch" to listOf(
+            "catch up with" to "赶上，追上",
+            "catch on" to "流行起来；理解",
+            "catch sight of" to "突然看见"
+        ),
+        "come" to listOf(
+            "come across" to "偶然遇见，无意发现",
+            "come up with" to "想出，提出（主意/方案）",
+            "come into being" to "形成，产生",
+            "come to terms with" to "妥协，接受现实"
+        ),
+        "cut" to listOf(
+            "cut down on" to "削减，减少（开支/摄入）",
+            "cut off" to "切断，中断",
+            "cut out" to "剪掉；戒除，停止"
+        ),
+        "deal" to listOf(
+            "deal with" to "处理，应对；涉及",
+            "a great deal of" to "大量的（接不可数名词）"
+        ),
+        "depend" to listOf(
+            "depend on" to "依靠，取决于",
+            "it all depends" to "视情况而定"
+        ),
+        "draw" to listOf(
+            "draw a conclusion" to "得出结论",
+            "draw up" to "起草，拟定；停下",
+            "draw on" to "利用，凭借"
+        ),
+        "drop" to listOf(
+            "drop out of" to "退出，辍学",
+            "drop by" to "顺道拜访",
+            "drop off" to "下降；打盹；顺路放下"
+        ),
+        "fall" to listOf(
+            "fall behind" to "落后，拖欠",
+            "fall short of" to "达不到，低于预期",
+            "fall apart" to "崩溃，瓦解"
+        ),
+        "figure" to listOf(
+            "figure out" to "弄明白，计算出，解决",
+            "key figure" to "关键人物"
+        ),
+        "get" to listOf(
+            "get over" to "克服，从……中恢复",
+            "get rid of" to "摆脱，除去",
+            "get across" to "使被理解，传达清楚",
+            "get along with" to "与……相处融洽"
+        ),
+        "give" to listOf(
+            "give rise to" to "引起，导致",
+            "give way to" to "让位于；向……屈服",
+            "give in" to "屈服，让步",
+            "give off" to "发出（气味、光、热）"
+        ),
+        "go" to listOf(
+            "go through" to "经历，经受；仔细检查",
+            "go in for" to "参加；爱好，从事",
+            "go ahead" to "前进；开始，继续"
+        ),
+        "hand" to listOf(
+            "on the other hand" to "另一方面",
+            "hand in" to "上交，提交",
+            "at hand" to "在手边，即将到来",
+            "hand down" to "流传下来，移交"
+        ),
+        "hang" to listOf(
+            "hang on" to "坚持，抓紧；稍等",
+            "hang up" to "挂断电话；悬挂",
+            "hang out" to "闲逛，常去某处"
+        ),
+        "hold" to listOf(
+            "hold back" to "抑制，阻挡；隐瞒",
+            "hold on to" to "紧紧抓住，保留",
+            "hold up" to "耽搁，支撑；抢劫"
+        ),
+        "keep" to listOf(
+            "keep up with" to "跟上，不落后",
+            "keep track of" to "记录，跟踪……的动态",
+            "keep in mind" to "牢记，记住",
+            "keep off" to "避开，不接近"
+        ),
+        "lay" to listOf(
+            "lay off" to "解雇，裁员",
+            "lay emphasis on" to "强调，重视",
+            "lay the foundation for" to "为……奠定基础"
+        ),
+        "lead" to listOf(
+            "lead to" to "导致，通向",
+            "take the lead" to "带头，处于领先地位"
+        ),
+        "leave" to listOf(
+            "leave out" to "遗漏，省去",
+            "leave behind" to "留下，把……抛在后面"
+        ),
+        "look" to listOf(
+            "look forward to" to "期待，盼望",
+            "look into" to "调查，研究",
+            "look up to" to "尊敬，敬仰",
+            "look down upon" to "轻视，看不起"
+        ),
+        "make" to listOf(
+            "make sense" to "有道理，讲得通",
+            "make up for" to "弥补，补偿",
+            "make use of" to "利用，使用",
+            "make out" to "辨认出，理解；填写"
+        ),
+        "pass" to listOf(
+            "pass away" to "去世，消逝",
+            "pass down" to "代代相传",
+            "pass out" to "昏倒；分发"
+        ),
+        "pay" to listOf(
+            "pay off" to "还清债务；取得成功，得到回报",
+            "pay tribute to" to "向……致敬，赞颂"
+        ),
+        "pick" to listOf(
+            "pick up" to "捡起；接载；无意学会；好转",
+            "pick out" to "挑选出，辨认出"
+        ),
+        "point" to listOf(
+            "point out" to "指出，指明",
+            "to the point" to "切题，中肯",
+            "on the point of" to "正要……之际"
+        ),
+        "pull" to listOf(
+            "pull through" to "渡过难关，康复",
+            "pull off" to "成功做成（难事）",
+            "pull over" to "靠边停车"
+        ),
+        "put" to listOf(
+            "put forward" to "提出（建议、观点）",
+            "put off" to "推迟，拖延",
+            "put up with" to "忍受，容忍",
+            "put into practice" to "付诸实践"
+        ),
+        "run" to listOf(
+            "run out of" to "用完，耗尽",
+            "run into" to "偶然遇见；遭遇（困难）",
+            "in the long run" to "从长远来看"
+        ),
+        "set" to listOf(
+            "set up" to "建立，创立，安排",
+            "set aside" to "留出，拨出；把……放一边",
+            "set out" to "出发；着手开始"
+        ),
+        "stand" to listOf(
+            "stand out" to "突出，显眼，杰出",
+            "stand for" to "代表，象征；容忍",
+            "stand by" to "支持；袖手旁观；待命"
+        ),
+        "take" to listOf(
+            "take over" to "接管，接任",
+            "take into account" to "考虑到，顾及",
+            "take for granted" to "认为……理所当然",
+            "take off" to "起飞；脱下；突然成功"
+        ),
+        "turn" to listOf(
+            "turn out" to "结果是，证明是；生产",
+            "turn down" to "拒绝；调低（音量）",
+            "in turn" to "依次，轮流；反过来",
+            "turn to" to "求助于，转向"
+        ),
+        "work" to listOf(
+            "work out" to "解决，算出；锻炼；进展顺利",
+            "at work" to "在工作；在起作用"
+        )
+    )
+
     /**
      * 快速词干/词根归一化键（供 SQLite idx_words_root_key 索引与家族聚合使用）
      */
@@ -237,26 +627,22 @@ object WordFamilyAndConfusableEngine {
         var s = rawWord.trim().lowercase(Locale.US)
         if (s.isEmpty() || s.contains(" ")) return ""
 
-        // 仅在剥离前缀后仍剩 >= 4 个字母时剥离常见前缀
         for (pref in COMMON_PREFIXES) {
             if (s.startsWith(pref) && s.length - pref.length >= 4) {
                 s = s.removePrefix(pref)
                 break
             }
         }
-        // 最多剥离两轮派生后缀，归并如 commander / commandment / commanding -> command
         repeat(2) {
             var stripped = false
             for (suf in ROUGH_ROOT_SUFFIXES) {
                 if (s.endsWith(suf) && s.length - suf.length >= 4) {
                     var next = s.dropLast(suf.length)
-                    // 双写辅音还原 (running -> run, stopped -> stop)
                     if (next.length >= 4 && next[next.length - 1] == next[next.length - 2] &&
                         next.last() !in setOf('l', 's', 'f', 'z')
                     ) {
                         next = next.dropLast(1)
                     }
-                    // 变 i 为 y 还原 (applic -> apply 近似归并, happily -> happ)
                     if (next.endsWith("i") && next.length >= 4) {
                         next = next.dropLast(1) + "y"
                     }
@@ -428,7 +814,7 @@ object WordFamilyAndConfusableEngine {
     }
 
     /**
-     * 构建单词全维度词典详情：主词头 + 多词性释义 + 阶梯式单词家族树 + 拼写相近词（红字差异 + 辨析速记）
+     * 构建单词全维度词典详情：主词头 + 多词性释义 + 以当前词为中心的无限级递归家族树 + 常用短语 + 拼写相近词
      */
     suspend fun buildDetail(
         targetWordRaw: String,
@@ -486,7 +872,7 @@ object WordFamilyAndConfusableEngine {
 
         val isSingleWord = !targetLower.contains(" ") && targetLower.length >= 2
 
-        // 1. 构建家族进化树（短语不做词干家族树）
+        // 1. 构建以当前词为中心的无限级递归家族树
         val familyTree = if (isSingleWord) {
             buildWordFamilyTree(
                 targetWord = displayWord,
@@ -497,15 +883,35 @@ object WordFamilyAndConfusableEngine {
             null
         }
 
-        // 2. 构建拼写相近词（排除家族树内全部派生词）
-        val familyExcludedKeys = buildSet {
+        // 2. 构建常用短语（词书短语优先 + SQLite phrases_dictionary + 内置搭配兜底）
+        val commonPhrases = if (isSingleWord) {
+            findCommonPhrases(
+                targetWord = displayWord,
+                activeBookTitle = activeBookTitle,
+                activeWords = activeWords,
+                unitCodeResolver = { unitCodeOf(it) }
+            )
+        } else {
+            emptyList()
+        }
+
+        // 3. 递归收集家族树全部词条（含母词与所有各级子节点），确保不混入下方拼写相近词
+        val familyExcludedKeys = HashSet<String>().apply {
             add(targetLower)
             if (familyTree != null) {
-                add(familyTree.rootWord.lowercase(Locale.US))
-                familyTree.nodes.forEach { add(it.word.lowercase(Locale.US)) }
+                add(familyTree.centerWord.lowercase(Locale.US))
+                familyTree.parentAncestor?.let { add(it.word.lowercase(Locale.US)) }
+                fun collectTree(nodes: List<WordFamilyNode>) {
+                    for (n in nodes) {
+                        add(n.word.lowercase(Locale.US))
+                        if (n.children.isNotEmpty()) collectTree(n.children)
+                    }
+                }
+                collectTree(familyTree.branches)
             }
         }
 
+        // 4. 构建拼写相近词
         val confusables = if (isSingleWord) {
             findSpellingConfusables(
                 targetWord = displayWord,
@@ -527,6 +933,7 @@ object WordFamilyAndConfusableEngine {
             unitCode = unitCodeOf(activeItem),
             studyStatus = activeItem?.studyStatus ?: sqlEntry?.studyStatus ?: 0,
             familyTree = familyTree,
+            commonPhrases = commonPhrases,
             confusables = confusables
         )
     }
@@ -558,265 +965,383 @@ object WordFamilyAndConfusableEngine {
         return p to m
     }
 
-    private suspend fun buildWordFamilyTree(
-        targetWord: String,
-        targetSegments: List<DatabasePosNormalizer.PosMeaningSegment>,
-        activeByLower: Map<String, WordItem>
-    ): WordFamilyTree? {
-        val targetLower = targetWord.lowercase(Locale.US)
-        val roughRoot = computeRoughRootKey(targetLower)
-
-        // 先尝试反查最短合法词根（如查 commander -> 定位到 command）
-        val possibleRoots = linkedSetOf<String>()
-        possibleRoots.add(targetLower)
-        if (roughRoot.length >= 3) {
-            possibleRoots.add(roughRoot)
-            possibleRoots.add(roughRoot + "e")
-            if (roughRoot.endsWith("i")) possibleRoots.add(roughRoot.dropLast(1) + "y")
+    private fun lookupCandidateMeta(wordLower: String, activeByLower: Map<String, WordItem>): CandidateMeta? {
+        activeByLower[wordLower]?.let { inBook ->
+            val (p, m) = toShortMeaning(inBook.word, inBook.pos.ifBlank { inBook.partOfSpeech }, inBook.meaning)
+            if (m.isNotBlank()) return CandidateMeta(inBook.word.trim(), inBook.phonetic.trim(), p, m, true)
         }
-        // 单层前缀/后缀剥离试探
+        LexiconSqliteEngine.lookupSync(wordLower)?.let { inSql ->
+            if (inSql.meaningZh.isNotBlank()) {
+                val (p, m) = toShortMeaning(inSql.text, inSql.pos, inSql.meaningZh)
+                if (m.isNotBlank()) {
+                    return CandidateMeta(
+                        inSql.text.trim(),
+                        inSql.phoneticUs.ifBlank { inSql.phoneticUk }.trim(),
+                        p,
+                        m,
+                        false
+                    )
+                }
+            }
+        }
+        BuiltinEcDictProvider.find(wordLower)?.let { inBuiltin ->
+            if (inBuiltin.meaning.isNotBlank()) {
+                val (p, m) = toShortMeaning(inBuiltin.word, "", inBuiltin.meaning)
+                if (m.isNotBlank()) {
+                    return CandidateMeta(inBuiltin.word.trim(), inBuiltin.phonetic.trim(), p, m, false)
+                }
+            }
+        }
+        return null
+    }
+
+    /**
+     * 查找当前词的直接上位母词（例如 commander -> command, activation -> activate, commander-in-chief -> commander）
+     */
+    private fun findParentAncestor(
+        targetLower: String,
+        activeByLower: Map<String, WordItem>
+    ): WordFamilyAncestor? {
+        // 1. 连字符复合词先回溯左半母词（commander-in-chief -> commander）
+        if (targetLower.contains("-")) {
+            val head = targetLower.substringBefore("-").trim()
+            if (head.length >= 3 && head != targetLower) {
+                lookupCandidateMeta(head, activeByLower)?.let { meta ->
+                    return WordFamilyAncestor(meta.word, meta.pos, meta.meaning)
+                }
+            }
+        }
+
+        val probes = linkedSetOf<String>()
+        val roughRoot = computeRoughRootKey(targetLower)
+        if (roughRoot.length >= 3 && roughRoot != targetLower) {
+            probes.add(roughRoot)
+            probes.add(roughRoot + "e")
+            if (roughRoot.endsWith("i")) probes.add(roughRoot.dropLast(1) + "y")
+        }
         for (pref in VALID_DERIV_PREFIXES) {
-            if (targetLower.startsWith(pref) && targetLower.length - pref.length >= 4) {
-                possibleRoots.add(targetLower.removePrefix(pref))
+            if (targetLower.startsWith(pref) && targetLower.length - pref.length >= 3) {
+                probes.add(targetLower.removePrefix(pref))
             }
         }
         for (suf in VALID_DERIV_SUFFIXES) {
             if (targetLower.endsWith(suf) && targetLower.length - suf.length >= 3) {
                 val base = targetLower.dropLast(suf.length)
-                possibleRoots.add(base)
-                possibleRoots.add(base + "e")
-                if (base.endsWith("i")) possibleRoots.add(base.dropLast(1) + "y")
+                probes.add(base)
+                probes.add(base + "e")
+                if (base.endsWith("i")) probes.add(base.dropLast(1) + "y")
                 if (base.length >= 4 && base[base.length - 1] == base[base.length - 2]) {
-                    possibleRoots.add(base.dropLast(1))
+                    probes.add(base.dropLast(1))
                 }
             }
         }
 
-        // 找到真实存在于词典/词书中最短的合法词根
-        var chosenRootWord = targetLower
-        var chosenRootMeta: CandidateMeta? = null
-        val sortedRootProbes = possibleRoots.sortedBy { it.length }
-        for (probe in sortedRootProbes) {
-            if (probe == targetLower) break
-            if (!isStrictDerivationOf(targetLower, probe)) continue
-            val inBook = activeByLower[probe]
-            val inSql = if (inBook == null) LexiconSqliteEngine.lookupSync(probe) else null
-            val inBuiltin = if (inBook == null && inSql == null) BuiltinEcDictProvider.find(probe) else null
-            if (inBook != null) {
-                val (p, m) = toShortMeaning(inBook.word, inBook.pos.ifBlank { inBook.partOfSpeech }, inBook.meaning)
-                if (m.isNotBlank()) {
-                    chosenRootWord = inBook.word.trim().lowercase(Locale.US)
-                    chosenRootMeta = CandidateMeta(inBook.word.trim(), inBook.phonetic, p, m, true)
-                    break
-                }
-            } else if (inSql != null && inSql.meaningZh.isNotBlank()) {
-                val (p, m) = toShortMeaning(inSql.text, inSql.pos, inSql.meaningZh)
-                chosenRootWord = inSql.text.trim().lowercase(Locale.US)
-                chosenRootMeta = CandidateMeta(inSql.text.trim(), inSql.phoneticUs.ifBlank { inSql.phoneticUk }, p, m, false)
-                break
-            } else if (inBuiltin != null && inBuiltin.meaning.isNotBlank()) {
-                val (p, m) = toShortMeaning(inBuiltin.word, "", inBuiltin.meaning)
-                chosenRootWord = inBuiltin.word.trim().lowercase(Locale.US)
-                chosenRootMeta = CandidateMeta(inBuiltin.word.trim(), inBuiltin.phonetic, p, m, false)
-                break
+        // 优先取最长且真实合法的直接父词（如 activation -> activate，若无则回退到 act）
+        val validProbes = probes
+            .filter { it != targetLower && it.length in 3 until targetLower.length }
+            .sortedByDescending { it.length }
+
+        for (probe in validProbes) {
+            if (matchDirectStepAffix(targetLower, probe) == null) continue
+            lookupCandidateMeta(probe, activeByLower)?.let { meta ->
+                return WordFamilyAncestor(meta.word, meta.pos, meta.meaning)
             }
         }
-
-        if (chosenRootMeta == null) {
-            val rootPos = targetSegments.map { it.pos }.filter { it.isNotBlank() }.distinct().take(2).joinToString("/")
-            val rootMean = targetSegments.firstOrNull()?.meaning?.split('；', ';')?.take(2)?.joinToString("·").orEmpty()
-            chosenRootWord = targetLower
-            chosenRootMeta = CandidateMeta(targetWord, "", rootPos, rootMean, targetLower in activeByLower)
-        }
-
-        val rootLower = chosenRootWord.lowercase(Locale.US)
-        val rootKeyForQuery = computeRoughRootKey(rootLower)
-        val prefixVariants = listOf("un", "re", "dis", "in", "im", "non", "over", "under", "pre", "sub")
-            .map { "$it$rootLower" }
-
-        val candidatePool = LinkedHashMap<String, CandidateMeta>()
-
-        // 合并当前词书同词根候选
-        val rootStemPrefix = if (rootLower.length >= 4 && (rootLower.endsWith("e") || rootLower.endsWith("y"))) {
-            rootLower.dropLast(1)
-        } else {
-            rootLower
-        }
-        for ((wl, item) in activeByLower) {
-            if (wl == rootLower || wl.contains(" ")) continue
-            if (wl.startsWith(rootStemPrefix) || wl.contains(rootLower) || computeRoughRootKey(wl) == rootKeyForQuery) {
-                val (p, m) = toShortMeaning(item.word, item.pos.ifBlank { item.partOfSpeech }, item.meaning)
-                if (m.isNotBlank()) {
-                    candidatePool[wl] = CandidateMeta(item.word.trim(), item.phonetic.trim(), p, m, true)
-                }
+        // 次选最短词根兜底
+        for (probe in validProbes.reversed()) {
+            if (analyzeAnyDerivation(targetLower, probe) == null) continue
+            lookupCandidateMeta(probe, activeByLower)?.let { meta ->
+                return WordFamilyAncestor(meta.word, meta.pos, meta.meaning)
             }
         }
-
-        // 合并 SQLite 家族候选
-        val sqlFamily = LexiconSqliteEngine.queryFamilyCandidates(
-            baseRootKey = rootKeyForQuery,
-            baseWord = rootLower,
-            prefixVariants = prefixVariants,
-            limit = 70
-        )
-        for (entry in sqlFamily) {
-            val wl = entry.text.trim().lowercase(Locale.US)
-            if (wl == rootLower || wl.contains(" ") || wl in candidatePool) continue
-            val (p, m) = toShortMeaning(entry.text, entry.pos, entry.meaningZh)
-            if (m.isNotBlank()) {
-                candidatePool[wl] = CandidateMeta(
-                    word = entry.text.trim(),
-                    phonetic = entry.phoneticUs.ifBlank { entry.phoneticUk }.trim(),
-                    pos = p,
-                    meaning = m,
-                    inUserWordbook = wl in activeByLower
-                )
-            }
-        }
-
-        // 严格词缀校验：剔除非同根误匹配（如 command 绝不收入 comment / comma）
-        val rawNodes = mutableListOf<WordFamilyNode>()
-        for ((wl, meta) in candidatePool) {
-            val derivInfo = analyzeDerivation(wl, rootLower) ?: continue
-            val (affixTag, depth) = derivInfo
-            rawNodes.add(
-                WordFamilyNode(
-                    word = meta.word,
-                    affixTag = affixTag,
-                    pos = meta.pos,
-                    meaning = meta.meaning,
-                    phonetic = meta.phonetic,
-                    depth = depth,
-                    inUserWordbook = meta.inUserWordbook
-                )
-            )
-        }
-
-        if (rawNodes.isEmpty()) return null
-
-        // 排序：优先当前查的词 & 词书词 & 一级派生按词长，再挂二级派生在对应父节点下方
-        val depth1 = rawNodes
-            .filter { it.depth == 1 }
-            .sortedWith(
-                compareByDescending<WordFamilyNode> { it.word.equals(targetWord, ignoreCase = true) }
-                    .thenByDescending { it.inUserWordbook }
-                    .thenBy { it.affixTag.endsWith("-") } // 后缀派生优先展示，前缀派生紧随
-                    .thenBy { it.word.length }
-                    .thenBy { it.word.lowercase(Locale.US) }
-            )
-        val depth2 = rawNodes
-            .filter { it.depth >= 2 }
-            .sortedWith(
-                compareByDescending<WordFamilyNode> { it.word.equals(targetWord, ignoreCase = true) }
-                    .thenByDescending { it.inUserWordbook }
-                    .thenBy { it.word.length }
-            )
-
-        val ordered = mutableListOf<WordFamilyNode>()
-        val usedDepth2 = HashSet<String>()
-        for (n1 in depth1) {
-            if (ordered.size >= 10) break
-            ordered.add(n1)
-            val n1Lower = n1.word.lowercase(Locale.US)
-            val n1Stem = if (n1Lower.endsWith("e") || n1Lower.endsWith("y")) n1Lower.dropLast(1) else n1Lower
-            val children = depth2.filter { d2 ->
-                val d2l = d2.word.lowercase(Locale.US)
-                d2l !in usedDepth2 && (d2l.startsWith(n1Stem) || d2l.endsWith(n1Lower))
-            }.take(2)
-            for (c in children) {
-                if (ordered.size >= 10) break
-                usedDepth2.add(c.word.lowercase(Locale.US))
-                ordered.add(c)
-            }
-        }
-        for (d2 in depth2) {
-            if (ordered.size >= 10) break
-            if (usedDepth2.add(d2.word.lowercase(Locale.US))) {
-                ordered.add(d2)
-            }
-        }
-
-        return WordFamilyTree(
-            rootWord = chosenRootMeta.word,
-            rootPos = chosenRootMeta.pos,
-            rootMeaning = chosenRootMeta.meaning,
-            nodes = ordered
-        )
-    }
-
-    private fun isStrictDerivationOf(candidateLower: String, rootLower: String): Boolean {
-        return analyzeDerivation(candidateLower, rootLower) != null
+        return null
     }
 
     /**
-     * 严格校验 candidate 是否为 root 的合法英语派生词，返回 (词缀胶囊标签, 层级 1/2)
+     * 以当前查询词为中心的无限级递归构树（最多 5 层防环）
      */
-    private fun analyzeDerivation(candidateLower: String, rootLower: String): Pair<String, Int>? {
-        if (candidateLower == rootLower || rootLower.length < 3) return null
+    private suspend fun buildWordFamilyTree(
+        targetWord: String,
+        targetSegments: List<DatabasePosNormalizer.PosMeaningSegment>,
+        activeByLower: Map<String, WordItem>
+    ): WordFamilyTree? {
+        val centerLower = targetWord.lowercase(Locale.US)
+        val centerPos = targetSegments.map { it.pos }.filter { it.isNotBlank() }.distinct().take(2).joinToString("/")
+        val centerMeaning = targetSegments.firstOrNull()?.meaning?.split('；', ';')?.take(2)?.joinToString("·").orEmpty()
 
-        // 1. 纯后缀派生（含去 e、y->i、双写辅音）
-        matchValidSuffix(candidateLower, rootLower)?.let { suf ->
-            val depth = if (suf.length >= 6 && (suf.endsWith("ly") || suf.endsWith("ness") || suf.endsWith("ity"))) 2 else 1
-            return "-$suf" to depth
+        val parentAncestor = findParentAncestor(centerLower, activeByLower)
+        val pool = collectFamilyCandidatePool(
+            baseWordLower = centerLower,
+            ancestorLower = parentAncestor?.word?.lowercase(Locale.US),
+            activeByLower = activeByLower
+        )
+
+        val visited = hashSetOf(centerLower)
+        val branches = buildRecursiveBranches(
+            parentLower = centerLower,
+            depth = 1,
+            maxDepth = 5,
+            pool = pool,
+            visited = visited,
+            pathPrefix = centerLower
+        )
+
+        if (branches.isNotEmpty()) {
+            return WordFamilyTree(
+                centerWord = targetWord,
+                centerPos = centerPos,
+                centerMeaning = centerMeaning,
+                parentAncestor = parentAncestor,
+                isSiblingFallback = false,
+                branches = branches
+            )
         }
 
-        // 2. 纯前缀派生 (un- + root, re- + root)
-        for (pref in VALID_DERIV_PREFIXES) {
-            if (candidateLower == "$pref$rootLower") {
-                return "$pref-" to 1
+        // 叶节点无下级派生时，若存在母词则自动拉取同根兄弟词作为横向拓展，避免空树
+        if (parentAncestor != null) {
+            val ancLower = parentAncestor.word.lowercase(Locale.US)
+            val siblingVisited = hashSetOf(ancLower, centerLower)
+            val siblings = buildRecursiveBranches(
+                parentLower = ancLower,
+                depth = 1,
+                maxDepth = 3,
+                pool = pool,
+                visited = siblingVisited,
+                pathPrefix = "sib_$ancLower"
+            )
+            if (siblings.isNotEmpty()) {
+                return WordFamilyTree(
+                    centerWord = targetWord,
+                    centerPos = centerPos,
+                    centerMeaning = centerMeaning,
+                    parentAncestor = parentAncestor,
+                    isSiblingFallback = true,
+                    branches = siblings
+                )
             }
         }
 
-        // 3. 前缀 + 词根 + 后缀（二级派生，如 un- + command + -able）
-        for (pref in VALID_DERIV_PREFIXES) {
-            if (candidateLower.startsWith(pref) && candidateLower.length > pref.length + rootLower.length) {
-                val rest = candidateLower.removePrefix(pref)
-                matchValidSuffix(rest, rootLower)?.let { suf ->
-                    return "$pref/-$suf" to 2
-                }
-            }
+        // 即使没有兄弟词，只要存在母词也保留轻量化溯源树
+        if (parentAncestor != null) {
+            return WordFamilyTree(
+                centerWord = targetWord,
+                centerPos = centerPos,
+                centerMeaning = centerMeaning,
+                parentAncestor = parentAncestor,
+                isSiblingFallback = false,
+                branches = emptyList()
+            )
         }
 
-        // 4. 双层后缀派生（如 command + -er + -ship, approve + -al 等已在 1 中处理，此处处理两步后缀）
-        for (suf1 in listOf("er", "or", "al", "ic", "ive", "able", "ible", "ent", "ant", "ful", "less", "ment", "tion", "sion", "ate", "ize", "ise", "ous")) {
-            val midBases = buildMidBases(rootLower, suf1)
-            for (mid in midBases) {
-                if (candidateLower.length > mid.length && candidateLower.startsWith(mid.dropLast(1))) {
-                    matchValidSuffix(candidateLower, mid)?.let { suf2 ->
-                        return "-$suf2" to 2
+        return null
+    }
+
+    private suspend fun collectFamilyCandidatePool(
+        baseWordLower: String,
+        ancestorLower: String?,
+        activeByLower: Map<String, WordItem>
+    ): Map<String, CandidateMeta> {
+        val pool = LinkedHashMap<String, CandidateMeta>()
+        val anchors = listOfNotNull(baseWordLower, ancestorLower).distinct()
+
+        for (anchor in anchors) {
+            val rk = computeRoughRootKey(anchor)
+            val stemPrefix = if (anchor.length >= 4 && (anchor.endsWith("e") || anchor.endsWith("y"))) {
+                anchor.dropLast(1)
+            } else {
+                anchor
+            }
+            // 1. 当前词书候选
+            for ((wl, item) in activeByLower) {
+                if (wl.contains(" ") || wl in pool) continue
+                if (wl.startsWith(stemPrefix) || wl.contains(anchor) || (rk.length >= 3 && computeRoughRootKey(wl) == rk)) {
+                    val (p, m) = toShortMeaning(item.word, item.pos.ifBlank { item.partOfSpeech }, item.meaning)
+                    if (m.isNotBlank()) {
+                        pool[wl] = CandidateMeta(item.word.trim(), item.phonetic.trim(), p, m, true)
                     }
                 }
+            }
+
+            // 2. SQLite 家族候选（含连字符复合词）
+            val prefVariants = listOf("un", "re", "dis", "in", "im", "de", "non", "over", "under", "pre", "sub", "inter")
+                .map { "$it$anchor" }
+            val sqlFamily = LexiconSqliteEngine.queryFamilyCandidates(
+                baseRootKey = rk,
+                baseWord = anchor,
+                prefixVariants = prefVariants,
+                limit = 80
+            )
+            for (entry in sqlFamily) {
+                val wl = entry.text.trim().lowercase(Locale.US)
+                if (wl.contains(" ") || wl in pool) continue
+                val (p, m) = toShortMeaning(entry.text, entry.pos, entry.meaningZh)
+                if (m.isNotBlank()) {
+                    pool[wl] = CandidateMeta(
+                        word = entry.text.trim(),
+                        phonetic = entry.phoneticUs.ifBlank { entry.phoneticUk }.trim(),
+                        pos = p,
+                        meaning = m,
+                        inUserWordbook = wl in activeByLower
+                    )
+                }
+            }
+
+            // 3. 内置高频多级派生补充（若词库未收录则补入，已收录不覆盖）
+            CURATED_FAMILY_SUPPLEMENTS[anchor]?.forEach { (w, p, m) ->
+                val wl = w.lowercase(Locale.US)
+                if (wl !in pool) {
+                    val existingBook = activeByLower[wl]
+                    pool[wl] = CandidateMeta(
+                        word = existingBook?.word?.trim() ?: w,
+                        phonetic = existingBook?.phonetic?.trim().orEmpty(),
+                        pos = p,
+                        meaning = m,
+                        inUserWordbook = existingBook != null
+                    )
+                }
+            }
+        }
+        return pool
+    }
+
+    /**
+     * 递归逐层构树：先找 parentLower 的直接一步派生，再为每个子节点递归挂载下级派生
+     */
+    private fun buildRecursiveBranches(
+        parentLower: String,
+        depth: Int,
+        maxDepth: Int,
+        pool: Map<String, CandidateMeta>,
+        visited: MutableSet<String>,
+        pathPrefix: String
+    ): List<WordFamilyNode> {
+        if (depth > maxDepth) return emptyList()
+
+        // 找出所有属于 parentLower 一步直接派生的候选词
+        val directMatches = mutableListOf<Pair<String, CandidateMeta>>()
+        for ((wl, meta) in pool) {
+            if (wl in visited) continue
+            val affix = matchDirectStepAffix(wl, parentLower) ?: continue
+            // 若该词同时也是池中某个“更近中间词”的直接派生，则留给下一层递归挂载（实现真正的 act -> active -> activate -> activation 阶梯树！）
+            val hasCloserIntermediate = pool.keys.any { mid ->
+                mid != parentLower &&
+                    mid != wl &&
+                    mid !in visited &&
+                    mid.length in (parentLower.length + 1) until wl.length &&
+                    matchDirectStepAffix(mid, parentLower) != null &&
+                    matchDirectStepAffix(wl, mid) != null
+            }
+            if (!hasCloserIntermediate) {
+                directMatches.add(affix to meta)
+            }
+        }
+
+        val maxPerLevel = when (depth) {
+            1 -> 8
+            2 -> 6
+            else -> 4
+        }
+        val sortedDirect = directMatches
+            .sortedWith(
+                compareByDescending<Pair<String, CandidateMeta>> { it.second.inUserWordbook }
+                    .thenBy { it.first.endsWith("+") || it.first.endsWith("-") } // 后缀优先，前缀随后
+                    .thenBy { it.second.word.length }
+                    .thenBy { it.second.word.lowercase(Locale.US) }
+            )
+            .take(maxPerLevel)
+
+        if (sortedDirect.isEmpty()) return emptyList()
+
+        // 先将本层全部词标记已访问，防止同层兄弟互相抢占成父子
+        val currentLayerKeys = sortedDirect.map { it.second.word.lowercase(Locale.US) }
+        visited.addAll(currentLayerKeys)
+
+        return sortedDirect.map { (rawAffix, meta) ->
+            val childLower = meta.word.lowercase(Locale.US)
+            val nodeId = "${pathPrefix}>$childLower"
+            val displayAffix = formatDepthAffixTag(rawAffix, depth)
+            val subChildren = buildRecursiveBranches(
+                parentLower = childLower,
+                depth = depth + 1,
+                maxDepth = maxDepth,
+                pool = pool,
+                visited = visited,
+                pathPrefix = nodeId
+            )
+            WordFamilyNode(
+                id = nodeId,
+                word = meta.word,
+                affixTag = displayAffix,
+                pos = meta.pos,
+                meaning = meta.meaning,
+                phonetic = meta.phonetic,
+                depth = depth,
+                inUserWordbook = meta.inUserWordbook,
+                children = subChildren
+            )
+        }
+    }
+
+    private fun formatDepthAffixTag(rawAffix: String, depth: Int): String {
+        if (depth <= 1) return rawAffix
+        return when {
+            rawAffix.startsWith("-") -> "+" + rawAffix.removePrefix("-")
+            rawAffix.endsWith("-") -> rawAffix.removeSuffix("-") + "+"
+            else -> rawAffix
+        }
+    }
+
+    /**
+     * 判断 candidate 是否为 base 的“单步直接派生”（支持后缀、前缀、连字符复合词）
+     */
+    private fun matchDirectStepAffix(candidateLower: String, baseLower: String): String? {
+        if (candidateLower == baseLower || baseLower.length < 3) return null
+
+        // 1. 连字符复合词（如 commander-in-chief 之于 commander）
+        if (candidateLower.startsWith("$baseLower-") && candidateLower.length > baseLower.length + 1) {
+            return "+" + candidateLower.removePrefix("$baseLower-")
+        }
+
+        // 2. 纯后缀一步派生（含去 e、y->i、双写辅音）
+        matchValidSuffix(candidateLower, baseLower)?.let { suf ->
+            return "-$suf"
+        }
+
+        // 3. 纯前缀一步派生 (un- + base, de- + activate, in- + active, re- + act)
+        for (pref in VALID_DERIV_PREFIXES) {
+            if (candidateLower == "$pref$baseLower") {
+                return "$pref-"
             }
         }
 
         return null
     }
 
-    private fun buildMidBases(rootLower: String, suf: String): List<String> {
-        val out = mutableListOf(rootLower + suf)
-        if (rootLower.endsWith("e") && suf.first() in setOf('a', 'e', 'i', 'o', 'u')) {
-            out.add(rootLower.dropLast(1) + suf)
+    private fun analyzeAnyDerivation(candidateLower: String, rootLower: String): String? {
+        matchDirectStepAffix(candidateLower, rootLower)?.let { return it }
+        for (pref in VALID_DERIV_PREFIXES) {
+            if (candidateLower.startsWith(pref) && candidateLower.length > pref.length + rootLower.length) {
+                val rest = candidateLower.removePrefix(pref)
+                matchValidSuffix(rest, rootLower)?.let { suf -> return "$pref/-$suf" }
+            }
         }
-        if (rootLower.endsWith("y") && !suf.startsWith("i")) {
-            out.add(rootLower.dropLast(1) + "i" + suf)
-        }
-        return out
+        return null
     }
 
     private fun matchValidSuffix(wordLower: String, rootLower: String): String? {
         val stems = linkedSetOf<String>()
         stems.add(rootLower)
-        if (rootLower.endsWith("e") && rootLower.length >= 4) {
+        if (rootLower.endsWith("e") && rootLower.length >= 3) {
             stems.add(rootLower.dropLast(1))
         }
-        if (rootLower.endsWith("y") && rootLower.length >= 4) {
+        if (rootLower.endsWith("y") && rootLower.length >= 3) {
             stems.add(rootLower.dropLast(1) + "i")
         }
-        // 双写辅音 (admit -> admitted, control -> controlled)
-        if (rootLower.length >= 4 && rootLower.last() in 'b'..'z' && rootLower.last() !in setOf('e', 'i', 'o', 'u', 'w', 'x', 'y')) {
+        if (rootLower.length >= 4 && rootLower.last() in 'b'..'z' &&
+            rootLower.last() !in setOf('e', 'i', 'o', 'u', 'w', 'x', 'y')
+        ) {
             stems.add(rootLower + rootLower.last())
         }
-        // -ic -> -ical, -le -> -ly, -t -> -ce/-cy
         if (rootLower.endsWith("t") && rootLower.length >= 4) {
             stems.add(rootLower.dropLast(1))
         }
@@ -825,7 +1350,6 @@ object WordFamilyAndConfusableEngine {
             if (!wordLower.startsWith(stem) || wordLower.length <= stem.length) continue
             val remainder = wordLower.removePrefix(stem)
             if (remainder in VALID_DERIV_SUFFIXES) {
-                // 避免把单字母 e 误当后缀，或把无意义截断误判
                 if (stem == rootLower.dropLast(1) && rootLower.endsWith("t") &&
                     remainder !in setOf("ce", "cy", "tion", "sion", "cial", "tial", "ance", "ence")
                 ) {
@@ -835,6 +1359,111 @@ object WordFamilyAndConfusableEngine {
             }
         }
         return null
+    }
+
+    /**
+     * 三层融合召回常用短语：1. 当前词书短语 > 2. SQLite phrases_dictionary > 3. 内置高频搭配表
+     */
+    private suspend fun findCommonPhrases(
+        targetWord: String,
+        activeBookTitle: String,
+        activeWords: List<WordItem>,
+        unitCodeResolver: (WordItem?) -> String
+    ): List<CommonPhraseItem> {
+        val cleanLower = targetWord.trim().lowercase(Locale.US)
+        if (cleanLower.length < 2 || cleanLower.contains(" ")) return emptyList()
+
+        val variants = buildList {
+            add(cleanLower)
+            add("${cleanLower}s")
+            add("${cleanLower}es")
+            add("${cleanLower}ed")
+            add("${cleanLower}ing")
+            if (cleanLower.endsWith("e") && cleanLower.length >= 3) {
+                add("${cleanLower}d")
+                add("${cleanLower.dropLast(1)}ing")
+            }
+            if (cleanLower.endsWith("y") && cleanLower.length >= 3) {
+                add("${cleanLower.dropLast(1)}ies")
+                add("${cleanLower.dropLast(1)}ied")
+            }
+        }.distinct()
+
+        val boundaryRegex = Regex(
+            "(?i)(?:^|[^a-z])(${variants.joinToString("|") { Regex.escape(it) }})(?:$|[^a-z])"
+        )
+
+        fun locateMatchRange(phrase: String): IntRange? {
+            val m = boundaryRegex.find(phrase) ?: return null
+            val g = m.groups[1] ?: return null
+            return g.range
+        }
+
+        val results = mutableListOf<CommonPhraseItem>()
+        val seen = HashSet<String>()
+
+        // 1. 当前词书里的短语（优先置顶，带精准单元徽标）
+        for (item in activeWords) {
+            val p = item.word.trim()
+            if (!p.contains(" ")) continue
+            val pLower = p.lowercase(Locale.US)
+            if (pLower in seen) continue
+            val range = locateMatchRange(p) ?: continue
+            val (_, m) = toShortMeaning(p, item.pos.ifBlank { item.partOfSpeech }, item.meaning)
+            val uCode = unitCodeResolver(item)
+            val tag = listOf(uCode, activeBookTitle).filter { it.isNotBlank() }.joinToString(" · ")
+            if (seen.add(pLower)) {
+                results.add(
+                    CommonPhraseItem(
+                        phrase = p,
+                        meaning = m.ifBlank { item.meaning.trim() },
+                        matchRange = range,
+                        wordbookTag = tag,
+                        inUserWordbook = true
+                    )
+                )
+            }
+        }
+
+        // 2. SQLite phrases_dictionary 整词边界匹配
+        if (results.size < 6) {
+            val sqlPhrases = LexiconSqliteEngine.queryRelatedPhrases(cleanLower, variants, limit = 10)
+            for (entry in sqlPhrases) {
+                if (results.size >= 6) break
+                val p = entry.text.trim()
+                val pLower = p.lowercase(Locale.US)
+                if (!seen.add(pLower)) continue
+                val (_, m) = toShortMeaning(p, entry.pos, entry.meaningZh)
+                results.add(
+                    CommonPhraseItem(
+                        phrase = p,
+                        meaning = m.ifBlank { entry.meaningZh.trim() },
+                        matchRange = locateMatchRange(p),
+                        wordbookTag = "",
+                        inUserWordbook = false
+                    )
+                )
+            }
+        }
+
+        // 3. 内置四六级/雅思高频搭配表补充
+        if (results.size < 6) {
+            CURATED_COMMON_PHRASES[cleanLower]?.forEach { (phrase, meaning) ->
+                if (results.size < 6 && seen.add(phrase.lowercase(Locale.US))) {
+                    results.add(
+                        CommonPhraseItem(
+                            phrase = phrase,
+                            meaning = meaning,
+                            matchRange = locateMatchRange(phrase),
+                            wordbookTag = "",
+                            inUserWordbook = false
+                        )
+                    )
+                }
+            }
+        }
+
+        return results.take(6)
     }
 
     private suspend fun findSpellingConfusables(
@@ -863,15 +1492,7 @@ object WordFamilyAndConfusableEngine {
         // 1. 历史错题混淆词优先召回
         for (cw in confusedCounts.keys) {
             if (cw in excludedKeys) continue
-            val inBook = activeByLower[cw]
-            val inSql = if (inBook == null) LexiconSqliteEngine.lookupSync(cw) else null
-            if (inBook != null) {
-                val (p, m) = toShortMeaning(inBook.word, inBook.pos.ifBlank { inBook.partOfSpeech }, inBook.meaning)
-                if (m.isNotBlank()) pool[cw] = CandidateMeta(inBook.word.trim(), inBook.phonetic.trim(), p, m, true)
-            } else if (inSql != null && inSql.meaningZh.isNotBlank()) {
-                val (p, m) = toShortMeaning(inSql.text, inSql.pos, inSql.meaningZh)
-                pool[cw] = CandidateMeta(inSql.text.trim(), inSql.phoneticUs.ifBlank { inSql.phoneticUk }.trim(), p, m, false)
-            }
+            lookupCandidateMeta(cw, activeByLower)?.let { pool[cw] = it }
         }
 
         // 2. 当前词书形近候选
@@ -935,7 +1556,6 @@ object WordFamilyAndConfusableEngine {
             ) {
                 suffix++
             }
-            // 至少共享 2 个前缀或 3 个前后缀，或有真实错题/内置速记记录，防止凑无关词
             val hasCuratedTip = wl in CURATED_CONFUSABLE_TIPS
             if (mistCount == 0 && !hasCuratedTip && prefix < 2 && (prefix + suffix) < 3) continue
 

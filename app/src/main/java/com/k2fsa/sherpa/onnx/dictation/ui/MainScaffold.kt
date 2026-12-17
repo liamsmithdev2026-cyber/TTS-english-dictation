@@ -43,6 +43,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -141,6 +142,14 @@ fun MainScaffold(repository: WordbookRepository) {
     var showErrorNotebookScreen by remember { mutableStateOf(false) }
     var showMasteryFinalCheckScreen by remember { mutableStateOf(false) }
     var showWordSearchScreen by remember { mutableStateOf(false) }
+    var wordSearchInitialWord by remember { mutableStateOf<String?>(null) }
+    var wordSearchLaunchKey by remember { mutableLongStateOf(0L) }
+
+    fun openWordDictionary(initialWord: String? = null) {
+        wordSearchInitialWord = initialWord?.trim()?.takeIf { it.isNotEmpty() }
+        wordSearchLaunchKey = System.nanoTime()
+        showWordSearchScreen = true
+    }
 
     // 听写会话状态 (配置, 词表, 标题, 起始索引)
     var activeDictationSession by remember { mutableStateOf<DictationSessionPayload?>(null) }
@@ -397,7 +406,8 @@ fun MainScaffold(repository: WordbookRepository) {
                         }
                         android.widget.Toast.makeText(context, "已移除未完成的阅读进度", android.widget.Toast.LENGTH_SHORT).show()
                     }
-                } else null
+                } else null,
+                onOpenWordDictionary = { word -> openWordDictionary(word) }
             )
         } else {
             Box(
@@ -421,7 +431,7 @@ fun MainScaffold(repository: WordbookRepository) {
                             onOpenImportWordbook = { showImportWordbookScreen = true },
                             onOpenDataOverview = { showDataOverviewScreen = true },
                             onOpenWordbookTransfer = { showWordbookTransferScreen = true },
-                            onOpenWordSearch = { showWordSearchScreen = true }
+                            onOpenWordSearch = { openWordDictionary(null) }
                         )
                         1 -> WordbookHubScreen(
                             repository = repository,
@@ -477,7 +487,8 @@ fun MainScaffold(repository: WordbookRepository) {
                             onConsumeExternalQuizLaunch = { pendingReadingQuizLaunch = null },
                             externalResumeReading = pendingReadingResume,
                             onConsumeExternalResumeReading = { pendingReadingResume = false },
-                            onFullScreenSubPageChange = { isDualTrackSubPageOpen = it }
+                            onFullScreenSubPageChange = { isDualTrackSubPageOpen = it },
+                            onOpenWordDictionary = { word -> openWordDictionary(word) }
                         )
                     }
                 }
@@ -644,7 +655,7 @@ fun MainScaffold(repository: WordbookRepository) {
             )
         }
 
-        // 6. 全屏单词搜索与家族树/形近词词典页（自顶向下平滑呼出）
+        // 6. 全屏单词搜索与家族树/形近词词典页（自顶向下平滑呼出，支持空搜与词表双击直达）
         AnimatedVisibility(
             visible = showWordSearchScreen,
             enter = slideInVertically(initialOffsetY = { -it / 3 }) + fadeIn(),
@@ -653,7 +664,12 @@ fun MainScaffold(repository: WordbookRepository) {
         ) {
             WordSearchScreen(
                 repository = repository,
-                onBack = { showWordSearchScreen = false }
+                initialWord = wordSearchInitialWord,
+                launchKey = wordSearchLaunchKey,
+                onBack = {
+                    showWordSearchScreen = false
+                    wordSearchInitialWord = null
+                }
             )
         }
     }

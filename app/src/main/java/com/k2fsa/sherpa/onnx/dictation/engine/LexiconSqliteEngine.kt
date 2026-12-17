@@ -1565,6 +1565,21 @@ object LexiconSqliteEngine {
                         )
                     )
                 }
+                // 补充连字符复合词召回（如 commander -> commander-in-chief）
+                if (out.size < limit) {
+                    collectCursor(
+                        db.query(
+                            TABLE_WORDS,
+                            null,
+                            "$COL_WORD LIKE ? COLLATE NOCASE",
+                            arrayOf("$bw-%"),
+                            null,
+                            null,
+                            "$COL_WORD_LEN ASC, $COL_WORD ASC",
+                            "12"
+                        )
+                    )
+                }
             }
             for (pref in prefixVariants) {
                 if (out.size >= limit) break
@@ -1709,5 +1724,51 @@ object LexiconSqliteEngine {
             c.close()
         }
         list
+    }
+
+    /**
+     * 离线查询包含指定单词（或其常见变形）的常用短语（查 phrases_dictionary 表 + 内存整词边界校验）
+     */
+    suspend fun queryRelatedPhrases(
+        word: String,
+        variants: List<String> = emptyList(),
+        limit: Int = 12
+    ): List<LexiconSqliteEntry> = withContext(Dispatchers.IO) {
+        val clean = word.trim().lowercase(java.util.Locale.US)
+        if (clean.length < 2 || clean.contains(" ")) return@withContext emptyList()
+        val db = dbHelper?.readableDatabase ?: return@withContext emptyList()
+        val out = mutableListOf<LexiconSqliteEntry>()
+        val seen = HashSet<String>()
+        val allTerms = (listOf(clean) + variants.map { it.trim().lowercase(java.util.Locale.US) })
+            .filter { it.length >= 2 }
+            .distinct()
+        val boundaryRegex = Regex(
+            "(?i)(?:^|[^a-z])(?:${allTerms.joinToString("|") { Regex.escape(it) }})(?:$|[^a-z])"
+        )
+
+        runCatching {
+            val likeArg = "%$clean%"
+            val c = db.query(
+                TABLE_PHRASES,
+                null,
+                "$COL_PHRASE LIKE ? COLLATE NOCASE",
+                arrayOf(likeArg),
+                null,
+                null,
+                "LENGTH($COL_PHRASE) ASC, $COL_PHRASE ASC",
+                (limit * 4).toString()
+            )
+            while (c.moveToNext() && out.size < limit) {
+                val entry = readEntryFromCursor(c, TABLE_PHRASES)
+                val pLower = entry.text.trim().lowercase(java.util.Locale.US)
+                if (pLower.contains(" ") && boundaryRegex.containsMatchIn(pLower) && seen.add(pLower)) {
+                    out.add(entry)
+                }
+            }
+            c.close()
+        }.onFailure { e ->
+            Log.w(TAG, "queryRelatedPhrases failed for '$word': ${e.message}")
+        }
+        out
     }
 }

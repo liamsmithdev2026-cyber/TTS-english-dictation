@@ -226,7 +226,8 @@ fun WordListScreen(
     onStartReadingProxyQuiz: ((String, List<WordItem>) -> Unit)? = null,
     proxyResumeSummary: String? = null,
     onResumeProxySession: (() -> Unit)? = null,
-    onClearProxySession: (() -> Unit)? = null
+    onClearProxySession: (() -> Unit)? = null,
+    onOpenWordDictionary: ((String) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -1513,7 +1514,15 @@ fun WordListScreen(
                                     }
                                 }
                             },
-                            onLongClick = { activeActionWordItem = wordItem }
+                            onLongClick = { activeActionWordItem = wordItem },
+                            onDoubleClick = onOpenWordDictionary?.let { openDict ->
+                                {
+                                    currentPlayJob?.cancel()
+                                    SherpaTtsEngineManager.stopPlayback()
+                                    playingWordId = null
+                                    openDict(wordItem.word.trim())
+                                }
+                            }
                         )
                     }
                 }
@@ -2986,7 +2995,8 @@ private fun MinimalDictionaryRow(
     onRowClick: () -> Unit,
     onTogglePeek: () -> Unit,
     onSpeakerClick: () -> Unit,
-    onLongClick: () -> Unit
+    onLongClick: () -> Unit,
+    onDoubleClick: (() -> Unit)? = null
 ) {
     val flashBg by animateColorAsState(
         targetValue = if (isFlashingLocate) palette.goldTint else Color.Transparent,
@@ -3024,7 +3034,11 @@ private fun MinimalDictionaryRow(
         modifier = Modifier
             .fillMaxWidth()
             .background(flashBg)
-            .combinedClickable(onClick = onRowClick, onLongClick = onLongClick)
+            .combinedClickable(
+                onClick = onRowClick,
+                onLongClick = onLongClick,
+                onDoubleClick = onDoubleClick
+            )
             .drawAnchorStripe(isActive = isSelectedAnchor, stripeColor = palette.gold)
             .padding(
                 start = if (isSelectedAnchor) 14.dp else 16.dp,
