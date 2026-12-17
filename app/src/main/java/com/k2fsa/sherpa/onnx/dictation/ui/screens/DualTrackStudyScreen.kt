@@ -4221,11 +4221,7 @@ private fun FinalCheckTwoPhaseScreen(
                 val fList = frozenById[cid].orEmpty()
                     .distinctBy { it.id }
                     .filter { assignedFrozenIds.add(it.id) }
-                val unitCode = if (cid == WordbookRepository.UNIT_ZERO_DEMOTED_ID) {
-                    "U00"
-                } else {
-                    "U" + String.format(Locale.US, "%02d", result.size)
-                }
+                val unitCode = WordbookRepository.formatUnitCode(chapters, idx)
                 result.add(
                     FinalCheckUnitBucket(
                         origIdx = result.size,
@@ -4627,13 +4623,14 @@ private fun FinalCheckTwoPhaseScreen(
             dontKnow -> "主动标记不认识"
             else -> "回答错误"
         }
+        val historyEntryIdx = history.size
         history = history + QuizHistoryItem(
             word = target,
             question = q,
             selectedIdx = selIdx,
             isCorrect = false,
             isTimeout = timeout,
-            feedbackText = "$failReason · 终检进度清零，已打回当前词书「第0单元」并记入「错题集合」（正解：$answerText）",
+            feedbackText = "$failReason · 终检进度清零，已打回当前词书「终检打回单元」并记入「错题集合」（正解：$answerText）",
             stageBadge = stageLabel,
             phaseBadge = phaseLabel
         )
@@ -4654,6 +4651,22 @@ private fun FinalCheckTwoPhaseScreen(
                 nowMs = now
             )
             if (updated.isNotEmpty()) {
+                val landedLabel = updated
+                    .firstOrNull { it.word.equals(target.word, ignoreCase = true) }
+                    ?.chapterName
+                    ?.substringBefore(" · ")
+                    ?.trim()
+                    .orEmpty()
+                if (landedLabel.isNotBlank() && historyEntryIdx < history.size) {
+                    val curList = history.toMutableList()
+                    val item = curList[historyEntryIdx]
+                    if (item.word.id == target.id && !item.isCorrect) {
+                        curList[historyEntryIdx] = item.copy(
+                            feedbackText = "$failReason · 终检进度清零，已打回当前词书「$landedLabel」并记入「错题集合」（正解：$answerText）"
+                        )
+                        history = curList
+                    }
+                }
                 latestSnapshot = updated
                 onWordsUpdated(updated)
             }

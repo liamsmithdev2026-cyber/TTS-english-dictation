@@ -458,7 +458,11 @@ fun WordListScreen(
                 )
             }
         }
-        result
+        val demotedOrdered = result
+            .filter { WordbookRepository.isDemotedUnitId(it.id) }
+            .sortedByDescending { WordbookRepository.parseDemotedUnitIndex(it.id) ?: Int.MIN_VALUE }
+        val normalOrdered = result.filterNot { WordbookRepository.isDemotedUnitId(it.id) }
+        demotedOrdered + normalOrdered
     }
 
     val selectedChapterNames = remember(selectedChapterIds, mergedChapters) {
@@ -1122,8 +1126,8 @@ fun WordListScreen(
                                             }
                                             rangeMode = false
                                             rangeStartIndex = null
-                                            val loCode = "U" + String.format(Locale.US, "%02d", lo)
-                                            val hiCode = "U" + String.format(Locale.US, "%02d", hi)
+                                            val loCode = WordbookRepository.formatUnitCode(mergedChapters, lo)
+                                            val hiCode = WordbookRepository.formatUnitCode(mergedChapters, hi)
                                             Toast.makeText(
                                                 context,
                                                 "已连选 $loCode – $hiCode（共 ${picked.size} 单元）",
@@ -2539,7 +2543,7 @@ private fun UnitAnchoredPopover(
                 val hint = if (rangeStartIndex == null) {
                     "连选模式：点起点，再点终点即可选中区间"
                 } else {
-                    val code = "U" + String.format(Locale.US, "%02d", rangeStartIndex)
+                    val code = WordbookRepository.formatUnitCode(chapters, rangeStartIndex)
                     "已定起点 $code，请点终点单元"
                 }
                 Text(
@@ -2640,11 +2644,8 @@ private fun UnitAnchoredPopover(
                         val remainRatio = if (total > 0) (remaining.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
                         val isFull = total > 0 && remaining == 0
                         val stageColor = resolveStageBarColor(done, total)
-                        val numLabel = if (ch.id == WordbookRepository.UNIT_ZERO_DEMOTED_ID) {
-                            "00"
-                        } else {
-                            String.format(Locale.US, "%02d", origIdx)
-                        }
+                        val isDemotedUnit = WordbookRepository.isDemotedUnitId(ch.id)
+                        val numLabel = WordbookRepository.formatUnitShortLabel(chapters, origIdx)
 
                         val tileBg = when {
                             isStart -> palette.goldTint
@@ -2658,6 +2659,7 @@ private fun UnitAnchoredPopover(
                             isFull && isSel -> fullCellBorder
                             isFull -> fullCellBorder
                             isSel -> palette.pillActiveBg
+                            isDemotedUnit -> palette.errBorder
                             else -> palette.border
                         }
                         val tileTextColor = when {
@@ -2727,16 +2729,8 @@ private fun UnitAnchoredPopover(
                 val indexedMatched = orderedEntries.filter { (origIdx, ch) ->
                     if (q.isEmpty()) true
                     else {
-                        val code = if (ch.id == WordbookRepository.UNIT_ZERO_DEMOTED_ID) {
-                            "u00"
-                        } else {
-                            "u" + String.format(Locale.US, "%02d", origIdx)
-                        }
-                        val numStr = if (ch.id == WordbookRepository.UNIT_ZERO_DEMOTED_ID) {
-                            "00"
-                        } else {
-                            String.format(Locale.US, "%02d", origIdx)
-                        }
+                        val numStr = WordbookRepository.formatUnitShortLabel(chapters, origIdx)
+                        val code = "u$numStr"
                         code.contains(q) || numStr.contains(q) || ch.name.lowercase().contains(q)
                     }
                 }
@@ -2759,11 +2753,7 @@ private fun UnitAnchoredPopover(
                             val remainRatio = if (total > 0) (remaining.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
                             val isFull = total > 0 && remaining == 0
                             val stageColor = resolveStageBarColor(done, total)
-                            val code = if (ch.id == WordbookRepository.UNIT_ZERO_DEMOTED_ID) {
-                                "U00"
-                            } else {
-                                "U" + String.format(Locale.US, "%02d", origIdx)
-                            }
+                            val code = WordbookRepository.formatUnitCode(chapters, origIdx)
 
                             Row(
                                 modifier = Modifier

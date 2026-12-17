@@ -135,6 +135,7 @@ class WordbookRepository(private val context: Context) {
                 }
                 syncAllExistingBooksToDbOnce(currentList)
                 recoverOrphanReadingProgressFromDb()
+                rebalanceAllOversizedDemotedUnits()
                 LexiconSqliteEngine.refreshDbStats(context)
             }
         }
@@ -1558,10 +1559,131 @@ class WordbookRepository(private val context: Context) {
     }
 
     /**
-     * 「第二天 / 第三天」失败打回统一归入当前词书「第 0 单元 · 终检打回」：
+     * 持有 mutex 时检查并平滑拆分超标（> 25 词）的终检打回单元：
+     * 按均分桶数拆成 0, -1, -2, -3...（每桶稳居 20~25 词），同步更新章节与已选单元过滤状态。
+     */
+    private fun rebalanceOversizedDemotedUnitsLocked(
+        wordbookId: String,
+        activeWords: MutableList<WordItem>
+    ): Boolean {
+        val demotedByBucket = activeWords
+            .withIndex()
+            .mapNotNull { indexed ->
+                val bIdx = parseDemotedUnitIndex(indexed.value.chapterId) ?: return@mapNotNull null
+                Triple(bIdx, indexed.index, indexed.value)
+            }
+        if (demotedByBucket.isEmpty()) return false
+
+        val counts = demotedByBucket.groupingBy { it.first }.eachCount()
+        if (counts.values.none { it > DEMOTED_UNIT_MAX_SIZE }) return false
+
+        val orderedDemoted = demotedByBucket
+            .sortedWith(compareByDescending<Triple<Int, Int, WordItem>> { it.first }.thenBy { it.second })
+            .map { it.third }
+        val nonDemoted = activeWords.filterNot { isDemotedUnitId(it.chapterId) }
+
+        val total = orderedDemoted.size
+        val bucketCount = ((total + DEMOTED_UNIT_MAX_SIZE - 1) / DEMOTED_UNIT_MAX_SIZE).coerceAtLeast(1)
+        val baseSize = total / bucketCount
+        val remainder = total % bucketCount
+
+        val reassigned = ArrayList<WordItem>(total)
+        val newDemotedIds = LinkedHashSet<String>()
+        var offset = 0
+        for (b in 0 until bucketCount) {
+            val bucketIndex = -b // 0, -1, -2, -3...
+            val targetId = demotedUnitIdFor(bucketIndex)
+            val targetName = demotedUnitNameFor(bucketIndex)
+            newDemotedIds.add(targetId)
+            val size = baseSize + if (b < remainder) 1 else 0
+            for (j in offset until (offset + size)) {
+                reassigned.add(
+                    orderedDemoted[j].copy(
+                        chapterId = targetId,
+                        chapterName = targetName
+                    )
+                )
+            }
+            offset += size
+        }
+
+        activeWords.clear()
+        activeWords.addAll(reassigned)
+        activeWords.addAll(nonDemoted)
+
+        getWordsFile(wordbookId).writeText(gson.toJson(activeWords))
+
+        val freshBooks = _wordbooksFlow.value.toMutableList()
+        val bookIdx = freshBooks.indexOfFirst { it.id == wordbookId }
+        if (bookIdx >= 0) {
+            val oldWb = freshBooks[bookIdx]
+            val demotedChapters = buildSortedDemotedChapters(activeWords)
+            val otherChapters = oldWb.chapters.filterNot { isDemotedUnitId(it.id) }
+            freshBooks[bookIdx] = oldWb.copy(chapters = demotedChapters + otherChapters)
+            persistWordbooksToDisk(freshBooks)
+            _wordbooksFlow.value = freshBooks
+            if (_currentWordbookFlow.value?.id == wordbookId) {
+                _currentWordbookFlow.value = freshBooks[bookIdx]
+            }
+        }
+        updateWordbookProgress(wordbookId, activeWords)
+
+        val filterKey = "${wordbookId}_${DualTrackQuizEngine.TRACK_READ}"
+        val savedFilter = WordListFilterStateStore.getFilterState(context, filterKey)
+        if (savedFilter.selectedChapterIds.isNotEmpty() &&
+            savedFilter.selectedChapterIds.any { isDemotedUnitId(it) }
+        ) {
+            val nextSelected = savedFilter.selectedChapterIds + newDemotedIds
+            if (nextSelected != savedFilter.selectedChapterIds) {
+                WordListFilterStateStore.saveFilterState(
+                    context,
+                    filterKey,
+                    savedFilter.copy(selectedChapterIds = nextSelected)
+                )
+            }
+        }
+        return true
+    }
+
+    private fun buildSortedDemotedChapters(activeWords: List<WordItem>): List<ChapterInfo> {
+        return activeWords
+            .groupBy { it.chapterId }
+            .mapNotNull { (cid, list) ->
+                val bIdx = parseDemotedUnitIndex(cid) ?: return@mapNotNull null
+                bIdx to ChapterInfo(
+                    id = cid,
+                    name = demotedUnitNameFor(bIdx),
+                    wordCount = list.size,
+                    learnedCount = list.count { it.studyStatus >= 1 }
+                )
+            }
+            .sortedByDescending { it.first } // 0, -1, -2, -3 依次排列
+            .map { it.second }
+    }
+
+    /**
+     * 启动时自动扫描所有现存词书，若存在超标（> 25 词）的第 0 单元则平滑拆分为 0 / -1 / -2 / -3...
+     */
+    suspend fun rebalanceAllOversizedDemotedUnits() = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val books = _wordbooksFlow.value.ifEmpty { loadWordbooksFromDisk() }
+            for (wb in books) {
+                if (wb.id == LEARNED_ARCHIVE_WORDBOOK_ID) continue
+                val file = getWordsFile(wb.id)
+                if (!file.exists()) continue
+                val words = readWordsFromDiskUnsynced(wb.id).toMutableList()
+                if (words.isNotEmpty()) {
+                    rebalanceOversizedDemotedUnitsLocked(wb.id, words)
+                }
+            }
+        }
+    }
+
+    /**
+     * 「第二天 / 第三天」失败打回自动分桶归入当前词书「第 0 / -1 / -2 ... 单元 · 终检打回」（每桶上限 25 词）：
      * 1. 全库清零所有非当前词书（含归档库）中该词的 Day 2/3 待检态，彻底杜绝跨书幽灵残留；
-     * 2. 当前词书已有该词则移入第 0 单元并置顶，没有则完整克隆一条词条落户到第 0 单元；
-     * 3. 将「第 0 单元 · 终检打回」置顶到当前词书 chapters[0]；若用户勾选了局部单元，自动追加第 0 单元立即可见；
+     * 2. 先自愈拆分超标旧桶，再顺次落户至首个未满 25 词的打回桶（0 -> -1 -> -2 -> -3...）；
+     * 3. 将所有打回桶按 0, -1, -2... 置顶到当前词书 chapters 头部；若用户勾选了局部单元，自动追加目标打回桶；
      * 4. 同步写入 SQLite 永久库。
      */
     suspend fun demoteGlobalReadingWordToUnitZero(
@@ -1577,6 +1699,7 @@ class WordbookRepository(private val context: Context) {
         var activeWordsSnapshot: List<WordItem> = emptyList()
         var demotedItem: WordItem? = null
         var activeBookTitle = ""
+        var landedChapterId = UNIT_ZERO_DEMOTED_ID
 
         mutex.withLock {
             val books = _wordbooksFlow.value.ifEmpty { loadWordbooksFromDisk() }.toMutableList()
@@ -1612,14 +1735,39 @@ class WordbookRepository(private val context: Context) {
                 }
             }
 
-            // 2. 在当前激活词书中归入「第 0 单元 · 终检打回」并置顶到词表最前
+            // 2. 在当前激活词书中先自愈拆平超标旧桶，再分配至未满 25 词的打回桶（0 -> -1 -> -2...）
             val activeFile = getWordsFile(effectiveActiveId)
             val activeWords = if (activeFile.exists()) {
                 readWordsFromDiskUnsynced(effectiveActiveId).toMutableList()
             } else {
                 mutableListOf()
             }
+            rebalanceOversizedDemotedUnitsLocked(effectiveActiveId, activeWords)
+
+            val countsByBucket = activeWords
+                .mapNotNull { w -> parseDemotedUnitIndex(w.chapterId)?.let { it to w } }
+                .groupBy({ it.first }, { it.second })
+                .mapValues { it.value.size }
+
             val existingIdx = activeWords.indexOfFirst { it.word.trim().lowercase(Locale.US) == targetKey }
+            val existingWord = if (existingIdx >= 0) activeWords[existingIdx] else null
+            val existingBucketIdx = parseDemotedUnitIndex(existingWord?.chapterId)
+
+            val targetBucketIndex: Int = when {
+                existingBucketIdx != null && (countsByBucket[existingBucketIdx] ?: 0) <= DEMOTED_UNIT_MAX_SIZE ->
+                    existingBucketIdx
+                else -> {
+                    var candidate = 0
+                    while ((countsByBucket[candidate] ?: 0) >= DEMOTED_UNIT_MAX_SIZE) {
+                        candidate -= 1
+                    }
+                    candidate
+                }
+            }
+            val targetChapterId = demotedUnitIdFor(targetBucketIndex)
+            val targetChapterName = demotedUnitNameFor(targetBucketIndex)
+            landedChapterId = targetChapterId
+
             val unitZeroWord = if (existingIdx >= 0) {
                 val old = activeWords.removeAt(existingIdx)
                 old.copy(
@@ -1627,8 +1775,8 @@ class WordbookRepository(private val context: Context) {
                     pos = old.pos.ifBlank { targetWord.pos },
                     partOfSpeech = old.partOfSpeech.ifBlank { targetWord.partOfSpeech },
                     meaning = old.meaning.ifBlank { targetWord.meaning },
-                    chapterId = UNIT_ZERO_DEMOTED_ID,
-                    chapterName = UNIT_ZERO_DEMOTED_NAME,
+                    chapterId = targetChapterId,
+                    chapterName = targetChapterName,
                     trackType = DualTrackQuizEngine.TRACK_READ,
                     stage1Done = false,
                     stage2Done = false,
@@ -1644,8 +1792,8 @@ class WordbookRepository(private val context: Context) {
             } else {
                 targetWord.copy(
                     id = UUID.randomUUID().toString(),
-                    chapterId = UNIT_ZERO_DEMOTED_ID,
-                    chapterName = UNIT_ZERO_DEMOTED_NAME,
+                    chapterId = targetChapterId,
+                    chapterName = targetChapterName,
                     trackType = DualTrackQuizEngine.TRACK_READ,
                     stage1Done = false,
                     stage2Done = false,
@@ -1663,22 +1811,14 @@ class WordbookRepository(private val context: Context) {
             demotedItem = unitZeroWord
             activeFile.writeText(gson.toJson(activeWords))
 
-            // 3. 将「第 0 单元 · 终检打回」置顶到当前词书 chapters[0]
+            // 3. 将全部打回分桶（0, -1, -2, -3...）按降序置顶到当前词书 chapters 头部
             val freshBooks = _wordbooksFlow.value.toMutableList()
             val activeBookIdx = freshBooks.indexOfFirst { it.id == effectiveActiveId }
             if (activeBookIdx >= 0) {
                 val oldWb = freshBooks[activeBookIdx]
-                val unitZeroCount = activeWords.count { it.chapterId == UNIT_ZERO_DEMOTED_ID }
-                val unitZeroLearned = activeWords.count { it.chapterId == UNIT_ZERO_DEMOTED_ID && it.studyStatus >= 1 }
-                val otherChapters = oldWb.chapters.filterNot { it.id == UNIT_ZERO_DEMOTED_ID }
-                val updatedChapters = listOf(
-                    ChapterInfo(
-                        id = UNIT_ZERO_DEMOTED_ID,
-                        name = UNIT_ZERO_DEMOTED_NAME,
-                        wordCount = unitZeroCount,
-                        learnedCount = unitZeroLearned
-                    )
-                ) + otherChapters
+                val demotedChapters = buildSortedDemotedChapters(activeWords)
+                val otherChapters = oldWb.chapters.filterNot { isDemotedUnitId(it.id) }
+                val updatedChapters = demotedChapters + otherChapters
                 freshBooks[activeBookIdx] = oldWb.copy(chapters = updatedChapters)
                 persistWordbooksToDisk(freshBooks)
                 _wordbooksFlow.value = freshBooks
@@ -1690,14 +1830,14 @@ class WordbookRepository(private val context: Context) {
             activeWordsSnapshot = activeWords
         }
 
-        // 4. 若用户当前在阅读轨勾选了局部单元，自动追加第 0 单元，确保切回在学词书立刻可见
+        // 4. 若用户当前在阅读轨勾选了局部单元，自动追加目标打回桶，确保切回在学词书立刻可见
         val filterKey = "${effectiveActiveId}_${DualTrackQuizEngine.TRACK_READ}"
         val savedFilter = WordListFilterStateStore.getFilterState(context, filterKey)
-        if (savedFilter.selectedChapterIds.isNotEmpty() && UNIT_ZERO_DEMOTED_ID !in savedFilter.selectedChapterIds) {
+        if (savedFilter.selectedChapterIds.isNotEmpty() && landedChapterId !in savedFilter.selectedChapterIds) {
             WordListFilterStateStore.saveFilterState(
                 context,
                 filterKey,
-                savedFilter.copy(selectedChapterIds = savedFilter.selectedChapterIds + UNIT_ZERO_DEMOTED_ID)
+                savedFilter.copy(selectedChapterIds = savedFilter.selectedChapterIds + landedChapterId)
             )
         }
 
@@ -1921,6 +2061,48 @@ class WordbookRepository(private val context: Context) {
         const val LEARNED_ARCHIVE_WORDBOOK_TITLE = "已学归档词库"
         const val UNIT_ZERO_DEMOTED_ID = "ch_unit_0_demoted"
         const val UNIT_ZERO_DEMOTED_NAME = "第0单元 · 终检打回"
+        const val DEMOTED_UNIT_PREFIX = "ch_unit_demoted_n"
+        const val DEMOTED_UNIT_MAX_SIZE = 25
+
+        /**
+         * 解析打回分桶序号：ch_unit_0_demoted -> 0, ch_unit_demoted_n1 -> -1, ch_unit_demoted_n2 -> -2；非打回单元返回 null
+         */
+        fun parseDemotedUnitIndex(chapterId: String?): Int? {
+            val id = chapterId?.trim().orEmpty()
+            if (id == UNIT_ZERO_DEMOTED_ID) return 0
+            if (id.startsWith(DEMOTED_UNIT_PREFIX)) {
+                val k = id.removePrefix(DEMOTED_UNIT_PREFIX).toIntOrNull()
+                if (k != null && k >= 1) return -k
+            }
+            return null
+        }
+
+        fun isDemotedUnitId(chapterId: String?): Boolean = parseDemotedUnitIndex(chapterId) != null
+
+        fun demotedUnitIdFor(bucketIndex: Int): String =
+            if (bucketIndex >= 0) UNIT_ZERO_DEMOTED_ID else "${DEMOTED_UNIT_PREFIX}${-bucketIndex}"
+
+        fun demotedUnitNameFor(bucketIndex: Int): String =
+            if (bucketIndex >= 0) UNIT_ZERO_DEMOTED_NAME else "第${bucketIndex}单元 · 终检打回"
+
+        /**
+         * 统一格式化矩阵格子编号，确保前置 0/-1/-2/-3 打回桶绝不挤压正文单元编号
+         */
+        fun formatUnitShortLabel(chapters: List<ChapterInfo>, origIdx: Int): String {
+            val ch = chapters.getOrNull(origIdx) ?: return String.format(Locale.US, "%02d", origIdx)
+            val demotedIdx = parseDemotedUnitIndex(ch.id)
+            if (demotedIdx != null) {
+                return if (demotedIdx == 0) "00" else demotedIdx.toString()
+            }
+            val hasAnyDemoted = chapters.any { isDemotedUnitId(it.id) }
+            val normalRank = chapters.take(origIdx).count { !isDemotedUnitId(it.id) }
+            val displayNum = if (hasAnyDemoted) normalRank + 1 else normalRank
+            return String.format(Locale.US, "%02d", displayNum)
+        }
+
+        fun formatUnitCode(chapters: List<ChapterInfo>, origIdx: Int): String {
+            return "U" + formatUnitShortLabel(chapters, origIdx)
+        }
 
         /**
          * 判断词条是否存在任何真实学习/记忆进度（覆盖听写轨 W 与阅读轨 R）
