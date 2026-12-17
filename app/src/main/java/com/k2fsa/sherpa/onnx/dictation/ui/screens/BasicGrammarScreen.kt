@@ -60,6 +60,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.k2fsa.sherpa.onnx.dictation.engine.SherpaTtsEngineManager
+import com.k2fsa.sherpa.onnx.dictation.ui.screens.grammar.GrammarBasicsTabContent
 import com.k2fsa.sherpa.onnx.dictation.ui.screens.grammar.GrammarPalette
 import com.k2fsa.sherpa.onnx.dictation.ui.screens.grammar.GrammarTenseId
 import com.k2fsa.sherpa.onnx.dictation.ui.screens.grammar.GrammarTensesTabContent
@@ -85,6 +86,8 @@ fun BasicGrammarScreen(
     var selectedTab by remember { mutableIntStateOf(0) }
     var selectedTenseId by remember { mutableStateOf(GrammarTenseId.PRESENT_PERFECT_CONTINUOUS) }
     var replayTick by remember { mutableIntStateOf(0) }
+    var selectedPatternId by remember { mutableStateOf("SVO") }
+    var expandedPosAbbrs by remember { mutableStateOf<Set<String>>(emptySet()) }
 
     var playingSentence by remember { mutableStateOf<String?>(null) }
     var playJob by remember { mutableStateOf<Job?>(null) }
@@ -163,11 +166,20 @@ fun BasicGrammarScreen(
                     onReplayAnimation = { replayTick += 1 },
                     onSpeakSentence = { speakSentence(it) }
                 )
-                1 -> GrammarPhasePlaceholderCard(
-                    phaseTag = "Phase 2 即将上线",
-                    title = "五大基本句型与八大词性",
-                    desc = "包含 SV / SVP / SVO / SVOO / SVOC 彩色积木拆解，以及八大核心词性点击展开例句卡。",
-                    palette = palette
+                1 -> GrammarBasicsTabContent(
+                    selectedPatternId = selectedPatternId,
+                    expandedPosAbbrs = expandedPosAbbrs,
+                    playingSentence = playingSentence,
+                    palette = palette,
+                    onSelectPattern = { selectedPatternId = it },
+                    onTogglePosExpand = { abbr ->
+                        expandedPosAbbrs = if (abbr in expandedPosAbbrs) {
+                            expandedPosAbbrs - abbr
+                        } else {
+                            expandedPosAbbrs + abbr
+                        }
+                    },
+                    onSpeakSentence = { speakSentence(it) }
                 )
                 2 -> GrammarPhasePlaceholderCard(
                     phaseTag = "Phase 3 即将上线",

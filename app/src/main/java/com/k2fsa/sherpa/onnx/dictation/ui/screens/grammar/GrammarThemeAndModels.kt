@@ -409,3 +409,171 @@ internal val GRAMMAR_TENSE_MAP: Map<GrammarTenseId, GrammarTenseSpec> = listOf(
         stageBadgeTextHex = 0xFFB45309
     )
 ).associateBy { it.id }
+
+internal enum class PatternBlockTone {
+    SUBJECT_BLUE,    // 主语 S: 浅蓝 #DBEAFE / 深蓝 #1E40AF
+    VERB_ROSE,       // 谓语/系动词 V: 浅玫 #FFE4E6 / 深红 #BE123C
+    PRED_PURPLE,     // 表语 P: 浅紫 #F3E8FF / 深紫 #6B21A8
+    OBJECT_EMERALD,  // 宾语/间宾 O: 浅翠 #D1FAE5 / 深绿 #065F46
+    DIRECT_TEAL,     // 直宾 O: 浅青 #CCFBF1 / 深青 #115E59
+    COMP_AMBER,      // 宾补 C: 浅琥珀 #FEF3C7 / 深棕 #92400E
+    ADVERB_SLATE     // 状语: 浅灰 #F1F5F9 / 岩灰 #475569
+}
+
+internal fun PatternBlockTone.resolveColors(isDark: Boolean): Pair<Color, Color> = when (this) {
+    PatternBlockTone.SUBJECT_BLUE -> if (isDark) Color(0xFF1A2B4C) to Color(0xFF93C5FD) else Color(0xFFDBEAFE) to Color(0xFF1E40AF)
+    PatternBlockTone.VERB_ROSE -> if (isDark) Color(0xFF3E1B27) to Color(0xFFFDA4AF) else Color(0xFFFFE4E6) to Color(0xFFBE123C)
+    PatternBlockTone.PRED_PURPLE -> if (isDark) Color(0xFF2E1E46) to Color(0xFFD8B4FE) else Color(0xFFF3E8FF) to Color(0xFF6B21A8)
+    PatternBlockTone.OBJECT_EMERALD -> if (isDark) Color(0xFF133329) to Color(0xFF6EE7B7) else Color(0xFFD1FAE5) to Color(0xFF065F46)
+    PatternBlockTone.DIRECT_TEAL -> if (isDark) Color(0xFF123438) to Color(0xFF5EEAD4) else Color(0xFFCCFBF1) to Color(0xFF115E59)
+    PatternBlockTone.COMP_AMBER -> if (isDark) Color(0xFF3B2A12) to Color(0xFFFCD34D) else Color(0xFFFEF3C7) to Color(0xFF92400E)
+    PatternBlockTone.ADVERB_SLATE -> if (isDark) Color(0xFF232E42) to Color(0xFFCBD5E1) else Color(0xFFF1F5F9) to Color(0xFF475569)
+}
+
+internal data class SentencePatternBlock(
+    val word: String,
+    val roleLabel: String,
+    val tone: PatternBlockTone
+)
+
+internal data class SentencePatternSpec(
+    val id: String,
+    val label: String,
+    val desc: String,
+    val parts: List<SentencePatternBlock>,
+    val cn: String
+) {
+    val fullEnglish: String get() = parts.joinToString(" ") { it.word }
+}
+
+internal val GRAMMAR_PATTERNS: List<SentencePatternSpec> = listOf(
+    SentencePatternSpec(
+        id = "SV",
+        label = "SV 主谓",
+        desc = "不及物动词 (vi.) 意思完整，无需宾语。",
+        parts = listOf(
+            SentencePatternBlock("Birds", "主语 S", PatternBlockTone.SUBJECT_BLUE),
+            SentencePatternBlock("fly", "谓语 V", PatternBlockTone.VERB_ROSE),
+            SentencePatternBlock("in the sky.", "状语", PatternBlockTone.ADVERB_SLATE)
+        ),
+        cn = "鸟儿在天空中飞翔。"
+    ),
+    SentencePatternSpec(
+        id = "SVP",
+        label = "SVP 主系表",
+        desc = "系动词 (be/feel/look/smell) 连接主语与表语。",
+        parts = listOf(
+            SentencePatternBlock("The coffee", "主语 S", PatternBlockTone.SUBJECT_BLUE),
+            SentencePatternBlock("smells", "系动词 V", PatternBlockTone.VERB_ROSE),
+            SentencePatternBlock("wonderful.", "表语 P", PatternBlockTone.PRED_PURPLE)
+        ),
+        cn = "这杯咖啡闻起来真香。"
+    ),
+    SentencePatternSpec(
+        id = "SVO",
+        label = "SVO 主谓宾",
+        desc = "最常见句型，及物动词后接动作承受者（宾语）。",
+        parts = listOf(
+            SentencePatternBlock("She", "主语 S", PatternBlockTone.SUBJECT_BLUE),
+            SentencePatternBlock("loves", "谓语 V", PatternBlockTone.VERB_ROSE),
+            SentencePatternBlock("classical music.", "宾语 O", PatternBlockTone.OBJECT_EMERALD)
+        ),
+        cn = "她喜欢古典音乐。"
+    ),
+    SentencePatternSpec(
+        id = "SVOO",
+        label = "SVOO 双宾",
+        desc = "“人”为间接宾语，“物”为直接宾语。",
+        parts = listOf(
+            SentencePatternBlock("Dad", "主语 S", PatternBlockTone.SUBJECT_BLUE),
+            SentencePatternBlock("bought", "谓语 V", PatternBlockTone.VERB_ROSE),
+            SentencePatternBlock("me", "间宾 O", PatternBlockTone.OBJECT_EMERALD),
+            SentencePatternBlock("a laptop.", "直宾 O", PatternBlockTone.DIRECT_TEAL)
+        ),
+        cn = "爸爸给我买了一台笔记本电脑。"
+    ),
+    SentencePatternSpec(
+        id = "SVOC",
+        label = "SVOC 宾补",
+        desc = "宾语补足语用来补充说明宾语的状态或动作。",
+        parts = listOf(
+            SentencePatternBlock("The news", "主语 S", PatternBlockTone.SUBJECT_BLUE),
+            SentencePatternBlock("made", "谓语 V", PatternBlockTone.VERB_ROSE),
+            SentencePatternBlock("everyone", "宾语 O", PatternBlockTone.OBJECT_EMERALD),
+            SentencePatternBlock("excited.", "宾补 C", PatternBlockTone.COMP_AMBER)
+        ),
+        cn = "这个消息让每个人都很兴奋。"
+    )
+)
+
+/**
+ * 富文本例句片段：Pair(文本内容, 是否高亮加粗)
+ */
+internal data class GrammarPosSpec(
+    val abbr: String,
+    val name: String,
+    val shortDesc: String,
+    val exampleSegments: List<Pair<String, Boolean>>,
+    val cn: String
+) {
+    val fullEnglish: String get() = exampleSegments.joinToString("") { it.first }
+}
+
+internal val GRAMMAR_POS_LIST: List<GrammarPosSpec> = listOf(
+    GrammarPosSpec(
+        abbr = "n.",
+        name = "名词",
+        shortDesc = "人、事物、地点或概念",
+        exampleSegments = listOf("The " to false, "sun" to true, " rises in the " to false, "east" to true, "." to false),
+        cn = "太阳从东方升起。"
+    ),
+    GrammarPosSpec(
+        abbr = "v.",
+        name = "动词",
+        shortDesc = "动作或状态，句子核心",
+        exampleSegments = listOf("She " to false, "speaks" to true, " English well." to false),
+        cn = "她英语说得很好。"
+    ),
+    GrammarPosSpec(
+        abbr = "adj.",
+        name = "形容词",
+        shortDesc = "修饰名词，表性质特征",
+        exampleSegments = listOf("A " to false, "beautiful" to true, " morning." to false),
+        cn = "一个美好的早晨。"
+    ),
+    GrammarPosSpec(
+        abbr = "adv.",
+        name = "副词",
+        shortDesc = "修饰动词、形容词或全句",
+        exampleSegments = listOf("He runs very " to false, "quickly" to true, "." to false),
+        cn = "他跑得非常快。"
+    ),
+    GrammarPosSpec(
+        abbr = "pron.",
+        name = "代词",
+        shortDesc = "代替名词，避免重复",
+        exampleSegments = listOf("They" to true, " gave " to false, "me" to true, " a book." to false),
+        cn = "他们给了我一本书。"
+    ),
+    GrammarPosSpec(
+        abbr = "prep.",
+        name = "介词",
+        shortDesc = "表名词与其他词的关系",
+        exampleSegments = listOf("The cat is " to false, "under" to true, " the chair." to false),
+        cn = "猫在椅子下面。"
+    ),
+    GrammarPosSpec(
+        abbr = "conj.",
+        name = "连词",
+        shortDesc = "连接单词、短语或从句",
+        exampleSegments = listOf("I like tea " to false, "and" to true, " coffee." to false),
+        cn = "我喜欢茶和咖啡。"
+    ),
+    GrammarPosSpec(
+        abbr = "art.",
+        name = "冠词",
+        shortDesc = "泛指(a/an)或特指(the)",
+        exampleSegments = listOf("The" to true, " dog is very cute." to false),
+        cn = "那只狗很可爱。"
+    )
+)

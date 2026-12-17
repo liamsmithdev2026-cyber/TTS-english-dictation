@@ -530,7 +530,7 @@ private fun TenseDetailCard(
 }
 
 @Composable
-private fun GrammarSpeakerGlyph(
+internal fun GrammarSpeakerGlyph(
     color: Color,
     active: Boolean
 ) {
