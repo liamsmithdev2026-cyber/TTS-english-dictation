@@ -35,6 +35,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
@@ -150,7 +151,8 @@ fun DashboardScreen(
     onOpenImportWordbook: () -> Unit = {},
     onOpenDataOverview: () -> Unit = {},
     onOpenWordbookTransfer: () -> Unit = {},
-    onOpenWordSearch: () -> Unit = {}
+    onOpenWordSearch: () -> Unit = {},
+    onOpenBasicGrammar: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -245,20 +247,39 @@ fun DashboardScreen(
             .fillMaxSize()
             .background(palette.pageBg)
     ) {
-        // 1. 顶部极简导航栏 (方案A · 无框居中切换器: 左标题 "仪表盘"，居中无框 ‹ 1/N › + 指示点，右 36.dp 圆形设置按钮)
+        // 1. 顶部极简导航栏 (左胶囊入口 "基础英语知识 ›"，居中无框 ‹ 1/N › + 指示点，右 36.dp 圆形设置按钮)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 18.dp, vertical = 10.dp)
         ) {
-            Text(
-                text = "仪表盘",
-                color = palette.textPrimary,
-                fontSize = 22.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = (-0.4).sp,
-                modifier = Modifier.align(Alignment.CenterStart)
-            )
+            Row(
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .widthIn(max = 128.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(palette.cardBg)
+                    .border(1.dp, palette.border, RoundedCornerShape(999.dp))
+                    .clickable { onOpenBasicGrammar() }
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = "基础英语知识",
+                    color = palette.textPrimary,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Icon(
+                    imageVector = Icons.Rounded.ChevronRight,
+                    contentDescription = "打开英语语法基础全览",
+                    tint = palette.gold,
+                    modifier = Modifier.size(15.dp)
+                )
+            }
 
             if (allWordbooks.isNotEmpty()) {
                 val totalCount = allWordbooks.size

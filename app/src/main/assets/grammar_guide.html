@@ -1,0 +1,1890 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>英语语法基础全览 — 移动端交互式语法App</title>
+    <style>
+        /* =====================================================================
+           1. 基础设计系统与变量 (清爽明亮轻拟物/扁平极简美学)
+           ===================================================================== */
+        :root {
+            --bg-desktop: #E8EEF5;
+            --bg-app: #F5F7FA;
+            --bg-card: #FFFFFF;
+            --text-primary: #1E293B;
+            --text-secondary: #64748B;
+            --text-muted: #94A3B8;
+            --border-light: rgba(226, 232, 240, 0.9);
+            
+            /* 主题强调色 */
+            --indigo: #4F46E5;
+            --indigo-light: #EEF2FF;
+            --cyan: #06B6D4;
+            --cyan-light: #ECFEFF;
+            --emerald: #10B981;
+            --emerald-light: #ECFDF5;
+            --amber: #F59E0B;
+            --amber-light: #FFFBEB;
+            --rose: #F43F5E;
+            --rose-light: #FFF1F2;
+
+            --shadow-card: 0 4px 16px -2px rgba(15, 23, 42, 0.05), 0 2px 6px -1px rgba(15, 23, 42, 0.03);
+            --shadow-float: 0 10px 25px -5px rgba(79, 70, 229, 0.18);
+            --radius-lg: 20px;
+            --radius-md: 14px;
+            --radius-sm: 10px;
+            --font-sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Helvetica Neue", sans-serif;
+        }
+
+        * {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+            -webkit-tap-highlight-color: transparent;
+        }
+
+        html, body {
+            width: 100%;
+            height: 100%;
+            font-family: var(--font-sans);
+            background: var(--bg-app);
+            color: var(--text-primary);
+            -webkit-font-smoothing: antialiased;
+            overflow: hidden;
+        }
+
+        /* =====================================================================
+           2. 手机视图外框容器 (App WebView 内全屏铺满)
+           ===================================================================== */
+        .app-shell {
+            width: 100%;
+            max-width: 100%;
+            height: 100%;
+            margin: 0;
+            background: var(--bg-app);
+            display: flex;
+            flex-direction: column;
+            position: relative;
+            overflow: hidden;
+        }
+
+        /* =====================================================================
+           3. 顶部 App 标题栏
+           ===================================================================== */
+        .app-header {
+            flex-shrink: 0;
+            height: 58px;
+            padding: 0 14px;
+            background: rgba(255, 255, 255, 0.88);
+            backdrop-filter: blur(14px);
+            -webkit-backdrop-filter: blur(14px);
+            border-bottom: 1px solid var(--border-light);
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            z-index: 20;
+        }
+
+        .brand {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            min-width: 0;
+        }
+
+        .native-back-btn {
+            width: 34px;
+            height: 34px;
+            border-radius: 50%;
+            border: 1px solid rgba(203, 213, 225, 0.9);
+            background: #FFFFFF;
+            color: var(--text-primary);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            cursor: pointer;
+            flex-shrink: 0;
+            transition: transform 0.16s ease, background-color 0.16s ease;
+        }
+
+        .native-back-btn:active {
+            transform: scale(0.92);
+            background: var(--indigo-light);
+            color: var(--indigo);
+        }
+
+        .brand-icon {
+            width: 34px;
+            height: 34px;
+            flex-shrink: 0;
+            border-radius: 11px;
+            background: linear-gradient(135deg, #4F46E5 0%, #06B6D4 100%);
+            color: #fff;
+            font-weight: 800;
+            font-size: 17px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            box-shadow: 0 4px 10px rgba(79, 70, 229, 0.28);
+        }
+
+        .brand-text h1 {
+            font-size: 16px;
+            font-weight: 700;
+            letter-spacing: -0.2px;
+            color: var(--text-primary);
+            line-height: 1.15;
+        }
+
+        .brand-text span {
+            font-size: 10px;
+            font-weight: 600;
+            color: var(--text-muted);
+            letter-spacing: 0.6px;
+            text-transform: uppercase;
+        }
+
+        .header-pill {
+            font-size: 11px;
+            font-weight: 600;
+            color: var(--indigo);
+            background: var(--indigo-light);
+            padding: 5px 10px;
+            border-radius: 99px;
+            display: flex;
+            align-items: center;
+            gap: 5px;
+        }
+
+        .header-pill::before {
+            content: '';
+            width: 6px;
+            height: 6px;
+            border-radius: 50%;
+            background: var(--emerald);
+            animation: pulseDot 2s infinite;
+        }
+
+        /* =====================================================================
+           4. 主滚动内容区
+           ===================================================================== */
+        .app-main {
+            flex: 1;
+            overflow-y: auto;
+            overflow-x: hidden;
+            padding: 14px 14px 90px;
+            scroll-behavior: smooth;
+            -webkit-overflow-scrolling: touch;
+        }
+
+        .app-main::-webkit-scrollbar {
+            width: 4px;
+        }
+        .app-main::-webkit-scrollbar-thumb {
+            background: rgba(148, 163, 184, 0.35);
+            border-radius: 4px;
+        }
+
+        .tab-panel {
+            display: none;
+            animation: panelIn 0.32s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+        }
+
+        .tab-panel.active {
+            display: block;
+        }
+
+        /* =====================================================================
+           5. 底部毛玻璃 Tab Bar
+           ===================================================================== */
+        .app-tabbar {
+            position: absolute;
+            bottom: 0;
+            left: 0;
+            right: 0;
+            height: 68px;
+            padding: 6px 10px 10px;
+            background: rgba(255, 255, 255, 0.88);
+            backdrop-filter: blur(18px);
+            -webkit-backdrop-filter: blur(18px);
+            border-top: 1px solid rgba(226, 232, 240, 0.85);
+            display: grid;
+            grid-template-columns: repeat(4, 1fr);
+            gap: 4px;
+            z-index: 30;
+        }
+
+        .tab-btn {
+            border: none;
+            background: transparent;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            gap: 3px;
+            color: var(--text-muted);
+            font-family: inherit;
+            font-size: 11px;
+            font-weight: 600;
+            border-radius: 14px;
+            cursor: pointer;
+            transition: all 0.22s ease;
+            position: relative;
+        }
+
+        .tab-btn svg {
+            width: 22px;
+            height: 22px;
+            transition: transform 0.25s cubic-bezier(0.34, 1.56, 0.64, 1);
+        }
+
+        .tab-btn.active {
+            color: var(--indigo);
+            background: rgba(79, 70, 229, 0.08);
+        }
+
+        .tab-btn.active svg {
+            transform: translateY(-2px) scale(1.08);
+        }
+
+        .tab-btn:active {
+            transform: scale(0.94);
+        }
+
+        /* =====================================================================
+           6. 通用卡片与排版组件
+           ===================================================================== */
+        .card {
+            background: var(--bg-card);
+            border-radius: var(--radius-lg);
+            box-shadow: var(--shadow-card);
+            border: 1px solid rgba(255, 255, 255, 0.9);
+            padding: 16px;
+            margin-bottom: 14px;
+        }
+
+        .section-title {
+            font-size: 15px;
+            font-weight: 700;
+            color: var(--text-primary);
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            margin-bottom: 12px;
+        }
+
+        .section-title-left {
+            display: flex;
+            align-items: center;
+            gap: 7px;
+        }
+
+        .title-bar {
+            width: 4px;
+            height: 15px;
+            border-radius: 4px;
+            background: linear-gradient(180deg, var(--indigo), var(--cyan));
+        }
+
+        .badge {
+            display: inline-flex;
+            align-items: center;
+            padding: 3px 9px;
+            border-radius: 99px;
+            font-size: 11px;
+            font-weight: 600;
+        }
+
+        /* =====================================================================
+           7. 模块一：12时态 SVG 动态时序图舞台 (核心亮点)
+           ===================================================================== */
+        .stage-card {
+            background: linear-gradient(160deg, #FFFFFF 0%, #F0F6FF 55%, #ECFDF5 100%);
+            border-radius: 22px;
+            border: 1px solid rgba(203, 213, 225, 0.65);
+            box-shadow: 0 10px 28px -8px rgba(79, 70, 229, 0.12);
+            padding: 14px 14px 12px;
+            margin-bottom: 14px;
+            position: relative;
+            overflow: hidden;
+        }
+
+        .stage-header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            margin-bottom: 8px;
+        }
+
+        .stage-title-wrap {
+            display: flex;
+            flex-direction: column;
+        }
+
+        .stage-cn {
+            font-size: 17px;
+            font-weight: 800;
+            background: linear-gradient(90deg, #312E81, #0284C7);
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+            line-height: 1.2;
+        }
+
+        .stage-en {
+            font-size: 11px;
+            font-weight: 600;
+            color: var(--text-secondary);
+            margin-top: 2px;
+        }
+
+        .stage-aspect-tag {
+            font-size: 11px;
+            font-weight: 700;
+            padding: 4px 10px;
+            border-radius: 99px;
+            color: #fff;
+            background: linear-gradient(135deg, #4F46E5, #06B6D4);
+            box-shadow: 0 3px 8px rgba(79, 70, 229, 0.25);
+        }
+
+        .svg-wrapper {
+            position: relative;
+            width: 100%;
+            background: rgba(255, 255, 255, 0.72);
+            border-radius: 16px;
+            border: 1px solid rgba(226, 232, 240, 0.9);
+            overflow: hidden;
+        }
+
+        #tense-svg {
+            display: block;
+            width: 100%;
+            height: auto;
+            user-select: none;
+        }
+
+        .replay-btn {
+            position: absolute;
+            right: 8px;
+            bottom: 8px;
+            border: 1px solid rgba(79, 70, 229, 0.2);
+            background: rgba(255, 255, 255, 0.92);
+            backdrop-filter: blur(6px);
+            color: var(--indigo);
+            font-size: 11px;
+            font-weight: 600;
+            padding: 5px 10px;
+            border-radius: 99px;
+            display: flex;
+            align-items: center;
+            gap: 4px;
+            cursor: pointer;
+            box-shadow: 0 2px 8px rgba(15, 23, 42, 0.08);
+            transition: all 0.2s ease;
+        }
+
+        .replay-btn:active {
+            transform: scale(0.92);
+            background: var(--indigo-light);
+        }
+
+        .replay-btn svg {
+            width: 13px;
+            height: 13px;
+        }
+
+        /* 时态矩阵选择器 */
+        .matrix-head {
+            display: grid;
+            grid-template-columns: 56px repeat(3, 1fr);
+            gap: 6px;
+            margin-bottom: 6px;
+            text-align: center;
+            font-size: 11px;
+            font-weight: 700;
+            color: var(--text-muted);
+        }
+
+        .matrix-row {
+            display: grid;
+            grid-template-columns: 56px repeat(3, 1fr);
+            gap: 6px;
+            margin-bottom: 6px;
+            align-items: center;
+        }
+
+        .matrix-row-label {
+            font-size: 11px;
+            font-weight: 700;
+            color: var(--text-secondary);
+            text-align: right;
+            padding-right: 4px;
+            line-height: 1.2;
+        }
+
+        .tense-btn {
+            border: 1px solid var(--border-light);
+            background: #F8FAFC;
+            color: var(--text-primary);
+            font-family: inherit;
+            font-size: 12px;
+            font-weight: 600;
+            padding: 9px 4px;
+            border-radius: 12px;
+            cursor: pointer;
+            transition: all 0.22s cubic-bezier(0.34, 1.56, 0.64, 1);
+            text-align: center;
+        }
+
+        .tense-btn:active {
+            transform: scale(0.94);
+        }
+
+        .tense-btn.active {
+            background: linear-gradient(135deg, #4F46E5 0%, #0EA5E9 100%);
+            color: #FFFFFF;
+            border-color: transparent;
+            box-shadow: 0 6px 14px -3px rgba(79, 70, 229, 0.4);
+            transform: scale(1.03);
+        }
+
+        .extra-tense-bar {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            margin-top: 8px;
+            padding-top: 8px;
+            border-top: 1px dashed var(--border-light);
+        }
+
+        .extra-tense-tip {
+            font-size: 11px;
+            color: var(--text-muted);
+        }
+
+        .pill-btn {
+            border: 1px solid var(--border-light);
+            background: #F8FAFC;
+            color: var(--text-secondary);
+            font-family: inherit;
+            font-size: 11.5px;
+            font-weight: 600;
+            padding: 6px 12px;
+            border-radius: 99px;
+            cursor: pointer;
+            transition: all 0.2s ease;
+        }
+
+        .pill-btn.active {
+            background: linear-gradient(135deg, #F59E0B, #EA580C);
+            color: #fff;
+            border-color: transparent;
+            box-shadow: 0 4px 10px rgba(245, 158, 11, 0.35);
+        }
+
+        /* 时态详情卡片 */
+        .formula-box {
+            display: inline-flex;
+            align-items: center;
+            background: linear-gradient(135deg, #EEF2FF, #E0F2FE);
+            color: #3730A3;
+            font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+            font-size: 13px;
+            font-weight: 700;
+            padding: 6px 12px;
+            border-radius: 10px;
+            border: 1px solid rgba(99, 102, 241, 0.2);
+            margin-bottom: 10px;
+        }
+
+        .usage-text {
+            font-size: 13.5px;
+            color: var(--text-primary);
+            line-height: 1.6;
+            margin-bottom: 12px;
+        }
+
+        .markers-wrap {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 6px;
+            margin-bottom: 12px;
+        }
+
+        .marker-chip {
+            font-size: 11px;
+            font-weight: 600;
+            color: #0369A1;
+            background: #F0F9FF;
+            border: 1px solid #BAE6FD;
+            padding: 3px 9px;
+            border-radius: 99px;
+        }
+
+        .example-item {
+            background: #F8FAFC;
+            border-left: 3px solid var(--indigo);
+            border-radius: 0 12px 12px 0;
+            padding: 10px 12px;
+            margin-bottom: 8px;
+        }
+        .example-item:last-child { margin-bottom: 0; }
+        .example-en {
+            font-size: 13.5px;
+            font-weight: 600;
+            color: var(--text-primary);
+            line-height: 1.45;
+        }
+        .example-en b {
+            color: var(--indigo);
+            background: rgba(79, 70, 229, 0.1);
+            padding: 1px 4px;
+            border-radius: 5px;
+        }
+        .example-cn {
+            font-size: 12px;
+            color: var(--text-secondary);
+            margin-top: 3px;
+        }
+
+        /* =====================================================================
+           8. SVG 核心华丽动画 Keyframes (60fps 硬件加速)
+           ===================================================================== */
+        @keyframes pulseDot {
+            0%, 100% { transform: scale(1); opacity: 1; }
+            50% { transform: scale(1.4); opacity: 0.6; }
+        }
+
+        @keyframes nowHalo {
+            0%, 100% { r: 10; opacity: 0.45; }
+            50% { r: 17; opacity: 0.12; }
+        }
+        .svg-now-halo {
+            animation: nowHalo 2.2s ease-in-out infinite;
+        }
+
+        /* 强烈双层脉冲光环（现在完成进行时等） */
+        @keyframes rippleExpand {
+            0% { r: 6; opacity: 0.9; stroke-width: 3; }
+            100% { r: 26; opacity: 0; stroke-width: 0.5; }
+        }
+        .svg-ripple-1 {
+            animation: rippleExpand 1.8s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+        }
+        .svg-ripple-2 {
+            animation: rippleExpand 1.8s cubic-bezier(0.16, 1, 0.3, 1) 0.9s infinite;
+        }
+
+        /* 液体/能量正弦波浪持续向右无缝平移 (波长 40px) */
+        @keyframes waveFlow {
+            from { transform: translateX(0); }
+            to { transform: translateX(40px); }
+        }
+        .svg-wave-flow-fast {
+            animation: waveFlow 1.25s linear infinite;
+        }
+        .svg-wave-flow-slow {
+            animation: waveFlow 2.1s linear infinite;
+        }
+
+        /* 虚线向前流动动画 */
+        @keyframes dashFlow {
+            from { stroke-dashoffset: 32; }
+            to { stroke-dashoffset: 0; }
+        }
+        .svg-dash-flow {
+            animation: dashFlow 1.1s linear infinite;
+        }
+
+        /* 路径描绘入场动画 */
+        @keyframes drawPath {
+            from { stroke-dashoffset: 520; }
+            to { stroke-dashoffset: 0; }
+        }
+        .svg-draw {
+            stroke-dasharray: 520;
+            animation: drawPath 0.85s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+        }
+
+        /* 光点上下律动 */
+        @keyframes floatBob {
+            0%, 100% { transform: translateY(0px); }
+            50% { transform: translateY(-6px); }
+        }
+        .svg-bob {
+            animation: floatBob 1.6s ease-in-out infinite;
+        }
+
+        /* 闪烁前行箭头 */
+        @keyframes arrowBlink {
+            0%, 100% { opacity: 0.35; transform: translateX(0); }
+            50% { opacity: 1; transform: translateX(4px); }
+        }
+        .svg-arrow-blink {
+            animation: arrowBlink 1.3s ease-in-out infinite;
+        }
+
+        /* 呼吸光点（一般现在时） */
+        @keyframes rhythmPulse {
+            0%, 100% { transform: scale(1); opacity: 0.7; }
+            50% { transform: scale(1.45); opacity: 1; }
+        }
+        .svg-rhythm {
+            transform-box: fill-box;
+            transform-origin: center;
+            animation: rhythmPulse 1.8s ease-in-out infinite;
+        }
+
+        /* =====================================================================
+           9. 模块二：词性与五大句型
+           ===================================================================== */
+        .pos-grid {
+            display: grid;
+            grid-template-columns: repeat(2, 1fr);
+            gap: 10px;
+        }
+
+        .pos-card {
+            background: #F8FAFC;
+            border: 1px solid var(--border-light);
+            border-radius: 14px;
+            padding: 12px;
+            cursor: pointer;
+            transition: all 0.22s ease;
+        }
+
+        .pos-card.expanded {
+            grid-column: span 2;
+            background: #FFFFFF;
+            border-color: var(--indigo);
+            box-shadow: 0 6px 18px rgba(79, 70, 229, 0.1);
+        }
+
+        .pos-top {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+        }
+
+        .pos-name {
+            font-size: 14px;
+            font-weight: 700;
+            color: var(--text-primary);
+        }
+
+        .pos-abbr {
+            font-size: 11px;
+            font-weight: 700;
+            font-family: ui-monospace, monospace;
+            color: var(--indigo);
+            background: var(--indigo-light);
+            padding: 2px 7px;
+            border-radius: 6px;
+        }
+
+        .pos-short {
+            font-size: 11.5px;
+            color: var(--text-secondary);
+            margin-top: 5px;
+            line-height: 1.4;
+        }
+
+        .pos-detail {
+            display: none;
+            margin-top: 10px;
+            padding-top: 10px;
+            border-top: 1px dashed var(--border-light);
+            font-size: 12.5px;
+            animation: panelIn 0.25s ease;
+        }
+
+        .pos-card.expanded .pos-detail {
+            display: block;
+        }
+
+        /* 分段胶囊 */
+        .seg-scroll {
+            display: flex;
+            gap: 6px;
+            overflow-x: auto;
+            padding-bottom: 6px;
+            margin-bottom: 10px;
+            scrollbar-width: none;
+        }
+        .seg-scroll::-webkit-scrollbar { display: none; }
+
+        .seg-btn {
+            flex-shrink: 0;
+            border: 1px solid var(--border-light);
+            background: #F8FAFC;
+            color: var(--text-secondary);
+            font-family: inherit;
+            font-size: 12px;
+            font-weight: 700;
+            padding: 7px 13px;
+            border-radius: 99px;
+            cursor: pointer;
+            transition: all 0.2s ease;
+        }
+
+        .seg-btn.active {
+            background: var(--indigo);
+            color: #fff;
+            border-color: var(--indigo);
+            box-shadow: 0 4px 10px rgba(79, 70, 229, 0.28);
+        }
+
+        .pattern-blocks {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 8px;
+            margin: 12px 0;
+        }
+
+        .p-block {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            opacity: 0;
+            transform: translateY(8px) scale(0.95);
+            animation: popIn 0.35s cubic-bezier(0.34, 1.56, 0.64, 1) forwards;
+        }
+
+        .p-word {
+            font-size: 14px;
+            font-weight: 700;
+            padding: 6px 12px;
+            border-radius: 10px;
+            border: 1px solid transparent;
+        }
+
+        .p-role {
+            font-size: 10.5px;
+            font-weight: 600;
+            color: var(--text-secondary);
+            margin-top: 4px;
+        }
+
+        /* =====================================================================
+           10. 模块三：三大从句 (橙色引导词 + 天蓝底纹从句)
+           ===================================================================== */
+        .hl-lead {
+            background: #FEF3C7;
+            color: #B45309;
+            font-weight: 800;
+            padding: 1px 5px;
+            border-radius: 5px;
+            margin-right: 2px;
+        }
+
+        .hl-clause {
+            background: #E0F2FE;
+            color: #0369A1;
+            font-weight: 600;
+            padding: 1px 5px;
+            border-radius: 5px;
+        }
+
+        .clause-card {
+            background: #F8FAFC;
+            border: 1px solid var(--border-light);
+            border-radius: 14px;
+            padding: 12px 14px;
+            margin-bottom: 10px;
+        }
+
+        .clause-tag {
+            font-size: 11px;
+            font-weight: 700;
+            color: var(--indigo);
+            margin-bottom: 5px;
+            display: flex;
+            justify-content: space-between;
+        }
+
+        .clause-sent {
+            font-size: 13.5px;
+            line-height: 1.65;
+            color: var(--text-primary);
+            font-weight: 500;
+        }
+
+        .clause-cn {
+            font-size: 12px;
+            color: var(--text-secondary);
+            margin-top: 5px;
+        }
+
+        /* =====================================================================
+           11. 模块四：进阶语法 (语态开关 / 非谓语 / 虚拟语气)
+           ===================================================================== */
+        .switch-row {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            background: #F1F5F9;
+            padding: 4px;
+            border-radius: 12px;
+            margin-bottom: 12px;
+        }
+
+        .switch-opt {
+            flex: 1;
+            text-align: center;
+            padding: 8px;
+            font-size: 12.5px;
+            font-weight: 700;
+            border-radius: 9px;
+            color: var(--text-secondary);
+            cursor: pointer;
+            transition: all 0.25s ease;
+        }
+
+        .switch-opt.active {
+            background: #FFFFFF;
+            color: var(--indigo);
+            box-shadow: 0 2px 8px rgba(15, 23, 42, 0.08);
+        }
+
+        .voice-card {
+            background: #F8FAFC;
+            border: 1px solid var(--border-light);
+            border-radius: 14px;
+            padding: 12px;
+            margin-bottom: 8px;
+            transition: all 0.25s ease;
+        }
+
+        .voice-card.passive-mode {
+            background: #FFF1F2;
+            border-color: #FECDD3;
+        }
+
+        .nf-card {
+            border-radius: 14px;
+            padding: 13px;
+            margin-bottom: 10px;
+            border: 1px solid transparent;
+            cursor: pointer;
+            transition: all 0.22s ease;
+        }
+
+        .subj-card {
+            background: #F8FAFC;
+            border-left: 4px solid var(--indigo);
+            border-radius: 12px;
+            padding: 12px;
+            margin-bottom: 10px;
+        }
+
+        @keyframes panelIn {
+            from { opacity: 0; transform: translateY(8px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
+
+        @keyframes popIn {
+            to { opacity: 1; transform: translateY(0) scale(1); }
+        }
+    </style>
+</head>
+<body>
+
+<div class="app-shell">
+    <!-- ==================== 顶部固定 App 标题栏 ==================== -->
+    <header class="app-header">
+        <div class="brand">
+            <button type="button" class="native-back-btn" id="btn-native-back" aria-label="返回">
+                <svg width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.4" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M15 19l-7-7 7-7" />
+                </svg>
+            </button>
+            <div class="brand-icon">G</div>
+            <div class="brand-text">
+                <h1>英语语法基础全览</h1>
+                <span>Interactive Grammar App</span>
+            </div>
+        </div>
+        <div class="header-pill" id="header-status">12时态时序</div>
+    </header>
+
+    <!-- ==================== 主内容滚动区 ==================== -->
+    <main class="app-main" id="app-main">
+
+        <!-- ==================== TAB 1: 12时态（默认首屏） ==================== -->
+        <section id="panel-tenses" class="tab-panel active">
+            <!-- SVG 动态时序舞台 -->
+            <div class="stage-card">
+                <div class="stage-header">
+                    <div class="stage-title-wrap">
+                        <span class="stage-cn" id="stage-cn">现在完成进行时</span>
+                        <span class="stage-en" id="stage-en">Present Perfect Continuous</span>
+                    </div>
+                    <span class="stage-aspect-tag" id="stage-aspect">完成进行体</span>
+                </div>
+
+                <div class="svg-wrapper">
+                    <svg id="tense-svg" viewBox="0 0 420 205" role="img" aria-label="英语时态动态时序图">
+                        <defs>
+                            <!-- 柔和发光滤镜 -->
+                            <filter id="glow-soft" x="-30%" y="-30%" width="160%" height="160%">
+                                <feGaussianBlur stdDeviation="3.5" result="blur" />
+                                <feMerge>
+                                    <feMergeNode in="blur" />
+                                    <feMergeNode in="SourceGraphic" />
+                                </feMerge>
+                            </filter>
+                            <filter id="glow-strong" x="-40%" y="-40%" width="180%" height="180%">
+                                <feGaussianBlur stdDeviation="5" result="blur" />
+                                <feMerge>
+                                    <feMergeNode in="blur" />
+                                    <feMergeNode in="SourceGraphic" />
+                                </feMerge>
+                            </filter>
+
+                            <!-- 多色流光渐变 -->
+                            <linearGradient id="grad-flow" x1="0%" y1="0%" x2="100%" y2="0%">
+                                <stop offset="0%" stop-color="#4F46E5" />
+                                <stop offset="50%" stop-color="#06B6D4" />
+                                <stop offset="100%" stop-color="#10B981" />
+                            </linearGradient>
+                            <linearGradient id="grad-flow-soft" x1="0%" y1="0%" x2="100%" y2="0%">
+                                <stop offset="0%" stop-color="#4F46E5" stop-opacity="0.18" />
+                                <stop offset="50%" stop-color="#06B6D4" stop-opacity="0.32" />
+                                <stop offset="100%" stop-color="#10B981" stop-opacity="0.22" />
+                            </linearGradient>
+                            <linearGradient id="grad-amber" x1="0%" y1="0%" x2="100%" y2="0%">
+                                <stop offset="0%" stop-color="#F59E0B" />
+                                <stop offset="100%" stop-color="#EF4444" />
+                            </linearGradient>
+                            <linearGradient id="grad-future-fade" x1="0%" y1="0%" x2="100%" y2="0%">
+                                <stop offset="0%" stop-color="#10B981" stop-opacity="0.95" />
+                                <stop offset="100%" stop-color="#06B6D4" stop-opacity="0.15" />
+                            </linearGradient>
+
+                            <!-- 箭头 -->
+                            <marker id="arrow-axis" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto">
+                                <path d="M 0 1 L 10 5 L 0 9 z" fill="#94A3B8" />
+                            </marker>
+                            <marker id="arrow-emerald" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+                                <path d="M 0 1 L 10 5 L 0 9 z" fill="#10B981" />
+                            </marker>
+                            <marker id="arrow-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+                                <path d="M 0 1 L 10 5 L 0 9 z" fill="#F59E0B" />
+                            </marker>
+
+                            <!-- 裁剪区：用于波浪在精准时间区间内无缝流动 -->
+                            <clipPath id="clip-past-to-now"><rect x="92" y="55" width="118" height="75" /></clipPath>
+                            <clipPath id="clip-past-past-to-past"><rect x="44" y="55" width="88" height="75" /></clipPath>
+                            <clipPath id="clip-now-to-future"><rect x="210" y="55" width="118" height="75" /></clipPath>
+                            <clipPath id="clip-around-past"><rect x="64" y="55" width="92" height="75" /></clipPath>
+                            <clipPath id="clip-around-now"><rect x="164" y="55" width="92" height="75" /></clipPath>
+                            <clipPath id="clip-around-future"><rect x="264" y="55" width="92" height="75" /></clipPath>
+                        </defs>
+
+                        <!-- 背景精细网格 -->
+                        <g stroke="#E2E8F0" stroke-width="0.8" opacity="0.7">
+                            <line x1="20" y1="50" x2="400" y2="50" stroke-dasharray="3 3" />
+                            <line x1="20" y1="90" x2="400" y2="90" stroke-dasharray="3 3" />
+                            <line x1="110" y1="26" x2="110" y2="156" stroke-dasharray="3 3" />
+                            <line x1="310" y1="26" x2="310" y2="156" stroke-dasharray="3 3" />
+                        </g>
+
+                        <!-- NOW 中心基准竖线 -->
+                        <line x1="210" y1="20" x2="210" y2="158" stroke="#6366F1" stroke-width="1.5" stroke-dasharray="4 3" opacity="0.65" />
+
+                        <!-- 主横时间轴 -->
+                        <line x1="22" y1="130" x2="394" y2="130" stroke="#94A3B8" stroke-width="2" marker-end="url(#arrow-axis)" />
+
+                        <!-- 三个基础时间节点 -->
+                        <g font-family="-apple-system, BlinkMacSystemFont, PingFang SC, sans-serif" text-anchor="middle">
+                            <!-- 过去 -->
+                            <circle cx="110" cy="130" r="3.5" fill="#94A3B8" />
+                            <text x="110" y="176" fill="#64748B" font-size="11" font-weight="700">过去 Past</text>
+
+                            <!-- 现在 NOW (带持续呼吸光晕) -->
+                            <circle cx="210" cy="130" r="12" fill="#6366F1" class="svg-now-halo" />
+                            <circle cx="210" cy="130" r="5" fill="#4F46E5" stroke="#FFFFFF" stroke-width="2" />
+                            <rect x="177" y="162" width="66" height="20" rx="10" fill="#4F46E5" />
+                            <text x="210" y="176" fill="#FFFFFF" font-size="10.5" font-weight="700">现在 NOW</text>
+
+                            <!-- 将来 -->
+                            <circle cx="310" cy="130" r="3.5" fill="#94A3B8" />
+                            <text x="310" y="176" fill="#64748B" font-size="11" font-weight="700">将来 Future</text>
+                        </g>
+
+                        <!-- 动态时态动画层 (由 JS 动态注入) -->
+                        <g id="tense-dynamic-layer"></g>
+                    </svg>
+
+                    <button class="replay-btn" id="replay-btn" title="重播动画">
+                        <svg fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+                        </svg>
+                        重播动画
+                    </button>
+                </div>
+            </div>
+
+            <!-- 12时态紧凑矩阵选择器 -->
+            <div class="card">
+                <div class="section-title">
+                    <div class="section-title-left"><span class="title-bar"></span>选择时态 (12核心 + 过去将来)</div>
+                </div>
+
+                <div class="matrix-head">
+                    <span></span>
+                    <span>过去 Past</span>
+                    <span>现在 Present</span>
+                    <span>将来 Future</span>
+                </div>
+                <div id="tense-matrix-rows"></div>
+
+                <div class="extra-tense-bar">
+                    <span class="extra-tense-tip">从“过去”视角看将来：</span>
+                    <button class="pill-btn" id="btn-past-future" onclick="window.selectTense('past-future')">过去将来时 (would do)</button>
+                </div>
+            </div>
+
+            <!-- 当前时态精炼解析卡片 -->
+            <div class="card" id="tense-detail-card"></div>
+        </section>
+
+        <!-- ==================== TAB 2: 句型词性 ==================== -->
+        <section id="panel-basics" class="tab-panel">
+            <!-- 五大基本句型 -->
+            <div class="card">
+                <div class="section-title">
+                    <div class="section-title-left"><span class="title-bar"></span>五大基本句型拆解</div>
+                </div>
+                <div class="seg-scroll" id="pattern-segs"></div>
+                <div id="pattern-content"></div>
+            </div>
+
+            <!-- 八大核心词性 -->
+            <div class="card">
+                <div class="section-title">
+                    <div class="section-title-left"><span class="title-bar"></span>八大核心词性</div>
+                    <span style="font-size:11px; color:var(--text-muted); font-weight:500;">点击展开例句</span>
+                </div>
+                <div class="pos-grid" id="pos-grid"></div>
+            </div>
+        </section>
+
+        <!-- ==================== TAB 3: 三大从句 ==================== -->
+        <section id="panel-clauses" class="tab-panel">
+            <div class="card">
+                <div class="section-title">
+                    <div class="section-title-left"><span class="title-bar"></span>三大从句双色骨架</div>
+                </div>
+                <p style="font-size:12px; color:var(--text-secondary); margin-bottom:12px; line-height:1.5;">
+                    图例：<span class="hl-lead">橙色 = 引导词</span> + <span class="hl-clause">天蓝底纹 = 从句骨架</span>
+                </p>
+                <div class="seg-scroll" id="clause-segs">
+                    <button class="seg-btn active" data-clause="noun">名词性从句</button>
+                    <button class="seg-btn" data-clause="attributive">定语从句</button>
+                    <button class="seg-btn" data-clause="adverbial">状语从句 (9类)</button>
+                </div>
+                <div id="clause-container"></div>
+            </div>
+        </section>
+
+        <!-- ==================== TAB 4: 进阶语法 ==================== -->
+        <section id="panel-advanced" class="tab-panel">
+            <!-- 主动 vs 被动语态 -->
+            <div class="card">
+                <div class="section-title">
+                    <div class="section-title-left"><span class="title-bar"></span>主动 vs 被动语态</div>
+                    <span class="badge" style="background:var(--rose-light); color:var(--rose);">be + done</span>
+                </div>
+                <div class="switch-row">
+                    <div class="switch-opt active" id="sw-active" onclick="window.setVoiceMode('active')">主动语态 (Active)</div>
+                    <div class="switch-opt" id="sw-passive" onclick="window.setVoiceMode('passive')">被动语态 (Passive)</div>
+                </div>
+                <div id="voice-list"></div>
+            </div>
+
+            <!-- 非谓语动词三剑客 -->
+            <div class="card">
+                <div class="section-title">
+                    <div class="section-title-left"><span class="title-bar"></span>非谓语动词三剑客</div>
+                </div>
+                <div id="nonfinite-list"></div>
+            </div>
+
+            <!-- 虚拟语气速查 -->
+            <div class="card">
+                <div class="section-title">
+                    <div class="section-title-left"><span class="title-bar"></span>虚拟语气速查 (If 条件句)</div>
+                </div>
+                <p style="font-size:12px; color:var(--text-secondary); margin-bottom:10px;">核心口诀：与事实相反，<strong>时态往过去倒退一步</strong>。</p>
+                <div class="subj-card">
+                    <div style="font-size:13px; font-weight:700; color:var(--indigo); margin-bottom:4px;">1. 与现在事实相反</div>
+                    <div style="font-size:11.5px; font-family:monospace; color:#334155; margin-bottom:6px;">If + did/were, 主语 + would/could + do</div>
+                    <div style="font-size:12.5px; color:var(--text-primary);">If I <b>were</b> you, I <b>would accept</b> it.</div>
+                    <div style="font-size:11.5px; color:var(--text-secondary); margin-top:2px;">如果我是你，我会接受它。</div>
+                </div>
+                <div class="subj-card" style="border-left-color: var(--cyan);">
+                    <div style="font-size:13px; font-weight:700; color:#0284C7; margin-bottom:4px;">2. 与过去事实相反</div>
+                    <div style="font-size:11.5px; font-family:monospace; color:#334155; margin-bottom:6px;">If + had done, 主语 + would + have done</div>
+                    <div style="font-size:12.5px; color:var(--text-primary);">If he <b>had studied</b>, he <b>would have passed</b>.</div>
+                    <div style="font-size:11.5px; color:var(--text-secondary); margin-top:2px;">如果他当时学习了，早就通过了。</div>
+                </div>
+                <div class="subj-card" style="border-left-color: var(--emerald); margin-bottom:0;">
+                    <div style="font-size:13px; font-weight:700; color:#059669; margin-bottom:4px;">3. 与将来事实相反</div>
+                    <div style="font-size:11.5px; font-family:monospace; color:#334155; margin-bottom:6px;">If + should do / were to do, 主语 + would + do</div>
+                    <div style="font-size:12.5px; color:var(--text-primary);">If it <b>should rain</b> tomorrow, we <b>would stay</b> home.</div>
+                    <div style="font-size:11.5px; color:var(--text-secondary); margin-top:2px;">万一明天下雨，我们就待在家。</div>
+                </div>
+            </div>
+        </section>
+
+    </main>
+
+    <!-- ==================== 底部固定毛玻璃 4 栏 Tab Bar ==================== -->
+    <nav class="app-tabbar" role="tablist">
+        <button class="tab-btn active" data-tab="tenses" data-label="12时态时序">
+            <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
+            </svg>
+            <span>12时态</span>
+        </button>
+        <button class="tab-btn" data-tab="basics" data-label="句型与词性">
+            <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10" />
+            </svg>
+            <span>句型词性</span>
+        </button>
+        <button class="tab-btn" data-tab="clauses" data-label="三大从句">
+            <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1" />
+            </svg>
+            <span>三大从句</span>
+        </button>
+        <button class="tab-btn" data-tab="advanced" data-label="进阶语法">
+            <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z" />
+            </svg>
+            <span>进阶语法</span>
+        </button>
+    </nav>
+</div>
+
+<script>
+    /* =========================================================================
+       一、SVG 波浪路径生成器：生成高精度长正弦波，配合 clipPath 实现丝滑流动
+       ========================================================================= */
+    function makeSinePath(yBase, amp, wavelength, xStart, xEnd) {
+        let d = `M ${xStart} ${yBase}`;
+        const half = wavelength / 2;
+        let x = xStart;
+        let up = true;
+        while (x < xEnd) {
+            const cx = x + half / 2;
+            const cy = up ? yBase - amp : yBase + amp;
+            const nx = x + half;
+            d += ` Q ${cx} ${cy} ${nx} ${yBase}`;
+            x = nx;
+            up = !up;
+        }
+        return d;
+    }
+
+    const WAVE_MAIN = makeSinePath(96, 10, 40, -40, 440);
+    const WAVE_SUB  = makeSinePath(96, 6.5, 40, -20, 460);
+
+    /* =========================================================================
+       二、12 核心时态 + 过去将来时 数据与专属 SVG 华丽动画
+       ========================================================================= */
+    const TENSES = {
+        /* 1. 特别强化：现在完成进行时 */
+        'present-perfect-continuous': {
+            name: '现在完成进行时',
+            en: 'Present Perfect Continuous',
+            aspect: '完成进行体',
+            formula: 'have / has been + doing',
+            usage: '从过去某一时刻开始，一直持续不断延续到现在，并且此刻仍在继续（或很可能继续向将来延续），强烈突出“持续的过程”。',
+            markers: ['all morning', 'for 2 hours', 'since 2020', 'lately'],
+            examples: [
+                { en: 'It <b>has been raining</b> all morning.', cn: '整个上午一直在下雨。（现在还在下，且可能继续）' },
+                { en: 'I <b>have been learning</b> English for five years.', cn: '我已经持续学了五年英语了。（并且还在学）' }
+            ],
+            svg: () => `
+                <!-- 1) 过去起点发光锚点 + 扩散波纹 -->
+                <circle cx="96" cy="96" r="6" fill="none" stroke="#4F46E5" class="svg-ripple-1" />
+                <circle cx="96" cy="96" r="5" fill="#4F46E5" stroke="#FFFFFF" stroke-width="2" filter="url(#glow-soft)" />
+                <line x1="96" y1="102" x2="96" y2="130" stroke="#4F46E5" stroke-width="1.5" stroke-dasharray="3 2" opacity="0.7" />
+
+                <!-- 2) 过去起点 → 现在 NOW：双层流光渐变正弦波浪带 + 持续向右平移动画 -->
+                <rect x="96" y="82" width="114" height="28" rx="14" fill="url(#grad-flow-soft)" />
+                <g clip-path="url(#clip-past-to-now)">
+                    <path d="${WAVE_SUB}" fill="none" stroke="#06B6D4" stroke-width="2.2" opacity="0.45" class="svg-wave-flow-slow" />
+                    <path d="${WAVE_MAIN}" fill="none" stroke="url(#grad-flow)" stroke-width="3.6" stroke-linecap="round" filter="url(#glow-soft)" class="svg-wave-flow-fast" />
+                </g>
+
+                <!-- 多个发光微粒沿波浪从过去持续滑向现在 -->
+                <path id="ppc-track" d="M 96 96 Q 116 84 136 96 T 176 96 T 210 96" fill="none" stroke="none" />
+                <circle r="3.5" fill="#FFFFFF" stroke="#06B6D4" stroke-width="1.5" filter="url(#glow-strong)">
+                    <animateMotion dur="1.8s" repeatCount="indefinite"><mpath href="#ppc-track"/></animateMotion>
+                </circle>
+                <circle r="3" fill="#34D399" filter="url(#glow-soft)">
+                    <animateMotion dur="1.8s" begin="0.6s" repeatCount="indefinite"><mpath href="#ppc-track"/></animateMotion>
+                </circle>
+                <circle r="2.8" fill="#818CF8" filter="url(#glow-soft)">
+                    <animateMotion dur="1.8s" begin="1.2s" repeatCount="indefinite"><mpath href="#ppc-track"/></animateMotion>
+                </circle>
+
+                <!-- 3) 到达 NOW 节点：强烈双层脉冲光环 -->
+                <circle cx="210" cy="96" r="6" fill="none" stroke="#10B981" class="svg-ripple-1" />
+                <circle cx="210" cy="96" r="6" fill="none" stroke="#06B6D4" class="svg-ripple-2" />
+                <circle cx="210" cy="96" r="6.5" fill="#10B981" stroke="#FFFFFF" stroke-width="2" filter="url(#glow-strong)" />
+
+                <!-- 4) 越过 NOW 向将来延伸：动态流动渐变虚线波浪 + 闪烁前行箭头 -->
+                <path d="M 216 96 Q 236 86 256 96 T 296 96" fill="none" stroke="url(#grad-future-fade)" stroke-width="3" stroke-dasharray="6 5" stroke-linecap="round" class="svg-dash-flow" />
+                <g class="svg-arrow-blink">
+                    <path d="M 294 90 L 304 96 L 294 102" fill="none" stroke="#10B981" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" />
+                    <path d="M 303 91 L 311 96 L 303 101" fill="none" stroke="#06B6D4" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" opacity="0.7" />
+                </g>
+
+                <!-- 顶部清晰语义胶囊标签 -->
+                <rect x="78" y="24" width="264" height="24" rx="12" fill="#FFFFFF" stroke="#BAE6FD" stroke-width="1" />
+                <text x="210" y="40" fill="#0F766E" font-size="11" font-weight="700" text-anchor="middle">过去开始 → 持续至今 → 可能继续</text>
+            `
+        },
+
+        /* 2. 过去完成进行时 */
+        'past-perfect-continuous': {
+            name: '过去完成进行时',
+            en: 'Past Perfect Continuous',
+            aspect: '完成进行体',
+            formula: 'had been + doing',
+            usage: '在过去某一基准时间点之前，动作已经持续进行了很长一段时间，且在该过去时间点可能仍在继续。',
+            markers: ['for 2 hours before...', 'all day until...', 'by the time + 过去时'],
+            examples: [
+                { en: 'He was tired because he <b>had been working</b> all day.', cn: '他当时很累，因为他一整天都在工作。' },
+                { en: 'They <b>had been waiting</b> for 30 minutes before the bus arrived.', cn: '公交车来之前，他们已经一直在等了半小时。' }
+            ],
+            svg: () => `
+                <circle cx="48" cy="96" r="4.5" fill="#4F46E5" stroke="#fff" stroke-width="1.5" />
+                <rect x="48" y="83" width="82" height="26" rx="13" fill="url(#grad-flow-soft)" />
+                <g clip-path="url(#clip-past-past-to-past)">
+                    <path d="${WAVE_MAIN}" fill="none" stroke="url(#grad-flow)" stroke-width="3.2" filter="url(#glow-soft)" class="svg-wave-flow-fast" />
+                </g>
+                <path id="papc-track" d="M 48 96 Q 70 85 90 96 T 130 96" fill="none" />
+                <circle r="3.2" fill="#FFFFFF" stroke="#4F46E5" stroke-width="1.5">
+                    <animateMotion dur="1.5s" repeatCount="indefinite"><mpath href="#papc-track"/></animateMotion>
+                </circle>
+                <circle cx="130" cy="96" r="6" fill="none" stroke="#F59E0B" class="svg-ripple-1" />
+                <circle cx="130" cy="96" r="5.5" fill="#F59E0B" stroke="#fff" stroke-width="2" />
+                <line x1="130" y1="102" x2="130" y2="130" stroke="#F59E0B" stroke-width="1.5" stroke-dasharray="3 2" />
+                <path d="M 136 96 L 164 96" fill="none" stroke="#F59E0B" stroke-width="2.2" stroke-dasharray="4 4" class="svg-dash-flow" />
+                <rect x="64" y="24" width="212" height="24" rx="12" fill="#FFFFFF" stroke="#E0E7FF" />
+                <text x="170" y="40" fill="#4338CA" font-size="11" font-weight="700" text-anchor="middle">过去的过去 → 持续至过去某点</text>
+            `
+        },
+
+        /* 3. 将来完成进行时 */
+        'future-perfect-continuous': {
+            name: '将来完成进行时',
+            en: 'Future Perfect Continuous',
+            aspect: '完成进行体',
+            formula: 'will have been + doing',
+            usage: '表示动作从过去或现在开始，一直持续到将来某一时间点，并强调到那时为止已经持续的时长。',
+            markers: ['by next year... for 10 years', 'by 5 pm tomorrow'],
+            examples: [
+                { en: 'By next month, I <b>will have been living</b> here for 5 years.', cn: '到下个月为止，我就已经在这里住满5年了。' }
+            ],
+            svg: () => `
+                <circle cx="210" cy="96" r="5" fill="#4F46E5" stroke="#fff" stroke-width="1.8" />
+                <rect x="210" y="83" width="114" height="26" rx="13" fill="url(#grad-flow-soft)" />
+                <g clip-path="url(#clip-now-to-future)">
+                    <path d="${WAVE_MAIN}" fill="none" stroke="url(#grad-flow)" stroke-width="3.2" filter="url(#glow-soft)" class="svg-wave-flow-fast" />
+                </g>
+                <path id="fpc-track" d="M 210 96 Q 235 85 260 96 T 324 96" fill="none" />
+                <circle r="3.2" fill="#FFFFFF" stroke="#10B981" stroke-width="1.5">
+                    <animateMotion dur="1.7s" repeatCount="indefinite"><mpath href="#fpc-track"/></animateMotion>
+                </circle>
+                <circle cx="324" cy="96" r="6" fill="none" stroke="#10B981" class="svg-ripple-1" />
+                <circle cx="324" cy="96" r="5.5" fill="#10B981" stroke="#fff" stroke-width="2" />
+                <path d="M 330 96 L 360 96" fill="none" stroke="#10B981" stroke-width="2.2" stroke-dasharray="4 4" class="svg-dash-flow" />
+                <rect x="135" y="24" width="225" height="24" rx="12" fill="#FFFFFF" stroke="#BAE6FD" />
+                <text x="247" y="40" fill="#0F766E" font-size="11" font-weight="700" text-anchor="middle">持续推进 → 至将来某点满一定时长</text>
+            `
+        },
+
+        /* 4. 现在完成时 */
+        'present-perfect': {
+            name: '现在完成时',
+            en: 'Present Perfect',
+            aspect: '完成体',
+            formula: 'have / has + done',
+            usage: '强调过去发生的动作对“现在”造成的结果或影响，或从过去延续至今的状态。',
+            markers: ['already', 'yet', 'ever', 'since...', 'for 3 years'],
+            examples: [
+                { en: 'I <b>have lost</b> my key, so I can\'t get in.', cn: '我把钥匙丢了，所以现在进不去。（强调对现在的影响）' },
+                { en: 'She <b>has lived</b> in Shanghai since 2019.', cn: '她从2019年起就一直住在上海。' }
+            ],
+            svg: () => `
+                <circle cx="110" cy="130" r="5.5" fill="#4F46E5" stroke="#fff" stroke-width="2" />
+                <path id="pp-arc" d="M 110 124 Q 160 52 206 122" fill="none" stroke="url(#grad-flow)" stroke-width="3.5" stroke-linecap="round" filter="url(#glow-soft)" class="svg-draw" />
+                <circle r="4.5" fill="#10B981" stroke="#fff" stroke-width="1.5" filter="url(#glow-strong)">
+                    <animateMotion dur="1.6s" repeatCount="indefinite"><mpath href="#pp-arc"/></animateMotion>
+                </circle>
+                <circle cx="210" cy="130" r="6" fill="none" stroke="#10B981" class="svg-ripple-1" />
+                <rect x="92" y="24" width="216" height="24" rx="12" fill="#FFFFFF" stroke="#A7F3D0" />
+                <text x="200" y="40" fill="#047857" font-size="11" font-weight="700" text-anchor="middle">过去动作完成 → 对现在产生影响</text>
+            `
+        },
+
+        /* 5. 过去完成时 */
+        'past-perfect': {
+            name: '过去完成时',
+            en: 'Past Perfect',
+            aspect: '完成体',
+            formula: 'had + done',
+            usage: '即“过去的过去”：表示在过去某一时间点或动作之前就已经完成的动作。',
+            markers: ['by the time...', 'before + 过去时', 'by 2015'],
+            examples: [
+                { en: 'The train <b>had left</b> before I arrived.', cn: '在我到达之前，火车就已经开走了。' }
+            ],
+            svg: () => `
+                <circle cx="52" cy="130" r="5.5" fill="#4F46E5" stroke="#fff" stroke-width="2" />
+                <path id="pap-arc" d="M 52 124 Q 90 60 126 122" fill="none" stroke="url(#grad-flow)" stroke-width="3.2" stroke-linecap="round" class="svg-draw" />
+                <circle r="4" fill="#10B981" stroke="#fff" stroke-width="1.5">
+                    <animateMotion dur="1.5s" repeatCount="indefinite"><mpath href="#pap-arc"/></animateMotion>
+                </circle>
+                <circle cx="130" cy="130" r="6" fill="none" stroke="#F59E0B" class="svg-ripple-1" />
+                <circle cx="130" cy="130" r="5" fill="#F59E0B" stroke="#fff" stroke-width="1.5" />
+                <rect x="46" y="24" width="196" height="24" rx="12" fill="#FFFFFF" stroke="#E0E7FF" />
+                <text x="144" y="40" fill="#4338CA" font-size="11" font-weight="700" text-anchor="middle">过去的过去 → 在过去某点前完成</text>
+            `
+        },
+
+        /* 6. 将来完成时 */
+        'future-perfect': {
+            name: '将来完成时',
+            en: 'Future Perfect',
+            aspect: '完成体',
+            formula: 'will have + done',
+            usage: '表示在将来某一截止时间点之前将会已经完成的动作。',
+            markers: ['by next week', 'by the end of...', 'before 2030'],
+            examples: [
+                { en: 'We <b>will have finished</b> the project by Friday.', cn: '到周五为止，我们将已经完成这个项目。' }
+            ],
+            svg: () => `
+                <path id="fp-arc" d="M 210 124 Q 260 52 306 122" fill="none" stroke="url(#grad-flow)" stroke-width="3.2" stroke-dasharray="6 4" stroke-linecap="round" class="svg-dash-flow" />
+                <circle r="4.5" fill="#06B6D4" stroke="#fff" stroke-width="1.5">
+                    <animateMotion dur="1.7s" repeatCount="indefinite"><mpath href="#fp-arc"/></animateMotion>
+                </circle>
+                <circle cx="310" cy="130" r="6" fill="none" stroke="#10B981" class="svg-ripple-1" />
+                <circle cx="310" cy="130" r="5.5" fill="#10B981" stroke="#fff" stroke-width="2" />
+                <rect x="150" y="24" width="212" height="24" rx="12" fill="#FFFFFF" stroke="#A7F3D0" />
+                <text x="256" y="40" fill="#047857" font-size="11" font-weight="700" text-anchor="middle">在将来截止点之前 → 已经完成</text>
+            `
+        },
+
+        /* 7. 现在进行时 */
+        'present-continuous': {
+            name: '现在进行时',
+            en: 'Present Continuous',
+            aspect: '进行体',
+            formula: 'am / is / are + doing',
+            usage: '表示说话此刻正在进行的动作，或现阶段正在持续的临时状态。',
+            markers: ['now', 'right now', 'at the moment', 'Look!'],
+            examples: [
+                { en: 'They <b>are discussing</b> the plan right now.', cn: '他们此刻正在讨论这个计划。' }
+            ],
+            svg: () => `
+                <rect x="164" y="83" width="92" height="26" rx="13" fill="url(#grad-flow-soft)" />
+                <g clip-path="url(#clip-around-now)">
+                    <path d="${WAVE_MAIN}" fill="none" stroke="#06B6D4" stroke-width="3.4" filter="url(#glow-soft)" class="svg-wave-flow-fast" />
+                </g>
+                <circle cx="210" cy="96" r="6.5" fill="#06B6D4" stroke="#fff" stroke-width="2" class="svg-bob" filter="url(#glow-soft)" />
+                <rect x="128" y="24" width="164" height="24" rx="12" fill="#FFFFFF" stroke="#BAE6FD" />
+                <text x="210" y="40" fill="#0369A1" font-size="11" font-weight="700" text-anchor="middle">此刻正在持续进行中</text>
+            `
+        },
+
+        /* 8. 过去进行时 */
+        'past-continuous': {
+            name: '过去进行时',
+            en: 'Past Continuous',
+            aspect: '进行体',
+            formula: 'was / were + doing',
+            usage: '表示过去某一具体时刻或某段时间内正在进行的动作（常作背景动作）。',
+            markers: ['at 8 pm yesterday', 'when...', 'while...'],
+            examples: [
+                { en: 'I <b>was cooking</b> when the phone rang.', cn: '电话响的时候，我正在做饭。' }
+            ],
+            svg: () => `
+                <rect x="64" y="83" width="92" height="26" rx="13" fill="url(#grad-flow-soft)" />
+                <g clip-path="url(#clip-around-past)">
+                    <path d="${WAVE_MAIN}" fill="none" stroke="#06B6D4" stroke-width="3.2" filter="url(#glow-soft)" class="svg-wave-flow-fast" />
+                </g>
+                <circle cx="110" cy="96" r="6" fill="#06B6D4" stroke="#fff" stroke-width="2" class="svg-bob" />
+                <rect x="44" y="24" width="164" height="24" rx="12" fill="#FFFFFF" stroke="#BAE6FD" />
+                <text x="126" y="40" fill="#0369A1" font-size="11" font-weight="700" text-anchor="middle">过去某一刻正在进行</text>
+            `
+        },
+
+        /* 9. 将来进行时 */
+        'future-continuous': {
+            name: '将来进行时',
+            en: 'Future Continuous',
+            aspect: '进行体',
+            formula: 'will be + doing',
+            usage: '表示将来某一具体时刻或某段时间内将会正在进行的动作。',
+            markers: ['at this time tomorrow', 'at 10 am next Monday'],
+            examples: [
+                { en: 'At this time tomorrow, I <b>will be flying</b> to Tokyo.', cn: '明天这个时候，我将正在飞往东京。' }
+            ],
+            svg: () => `
+                <rect x="264" y="83" width="92" height="26" rx="13" fill="url(#grad-flow-soft)" />
+                <g clip-path="url(#clip-around-future)">
+                    <path d="${WAVE_MAIN}" fill="none" stroke="#06B6D4" stroke-width="3.2" filter="url(#glow-soft)" class="svg-wave-flow-fast" />
+                </g>
+                <circle cx="310" cy="96" r="6" fill="#06B6D4" stroke="#fff" stroke-width="2" class="svg-bob" />
+                <rect x="214" y="24" width="164" height="24" rx="12" fill="#FFFFFF" stroke="#BAE6FD" />
+                <text x="296" y="40" fill="#0369A1" font-size="11" font-weight="700" text-anchor="middle">将来某一刻正在进行</text>
+            `
+        },
+
+        /* 10. 一般现在时 */
+        'simple-present': {
+            name: '一般现在时',
+            en: 'Simple Present',
+            aspect: '一般体',
+            formula: 'do / does (第三人称单数)',
+            usage: '表示经常性、习惯性的动作，客观真理或当前稳定的状态。',
+            markers: ['always', 'usually', 'every day', 'often'],
+            examples: [
+                { en: 'The earth <b>moves</b> around the sun.', cn: '地球绕着太阳转。（客观真理）' },
+                { en: 'I <b>drink</b> coffee every morning.', cn: '我每天早上都喝咖啡。（日常习惯）' }
+            ],
+            svg: () => `
+                <line x1="65" y1="96" x2="355" y2="96" stroke="#F59E0B" stroke-width="2" stroke-dasharray="5 5" class="svg-dash-flow" />
+                <circle cx="90" cy="96" r="5" fill="#F59E0B" class="svg-rhythm" style="animation-delay:0s" />
+                <circle cx="150" cy="96" r="5" fill="#F59E0B" class="svg-rhythm" style="animation-delay:0.3s" />
+                <circle cx="210" cy="96" r="6.5" fill="#F59E0B" stroke="#fff" stroke-width="2" class="svg-rhythm" style="animation-delay:0.6s" />
+                <circle cx="270" cy="96" r="5" fill="#F59E0B" class="svg-rhythm" style="animation-delay:0.9s" />
+                <circle cx="330" cy="96" r="5" fill="#F59E0B" class="svg-rhythm" style="animation-delay:1.2s" />
+                <rect x="95" y="24" width="230" height="24" rx="12" fill="#FFFFFF" stroke="#FDE68A" />
+                <text x="210" y="40" fill="#B45309" font-size="11" font-weight="700" text-anchor="middle">规律重复 / 习惯 / 永恒客观真理</text>
+            `
+        },
+
+        /* 11. 一般过去时 */
+        'simple-past': {
+            name: '一般过去时',
+            en: 'Simple Past',
+            aspect: '一般体',
+            formula: 'did (动词过去式)',
+            usage: '表示在过去某个确定时间发生的动作或状态，动作已经结束。',
+            markers: ['yesterday', 'last week', '2 days ago', 'in 2020'],
+            examples: [
+                { en: 'She <b>visited</b> Paris last summer.', cn: '她去年夏天去过巴黎。' }
+            ],
+            svg: () => `
+                <circle cx="110" cy="130" r="6" fill="none" stroke="#F59E0B" class="svg-ripple-1" />
+                <circle cx="110" cy="130" r="6" fill="none" stroke="#EF4444" class="svg-ripple-2" />
+                <circle cx="110" cy="130" r="6.5" fill="#F59E0B" stroke="#fff" stroke-width="2" filter="url(#glow-soft)" />
+                <line x1="110" y1="120" x2="110" y2="62" stroke="#F59E0B" stroke-width="2" class="svg-draw" />
+                <rect x="36" y="24" width="166" height="24" rx="12" fill="#FFFFFF" stroke="#FDE68A" />
+                <text x="119" y="40" fill="#B45309" font-size="11" font-weight="700" text-anchor="middle">过去某点精准发生并结束</text>
+            `
+        },
+
+        /* 12. 一般将来时 */
+        'simple-future': {
+            name: '一般将来时',
+            en: 'Simple Future',
+            aspect: '一般体',
+            formula: 'will do / be going to do',
+            usage: '表示将来某个时间要发生的动作、计划、打算或对将来的预测。',
+            markers: ['tomorrow', 'next year', 'soon', 'in the future'],
+            examples: [
+                { en: 'We <b>will launch</b> the app next Monday.', cn: '我们下周一将发布这款应用。' }
+            ],
+            svg: () => `
+                <path id="sf-arc" d="M 210 124 Q 260 55 306 122" fill="none" stroke="url(#grad-amber)" stroke-width="3" stroke-dasharray="6 4" class="svg-dash-flow" />
+                <circle r="4.5" fill="#F59E0B" stroke="#fff" stroke-width="1.5" filter="url(#glow-soft)">
+                    <animateMotion dur="1.6s" repeatCount="indefinite"><mpath href="#sf-arc"/></animateMotion>
+                </circle>
+                <circle cx="310" cy="130" r="6" fill="none" stroke="#F59E0B" class="svg-ripple-1" />
+                <circle cx="310" cy="130" r="6" fill="#F59E0B" stroke="#fff" stroke-width="2" />
+                <rect x="194" y="24" width="168" height="24" rx="12" fill="#FFFFFF" stroke="#FDE68A" />
+                <text x="278" y="40" fill="#B45309" font-size="11" font-weight="700" text-anchor="middle">从现在指向将来的动作</text>
+            `
+        },
+
+        /* 13. 过去将来时 */
+        'past-future': {
+            name: '过去将来时',
+            en: 'Past Future',
+            aspect: '一般体',
+            formula: 'would do / was(were) going to do',
+            usage: '立足于“过去”的某个时间点，看当时将要发生的动作（常用于宾语从句）。',
+            markers: ['he said (that)...', 'the next day', 'soon after'],
+            examples: [
+                { en: 'He said he <b>would call</b> me back.', cn: '他当时说他会给我回电话。' }
+            ],
+            svg: () => `
+                <circle cx="84" cy="130" r="5" fill="#64748B" stroke="#fff" stroke-width="1.5" />
+                <path id="pf-arc" d="M 88 124 Q 124 62 158 122" fill="none" stroke="url(#grad-amber)" stroke-width="3" stroke-dasharray="5 4" class="svg-dash-flow" />
+                <circle r="4" fill="#F59E0B" stroke="#fff" stroke-width="1.5">
+                    <animateMotion dur="1.5s" repeatCount="indefinite"><mpath href="#pf-arc"/></animateMotion>
+                </circle>
+                <circle cx="162" cy="130" r="6" fill="none" stroke="#F59E0B" class="svg-ripple-1" />
+                <circle cx="162" cy="130" r="5.5" fill="#F59E0B" stroke="#fff" stroke-width="2" />
+                <rect x="46" y="24" width="168" height="24" rx="12" fill="#FFFFFF" stroke="#FDE68A" />
+                <text x="130" y="40" fill="#B45309" font-size="11" font-weight="700" text-anchor="middle">立足过去 → 看当时的将来</text>
+            `
+        }
+    };
+
+    const MATRIX_ROWS = [
+        { label: '一般', ids: ['simple-past', 'simple-present', 'simple-future'], short: ['一般过去', '一般现在', '一般将来'] },
+        { label: '进行', ids: ['past-continuous', 'present-continuous', 'future-continuous'], short: ['过去进行', '现在进行', '将来进行'] },
+        { label: '完成', ids: ['past-perfect', 'present-perfect', 'future-perfect'], short: ['过去完成', '现在完成', '将来完成'] },
+        { label: '完成进行', ids: ['past-perfect-continuous', 'present-perfect-continuous', 'future-perfect-continuous'], short: ['过去完进', '现在完进', '将来完进'] }
+    ];
+
+    /* =========================================================================
+       三、其余模块数据：五大句型 / 八大词性 / 三大从句 / 进阶语法
+       ========================================================================= */
+    const PATTERNS = [
+        {
+            id: 'SV', label: 'SV 主谓', desc: '不及物动词 (vi.) 意思完整，无需宾语。',
+            parts: [
+                { w: 'Birds', r: '主语 S', bg: '#DBEAFE', c: '#1E40AF' },
+                { w: 'fly', r: '谓语 V', bg: '#FFE4E6', c: '#BE123C' },
+                { w: 'in the sky.', r: '状语', bg: '#F1F5F9', c: '#475569' }
+            ],
+            cn: '鸟儿在天空中飞翔。'
+        },
+        {
+            id: 'SVP', label: 'SVP 主系表', desc: '系动词 (be/feel/look/smell) 连接主语与表语。',
+            parts: [
+                { w: 'The coffee', r: '主语 S', bg: '#DBEAFE', c: '#1E40AF' },
+                { w: 'smells', r: '系动词 V', bg: '#FFE4E6', c: '#BE123C' },
+                { w: 'wonderful.', r: '表语 P', bg: '#F3E8FF', c: '#6B21A8' }
+            ],
+            cn: '这杯咖啡闻起来真香。'
+        },
+        {
+            id: 'SVO', label: 'SVO 主谓宾', desc: '最常见句型，及物动词后接动作承受者（宾语）。',
+            parts: [
+                { w: 'She', r: '主语 S', bg: '#DBEAFE', c: '#1E40AF' },
+                { w: 'loves', r: '谓语 V', bg: '#FFE4E6', c: '#BE123C' },
+                { w: 'classical music.', r: '宾语 O', bg: '#D1FAE5', c: '#065F46' }
+            ],
+            cn: '她喜欢古典音乐。'
+        },
+        {
+            id: 'SVOO', label: 'SVOO 双宾', desc: '“人”为间接宾语，“物”为直接宾语。',
+            parts: [
+                { w: 'Dad', r: '主语 S', bg: '#DBEAFE', c: '#1E40AF' },
+                { w: 'bought', r: '谓语 V', bg: '#FFE4E6', c: '#BE123C' },
+                { w: 'me', r: '间宾 O', bg: '#D1FAE5', c: '#065F46' },
+                { w: 'a laptop.', r: '直宾 O', bg: '#CCFBF1', c: '#115E59' }
+            ],
+            cn: '爸爸给我买了一台笔记本电脑。'
+        },
+        {
+            id: 'SVOC', label: 'SVOC 宾补', desc: '宾语补足语用来补充说明宾语的状态或动作。',
+            parts: [
+                { w: 'The news', r: '主语 S', bg: '#DBEAFE', c: '#1E40AF' },
+                { w: 'made', r: '谓语 V', bg: '#FFE4E6', c: '#BE123C' },
+                { w: 'everyone', r: '宾语 O', bg: '#D1FAE5', c: '#065F46' },
+                { w: 'excited.', r: '宾补 C', bg: '#FEF3C7', c: '#92400E' }
+            ],
+            cn: '这个消息让每个人都很兴奋。'
+        }
+    ];
+
+    const POS_LIST = [
+        { abbr: 'n.', name: '名词', short: '人、事物、地点或概念', ex: 'The <b>sun</b> rises in the <b>east</b>.', cn: '太阳从东方升起。' },
+        { abbr: 'v.', name: '动词', short: '动作或状态，句子核心', ex: 'She <b>speaks</b> English well.', cn: '她英语说得很好。' },
+        { abbr: 'adj.', name: '形容词', short: '修饰名词，表性质特征', ex: 'A <b>beautiful</b> morning.', cn: '一个美好的早晨。' },
+        { abbr: 'adv.', name: '副词', short: '修饰动词、形容词或全句', ex: 'He runs very <b>quickly</b>.', cn: '他跑得非常快。' },
+        { abbr: 'pron.', name: '代词', short: '代替名词，避免重复', ex: '<b>They</b> gave <b>me</b> a book.', cn: '他们给了我一本书。' },
+        { abbr: 'prep.', name: '介词', short: '表名词与其他词的关系', ex: 'The cat is <b>under</b> the chair.', cn: '猫在椅子下面。' },
+        { abbr: 'conj.', name: '连词', short: '连接单词、短语或从句', ex: 'I like tea <b>and</b> coffee.', cn: '我喜欢茶和咖啡。' },
+        { abbr: 'art.', name: '冠词', short: '泛指(a/an)或特指(the)', ex: '<b>The</b> dog is very cute.', cn: '那只狗很可爱。' }
+    ];
+
+    const CLAUSES_HTML = {
+        noun: `
+            <div class="clause-card">
+                <div class="clause-tag"><span>主语从句</span><span>作主语</span></div>
+                <div class="clause-sent"><span class="hl-lead">What</span><span class="hl-clause">he said</span> surprised everyone.</div>
+                <div class="clause-cn">他所说的话让所有人都很惊讶。</div>
+            </div>
+            <div class="clause-card">
+                <div class="clause-tag"><span>宾语从句</span><span>位于动词后</span></div>
+                <div class="clause-sent">I don't know <span class="hl-lead">whether</span><span class="hl-clause">she will come</span>.</div>
+                <div class="clause-cn">我不知道她是否会来。</div>
+            </div>
+            <div class="clause-card">
+                <div class="clause-tag"><span>表语从句</span><span>位于系动词后</span></div>
+                <div class="clause-sent">The truth is <span class="hl-lead">that</span><span class="hl-clause">we need practice</span>.</div>
+                <div class="clause-cn">事实是我们需要练习。</div>
+            </div>
+            <div class="clause-card" style="margin-bottom:0">
+                <div class="clause-tag"><span>同位语从句</span><span>解释抽象名词</span></div>
+                <div class="clause-sent">The news <span class="hl-lead">that</span><span class="hl-clause">our team won</span> spread fast.</div>
+                <div class="clause-cn">我们队赢了的消息传得很快。</div>
+            </div>
+        `,
+        attributive: `
+            <div class="clause-card">
+                <div class="clause-tag"><span>限制性定语从句</span><span>无逗号 · 不可或缺</span></div>
+                <div class="clause-sent">The girl <span class="hl-lead">who</span><span class="hl-clause">is wearing red</span> is my sister.</div>
+                <div class="clause-cn">穿红衣服的那个女孩是我妹妹。</div>
+            </div>
+            <div class="clause-card">
+                <div class="clause-tag"><span>非限制性定语从句</span><span>有逗号 · 不可用 that</span></div>
+                <div class="clause-sent">My sister, <span class="hl-lead">who</span><span class="hl-clause">lives in London</span>, is a doctor.</div>
+                <div class="clause-cn">我妹妹住在伦敦，她是一名医生。</div>
+            </div>
+            <div class="clause-card" style="background:#FFFBEB; border-color:#FDE68A; margin-bottom:0">
+                <div class="clause-tag" style="color:#B45309"><span>关系词速记</span><span>代词 vs 副词</span></div>
+                <div style="font-size:12px; color:#78350F; line-height:1.65;">
+                    • <b>关系代词</b> (作主/宾/定)：<b>who/whom</b>(人)、<b>which</b>(物)、<b>that</b>(人/物)、<b>whose</b>(……的)<br>
+                    • <b>关系副词</b> (作状语)：<b>when</b>(时间)、<b>where</b>(地点)、<b>why</b>(原因)
+                </div>
+            </div>
+        `,
+        adverbial: [
+            { t: '1. 时间', w: 'when, while, until', s: 'Call me <span class="hl-lead">when</span><span class="hl-clause">you arrive</span>.', c: '你到了就给我打电话。' },
+            { t: '2. 地点', w: 'where, wherever', s: 'Sit <span class="hl-lead">wherever</span><span class="hl-clause">you like</span>.', c: '你喜欢坐哪儿就坐哪儿。' },
+            { t: '3. 原因', w: 'because, since, as', s: 'He stayed home <span class="hl-lead">because</span><span class="hl-clause">he was ill</span>.', c: '他待在家是因为生病了。' },
+            { t: '4. 条件', w: 'if, unless, as long as', s: '<span class="hl-lead">If</span><span class="hl-clause">it rains</span>, we will stay home.', c: '如果下雨，我们就待在家。' },
+            { t: '5. 让步', w: 'although, though, even if', s: '<span class="hl-lead">Although</span><span class="hl-clause">he is young</span>, he is wise.', c: '虽然他年轻，但很有智慧。' },
+            { t: '6. 目的', w: 'so that, in order that', s: 'Speak up <span class="hl-lead">so that</span><span class="hl-clause">we can hear</span>.', c: '大声点以便我们能听见。' },
+            { t: '7. 结果', w: 'so...that, such...that', s: 'It was <span class="hl-lead">so</span> cold <span class="hl-lead">that</span><span class="hl-clause">the lake froze</span>.', c: '天太冷了，湖面都结冰了。' },
+            { t: '8. 比较', w: 'than, as...as', s: 'She runs faster <span class="hl-lead">than</span><span class="hl-clause">I do</span>.', c: '她跑得比我快。' },
+            { t: '9. 方式', w: 'as, as if, as though', s: 'Do <span class="hl-lead">as</span><span class="hl-clause">the Romans do</span>.', c: '入乡随俗。' }
+        ].map(x => `
+            <div class="clause-card">
+                <div class="clause-tag"><span>${x.t}状语从句</span><span style="font-family:monospace; color:var(--text-muted)">${x.w}</span></div>
+                <div class="clause-sent">${x.s}</div>
+                <div class="clause-cn">${x.c}</div>
+            </div>
+        `).join('')
+    };
+
+    const VOICES = [
+        { t: '一般现在时', f: 'am/is/are + done', a: 'People <b>speak</b> English worldwide.', p: 'English <b>is spoken</b> worldwide.' },
+        { t: '一般过去时', f: 'was/were + done', a: 'Bell <b>invented</b> the phone.', p: 'The phone <b>was invented</b> by Bell.' },
+        { t: '一般将来时', f: 'will be + done', a: 'They <b>will build</b> a bridge.', p: 'A bridge <b>will be built</b>.' },
+        { t: '现在进行时', f: 'is/are being + done', a: 'They <b>are repairing</b> the road.', p: 'The road <b>is being repaired</b>.' },
+        { t: '现在完成时', f: 'has/have been + done', a: 'We <b>have finished</b> the task.', p: 'The task <b>has been finished</b>.' },
+        { t: '含情态动词', f: 'must/can be + done', a: 'You <b>must finish</b> it today.', p: 'It <b>must be finished</b> today.' }
+    ];
+
+    const NONFINITE = [
+        { tag: 'to do', title: '不定式', bg: '#EFF6FF', border: '#BFDBFE', color: '#1D4ED8', desc: '表目的、将来、尚未发生的动作。', ex: 'I came here <b>to learn</b> English.', cn: '我来这里是为了学英语。' },
+        { tag: 'doing', title: '现在分词 / 动名词', bg: '#ECFDF5', border: '#A7F3D0', color: '#047857', desc: '表主动、正在进行，或作名词使用。', ex: '<b>Reading</b> books makes me happy.', cn: '读书使我快乐。' },
+        { tag: 'done', title: '过去分词', bg: '#FFFBEB', border: '#FDE68A', color: '#B45309', desc: '表被动、已经完成的状态。', ex: 'The <b>broken</b> cup is on the table.', cn: '那个破了的杯子在桌子上。' }
+    ];
+
+    /* =========================================================================
+       四、状态控制与交互渲染
+       ========================================================================= */
+    let currentTenseId = 'present-perfect-continuous';
+    let currentVoiceMode = 'active';
+
+    // 1. 渲染时态矩阵与详情
+    function selectTense(id) {
+        currentTenseId = id;
+        const t = TENSES[id];
+        if (!t) return;
+
+        // 更新舞台标题
+        document.getElementById('stage-cn').textContent = t.name;
+        document.getElementById('stage-en').textContent = t.en;
+        document.getElementById('stage-aspect').textContent = t.aspect;
+
+        // 强制清空并重新注入 SVG 图层，确保每次点击都重新触发入场动画
+        const layer = document.getElementById('tense-dynamic-layer');
+        layer.innerHTML = '';
+        requestAnimationFrame(() => {
+            layer.innerHTML = t.svg();
+        });
+
+        // 更新矩阵按钮高亮
+        document.querySelectorAll('.tense-btn').forEach(btn => {
+            btn.classList.toggle('active', btn.dataset.id === id);
+        });
+        document.getElementById('btn-past-future').classList.toggle('active', id === 'past-future');
+
+        // 更新详情卡片
+        document.getElementById('tense-detail-card').innerHTML = `
+            <div style="animation: panelIn 0.28s ease;">
+                <div class="formula-box">${t.formula}</div>
+                <p class="usage-text">${t.usage}</p>
+                <div class="markers-wrap">
+                    ${t.markers.map(m => `<span class="marker-chip">${m}</span>`).join('')}
+                </div>
+                ${t.examples.map(ex => `
+                    <div class="example-item">
+                        <div class="example-en">${ex.en}</div>
+                        <div class="example-cn">${ex.cn}</div>
+                    </div>
+                `).join('')}
+            </div>
+        `;
+    }
+    window.selectTense = selectTense;
+
+    function initTenseMatrix() {
+        const container = document.getElementById('tense-matrix-rows');
+        container.innerHTML = MATRIX_ROWS.map(row => `
+            <div class="matrix-row">
+                <div class="matrix-row-label">${row.label}</div>
+                ${row.ids.map((id, idx) => `
+                    <button class="tense-btn" data-id="${id}" onclick="window.selectTense('${id}')">${row.short[idx]}</button>
+                `).join('')}
+            </div>
+        `).join('');
+
+        document.getElementById('replay-btn').addEventListener('click', () => {
+            selectTense(currentTenseId);
+        });
+
+        // 默认选中“现在完成进行时”
+        selectTense('present-perfect-continuous');
+    }
+
+    // 2. 渲染五大句型与八大词性
+    function selectPattern(id) {
+        const p = PATTERNS.find(x => x.id === id);
+        document.getElementById('pattern-segs').innerHTML = PATTERNS.map(item => `
+            <button class="seg-btn ${item.id === id ? 'active' : ''}" onclick="window.selectPattern('${item.id}')">${item.label}</button>
+        `).join('');
+
+        document.getElementById('pattern-content').innerHTML = `
+            <p style="font-size:12.5px; color:var(--text-secondary); margin-bottom:4px;">${p.desc}</p>
+            <div class="pattern-blocks">
+                ${p.parts.map((part, i) => `
+                    <div class="p-block" style="animation-delay:${i * 0.07}s">
+                        <span class="p-word" style="background:${part.bg}; color:${part.c}">${part.w}</span>
+                        <span class="p-role">${part.r}</span>
+                    </div>
+                `).join('')}
+            </div>
+            <div style="font-size:12.5px; color:var(--text-primary); background:#F8FAFC; padding:8px 12px; border-radius:10px;">
+                <span style="color:var(--text-muted); margin-right:6px;">释义</span>${p.cn}
+            </div>
+        `;
+    }
+    window.selectPattern = selectPattern;
+
+    function initPosGrid() {
+        const grid = document.getElementById('pos-grid');
+        grid.innerHTML = POS_LIST.map((item, idx) => `
+            <div class="pos-card" onclick="this.classList.toggle('expanded')">
+                <div class="pos-top">
+                    <span class="pos-name">${item.name}</span>
+                    <span class="pos-abbr">${item.abbr}</span>
+                </div>
+                <div class="pos-short">${item.short}</div>
+                <div class="pos-detail">
+                    <div style="color:var(--text-primary); font-weight:600;">${item.ex}</div>
+                    <div style="color:var(--text-secondary); font-size:11.5px; margin-top:3px;">${item.cn}</div>
+                </div>
+            </div>
+        `).join('');
+    }
+
+    // 3. 渲染三大从句
+    function initClauses() {
+        const segs = document.querySelectorAll('#clause-segs .seg-btn');
+        const container = document.getElementById('clause-container');
+
+        function render(type) {
+            segs.forEach(b => b.classList.toggle('active', b.dataset.clause === type));
+            container.innerHTML = `<div style="animation:panelIn 0.28s ease">${CLAUSES_HTML[type]}</div>`;
+        }
+        segs.forEach(b => b.addEventListener('click', () => render(b.dataset.clause)));
+        render('noun');
+    }
+
+    // 4. 渲染语态与非谓语
+    function setVoiceMode(mode) {
+        currentVoiceMode = mode;
+        document.getElementById('sw-active').classList.toggle('active', mode === 'active');
+        document.getElementById('sw-passive').classList.toggle('active', mode === 'passive');
+
+        document.getElementById('voice-list').innerHTML = VOICES.map(v => `
+            <div class="voice-card ${mode === 'passive' ? 'passive-mode' : ''}">
+                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:5px;">
+                    <span style="font-size:11.5px; font-weight:700; color:${mode === 'passive' ? '#E11D48' : '#4F46E5'}">${v.t}</span>
+                    <span style="font-size:10.5px; font-family:monospace; color:var(--text-secondary)">${mode === 'passive' ? v.f : '主动结构'}</span>
+                </div>
+                <div style="font-size:13px; color:var(--text-primary); font-weight:500;">
+                    ${mode === 'passive' ? v.p : v.a}
+                </div>
+            </div>
+        `).join('');
+    }
+    window.setVoiceMode = setVoiceMode;
+
+    function initNonFinite() {
+        document.getElementById('nonfinite-list').innerHTML = NONFINITE.map(n => `
+            <div class="nf-card" style="background:${n.bg}; border-color:${n.border}">
+                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
+                    <span style="font-size:14px; font-weight:800; color:${n.color}">${n.title}</span>
+                    <span style="font-size:11px; font-weight:700; font-family:monospace; background:#fff; color:${n.color}; padding:2px 8px; border-radius:6px;">${n.tag}</span>
+                </div>
+                <div style="font-size:12px; color:#334155; margin-bottom:6px;">${n.desc}</div>
+                <div style="background:rgba(255,255,255,0.85); padding:8px 10px; border-radius:9px; font-size:12.5px;">
+                    <div style="color:var(--text-primary); font-weight:600;">${n.ex}</div>
+                    <div style="color:var(--text-secondary); font-size:11.5px; margin-top:2px;">${n.cn}</div>
+                </div>
+            </div>
+        `).join('');
+    }
+
+    // 5. 底部 Tab Bar 切换
+    function initTabBar() {
+        const tabs = document.querySelectorAll('.tab-btn');
+        const panels = document.querySelectorAll('.tab-panel');
+        const status = document.getElementById('header-status');
+        const main = document.getElementById('app-main');
+
+        tabs.forEach(btn => {
+            btn.addEventListener('click', () => {
+                const target = btn.dataset.tab;
+                tabs.forEach(b => b.classList.toggle('active', b === btn));
+                panels.forEach(p => p.classList.toggle('active', p.id === `panel-${target}`));
+                status.textContent = btn.dataset.label;
+                main.scrollTop = 0;
+            });
+        });
+    }
+
+    // 初始化所有模块
+    document.addEventListener('DOMContentLoaded', () => {
+        const nativeBackBtn = document.getElementById('btn-native-back');
+        if (nativeBackBtn) {
+            nativeBackBtn.addEventListener('click', () => {
+                if (window.AndroidGrammarBridge && typeof window.AndroidGrammarBridge.goBack === 'function') {
+                    window.AndroidGrammarBridge.goBack();
+                } else if (window.history.length > 1) {
+                    window.history.back();
+                }
+            });
+        }
+        initTabBar();
+        initTenseMatrix();
+        selectPattern('SVO');
+        initPosGrid();
+        initClauses();
+        setVoiceMode('active');
+        initNonFinite();
+    });
+</script>
+</body>
+</html>

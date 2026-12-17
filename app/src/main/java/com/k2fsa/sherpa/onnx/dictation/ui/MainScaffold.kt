@@ -71,6 +71,7 @@ import com.k2fsa.sherpa.onnx.dictation.repository.NetworkAudioSettingsRepository
 import com.k2fsa.sherpa.onnx.dictation.repository.ReadingMistakeRepository
 import com.k2fsa.sherpa.onnx.dictation.repository.WordbookRepository
 import com.k2fsa.sherpa.onnx.dictation.ui.screens.AiErrorImportScreen
+import com.k2fsa.sherpa.onnx.dictation.ui.screens.BasicGrammarWebScreen
 import com.k2fsa.sherpa.onnx.dictation.ui.screens.DashboardScreen
 import com.k2fsa.sherpa.onnx.dictation.ui.screens.DataOverviewScreen
 import com.k2fsa.sherpa.onnx.dictation.ui.screens.DatabaseSettingsScreen
@@ -144,6 +145,7 @@ fun MainScaffold(repository: WordbookRepository) {
     var showWordSearchScreen by remember { mutableStateOf(false) }
     var wordSearchInitialWord by remember { mutableStateOf<String?>(null) }
     var wordSearchLaunchKey by remember { mutableLongStateOf(0L) }
+    var showBasicGrammarScreen by remember { mutableStateOf(false) }
 
     fun openWordDictionary(initialWord: String? = null) {
         wordSearchInitialWord = initialWord?.trim()?.takeIf { it.isNotEmpty() }
@@ -431,7 +433,8 @@ fun MainScaffold(repository: WordbookRepository) {
                             onOpenImportWordbook = { showImportWordbookScreen = true },
                             onOpenDataOverview = { showDataOverviewScreen = true },
                             onOpenWordbookTransfer = { showWordbookTransferScreen = true },
-                            onOpenWordSearch = { openWordDictionary(null) }
+                            onOpenWordSearch = { openWordDictionary(null) },
+                            onOpenBasicGrammar = { showBasicGrammarScreen = true }
                         )
                         1 -> WordbookHubScreen(
                             repository = repository,
@@ -669,6 +672,18 @@ fun MainScaffold(repository: WordbookRepository) {
                 onBack = {
                     showWordSearchScreen = false
                 }
+            )
+        }
+
+        // 7. 全屏「基础英语知识 · 英语语法基础全览」离线交互式 HTML 网页视图
+        AnimatedVisibility(
+            visible = showBasicGrammarScreen,
+            enter = slideInHorizontally(initialOffsetX = { it }) + fadeIn(),
+            exit = slideOutHorizontally(targetOffsetX = { it }) + fadeOut(),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            BasicGrammarWebScreen(
+                onBack = { showBasicGrammarScreen = false }
             )
         }
     }
