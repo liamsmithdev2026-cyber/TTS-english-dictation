@@ -60,12 +60,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.k2fsa.sherpa.onnx.dictation.engine.SherpaTtsEngineManager
+import com.k2fsa.sherpa.onnx.dictation.ui.screens.grammar.GrammarAdvancedTabContent
 import com.k2fsa.sherpa.onnx.dictation.ui.screens.grammar.GrammarBasicsTabContent
 import com.k2fsa.sherpa.onnx.dictation.ui.screens.grammar.GrammarClauseCategory
 import com.k2fsa.sherpa.onnx.dictation.ui.screens.grammar.GrammarClausesTabContent
 import com.k2fsa.sherpa.onnx.dictation.ui.screens.grammar.GrammarPalette
 import com.k2fsa.sherpa.onnx.dictation.ui.screens.grammar.GrammarTenseId
 import com.k2fsa.sherpa.onnx.dictation.ui.screens.grammar.GrammarTensesTabContent
+import com.k2fsa.sherpa.onnx.dictation.ui.screens.grammar.GrammarVoiceMode
 import com.k2fsa.sherpa.onnx.dictation.ui.screens.grammar.rememberGrammarPalette
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -73,8 +75,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * 基础英语知识 · 100% 纯原生 Compose 交互式英语语法全览
- * - Phase 1：原生壳 + 底部 4 栏导航 + Tab 1（12 核心时态 + 过去将来时 60fps Canvas 动效舞台 + 离线例句朗读）
+ * 基础英语知识 · 100% 纯原生 Compose 交互式英语语法全览（12核心时态+过去将来时 / 五大句型与八大词性 / 三大从句双色骨架 / 语态·非谓语·虚拟语气，全例句支持本地离线 TTS 朗读）
  */
 @Composable
 fun BasicGrammarScreen(
@@ -91,6 +92,7 @@ fun BasicGrammarScreen(
     var selectedPatternId by remember { mutableStateOf("SVO") }
     var expandedPosAbbrs by remember { mutableStateOf<Set<String>>(emptySet()) }
     var selectedClauseCategory by remember { mutableStateOf(GrammarClauseCategory.NOUN) }
+    var selectedVoiceMode by remember { mutableStateOf(GrammarVoiceMode.ACTIVE) }
 
     var playingSentence by remember { mutableStateOf<String?>(null) }
     var playJob by remember { mutableStateOf<Job?>(null) }
@@ -191,11 +193,12 @@ fun BasicGrammarScreen(
                     onSelectCategory = { selectedClauseCategory = it },
                     onSpeakSentence = { speakSentence(it) }
                 )
-                else -> GrammarPhasePlaceholderCard(
-                    phaseTag = "Phase 4 即将上线",
-                    title = "语态 · 非谓语 · 虚拟语气",
-                    desc = "包含主动/被动语态一键切换对比、非谓语动词三剑客与 If 条件句虚拟语气速查。",
-                    palette = palette
+                else -> GrammarAdvancedTabContent(
+                    voiceMode = selectedVoiceMode,
+                    playingSentence = playingSentence,
+                    palette = palette,
+                    onSelectVoiceMode = { selectedVoiceMode = it },
+                    onSpeakSentence = { speakSentence(it) }
                 )
             }
             Spacer(modifier = Modifier.height(10.dp))
@@ -328,51 +331,6 @@ private fun GrammarTopHeader(
             }
         }
         HorizontalDivider(thickness = 1.dp, color = palette.borderLight)
-    }
-}
-
-@Composable
-private fun GrammarPhasePlaceholderCard(
-    phaseTag: String,
-    title: String,
-    desc: String,
-    palette: GrammarPalette
-) {
-    val shape = RoundedCornerShape(20.dp)
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .background(palette.cardBg)
-            .border(1.dp, palette.borderLight, shape)
-            .padding(18.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        Box(
-            modifier = Modifier
-                .clip(RoundedCornerShape(999.dp))
-                .background(palette.indigoLight)
-                .padding(horizontal = 10.dp, vertical = 4.dp)
-        ) {
-            Text(
-                text = phaseTag,
-                color = palette.indigo,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Bold
-            )
-        }
-        Text(
-            text = title,
-            color = palette.textPrimary,
-            fontSize = 16.sp,
-            fontWeight = FontWeight.Bold
-        )
-        Text(
-            text = desc,
-            color = palette.textSecondary,
-            fontSize = 13.sp,
-            lineHeight = 20.sp
-        )
     }
 }
 

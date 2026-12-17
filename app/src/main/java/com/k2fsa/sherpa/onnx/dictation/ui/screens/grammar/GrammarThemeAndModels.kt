@@ -801,3 +801,221 @@ internal val GRAMMAR_CLAUSES_MAP: Map<GrammarClauseCategory, List<GrammarClauseS
         )
     )
 )
+
+internal enum class GrammarVoiceMode {
+    ACTIVE,
+    PASSIVE
+}
+
+internal data class GrammarVoiceSpec(
+    val tenseLabel: String,
+    val passiveFormula: String,
+    val activeSegments: List<Pair<String, Boolean>>,
+    val passiveSegments: List<Pair<String, Boolean>>
+) {
+    val activeFullEnglish: String get() = activeSegments.joinToString("") { it.first }
+    val passiveFullEnglish: String get() = passiveSegments.joinToString("") { it.first }
+}
+
+internal val GRAMMAR_VOICES_LIST: List<GrammarVoiceSpec> = listOf(
+    GrammarVoiceSpec(
+        tenseLabel = "一般现在时",
+        passiveFormula = "am/is/are + done",
+        activeSegments = listOf("People " to false, "speak" to true, " English worldwide." to false),
+        passiveSegments = listOf("English " to false, "is spoken" to true, " worldwide." to false)
+    ),
+    GrammarVoiceSpec(
+        tenseLabel = "一般过去时",
+        passiveFormula = "was/were + done",
+        activeSegments = listOf("Bell " to false, "invented" to true, " the phone." to false),
+        passiveSegments = listOf("The phone " to false, "was invented" to true, " by Bell." to false)
+    ),
+    GrammarVoiceSpec(
+        tenseLabel = "一般将来时",
+        passiveFormula = "will be + done",
+        activeSegments = listOf("They " to false, "will build" to true, " a bridge." to false),
+        passiveSegments = listOf("A bridge " to false, "will be built" to true, "." to false)
+    ),
+    GrammarVoiceSpec(
+        tenseLabel = "现在进行时",
+        passiveFormula = "is/are being + done",
+        activeSegments = listOf("They " to false, "are repairing" to true, " the road." to false),
+        passiveSegments = listOf("The road " to false, "is being repaired" to true, "." to false)
+    ),
+    GrammarVoiceSpec(
+        tenseLabel = "现在完成时",
+        passiveFormula = "has/have been + done",
+        activeSegments = listOf("We " to false, "have finished" to true, " the task." to false),
+        passiveSegments = listOf("The task " to false, "has been finished" to true, "." to false)
+    ),
+    GrammarVoiceSpec(
+        tenseLabel = "含情态动词",
+        passiveFormula = "must/can be + done",
+        activeSegments = listOf("You " to false, "must finish" to true, " it today." to false),
+        passiveSegments = listOf("It " to false, "must be finished" to true, " today." to false)
+    )
+)
+
+internal enum class NonFiniteTone {
+    BLUE,
+    EMERALD,
+    AMBER
+}
+
+internal data class NonFiniteColorSet(
+    val bg: Color,
+    val border: Color,
+    val accent: Color,
+    val tagBg: Color,
+    val exampleBoxBg: Color
+)
+
+internal fun NonFiniteTone.resolveColors(isDark: Boolean): NonFiniteColorSet = when (this) {
+    NonFiniteTone.BLUE -> if (isDark) {
+        NonFiniteColorSet(
+            bg = Color(0xFF152238),
+            border = Color(0xFF284570),
+            accent = Color(0xFF60A5FA),
+            tagBg = Color(0xFF1D3152),
+            exampleBoxBg = Color(0xCC11192A)
+        )
+    } else {
+        NonFiniteColorSet(
+            bg = Color(0xFFEFF6FF),
+            border = Color(0xFFBFDBFE),
+            accent = Color(0xFF1D4ED8),
+            tagBg = Color(0xFFFFFFFF),
+            exampleBoxBg = Color(0xD9FFFFFF)
+        )
+    }
+    NonFiniteTone.EMERALD -> if (isDark) {
+        NonFiniteColorSet(
+            bg = Color(0xFF112922),
+            border = Color(0xFF205445),
+            accent = Color(0xFF34D399),
+            tagBg = Color(0xFF183C32),
+            exampleBoxBg = Color(0xCC0D1F1A)
+        )
+    } else {
+        NonFiniteColorSet(
+            bg = Color(0xFFECFDF5),
+            border = Color(0xFFA7F3D0),
+            accent = Color(0xFF047857),
+            tagBg = Color(0xFFFFFFFF),
+            exampleBoxBg = Color(0xD9FFFFFF)
+        )
+    }
+    NonFiniteTone.AMBER -> if (isDark) {
+        NonFiniteColorSet(
+            bg = Color(0xFF2C2111),
+            border = Color(0xFF5D441E),
+            accent = Color(0xFFFBBF24),
+            tagBg = Color(0xFF3E2E17),
+            exampleBoxBg = Color(0xCC1F180D)
+        )
+    } else {
+        NonFiniteColorSet(
+            bg = Color(0xFFFFFBEB),
+            border = Color(0xFFFDE68A),
+            accent = Color(0xFFB45309),
+            tagBg = Color(0xFFFFFFFF),
+            exampleBoxBg = Color(0xD9FFFFFF)
+        )
+    }
+}
+
+internal data class GrammarNonFiniteSpec(
+    val tag: String,
+    val title: String,
+    val tone: NonFiniteTone,
+    val desc: String,
+    val exampleSegments: List<Pair<String, Boolean>>,
+    val cn: String
+) {
+    val fullEnglish: String get() = exampleSegments.joinToString("") { it.first }
+}
+
+internal val GRAMMAR_NONFINITE_LIST: List<GrammarNonFiniteSpec> = listOf(
+    GrammarNonFiniteSpec(
+        tag = "to do",
+        title = "不定式",
+        tone = NonFiniteTone.BLUE,
+        desc = "表目的、将来、尚未发生的动作。",
+        exampleSegments = listOf("I came here " to false, "to learn" to true, " English." to false),
+        cn = "我来这里是为了学英语。"
+    ),
+    GrammarNonFiniteSpec(
+        tag = "doing",
+        title = "现在分词 / 动名词",
+        tone = NonFiniteTone.EMERALD,
+        desc = "表主动、正在进行，或作名词使用。",
+        exampleSegments = listOf("Reading" to true, " books makes me happy." to false),
+        cn = "读书使我快乐。"
+    ),
+    GrammarNonFiniteSpec(
+        tag = "done",
+        title = "过去分词",
+        tone = NonFiniteTone.AMBER,
+        desc = "表被动、已经完成的状态。",
+        exampleSegments = listOf("The " to false, "broken" to true, " cup is on the table." to false),
+        cn = "那个破了的杯子在桌子上。"
+    )
+)
+
+internal enum class SubjunctiveTone {
+    INDIGO,
+    CYAN,
+    EMERALD
+}
+
+internal data class GrammarSubjunctiveSpec(
+    val title: String,
+    val formula: String,
+    val exampleSegments: List<Pair<String, Boolean>>,
+    val cn: String,
+    val tone: SubjunctiveTone
+) {
+    val fullEnglish: String get() = exampleSegments.joinToString("") { it.first }
+}
+
+internal val GRAMMAR_SUBJUNCTIVE_LIST: List<GrammarSubjunctiveSpec> = listOf(
+    GrammarSubjunctiveSpec(
+        title = "1. 与现在事实相反",
+        formula = "If + did/were, 主语 + would/could + do",
+        exampleSegments = listOf(
+            "If I " to false,
+            "were" to true,
+            " you, I " to false,
+            "would accept" to true,
+            " it." to false
+        ),
+        cn = "如果我是你，我会接受它。",
+        tone = SubjunctiveTone.INDIGO
+    ),
+    GrammarSubjunctiveSpec(
+        title = "2. 与过去事实相反",
+        formula = "If + had done, 主语 + would + have done",
+        exampleSegments = listOf(
+            "If he " to false,
+            "had studied" to true,
+            ", he " to false,
+            "would have passed" to true,
+            "." to false
+        ),
+        cn = "如果他当时学习了，早就通过了。",
+        tone = SubjunctiveTone.CYAN
+    ),
+    GrammarSubjunctiveSpec(
+        title = "3. 与将来事实相反",
+        formula = "If + should do / were to do, 主语 + would + do",
+        exampleSegments = listOf(
+            "If it " to false,
+            "should rain" to true,
+            " tomorrow, we " to false,
+            "would stay" to true,
+            " home." to false
+        ),
+        cn = "万一明天下雨，我们就待在家。",
+        tone = SubjunctiveTone.EMERALD
+    )
+)
