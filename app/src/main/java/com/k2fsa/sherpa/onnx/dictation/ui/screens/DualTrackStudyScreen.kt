@@ -103,12 +103,16 @@ import com.k2fsa.sherpa.onnx.dictation.repository.WordbookRepository
 import com.k2fsa.sherpa.onnx.dictation.ui.theme.LocalAppColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.Calendar
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 private data class ReadingHubPalette(
     val isDark: Boolean,
@@ -257,6 +261,80 @@ private data class QuizHistoryItem(
     val phaseBadge: String? = null
 )
 
+internal data class DualTrackStudySnapshot(
+    val wordbookId: String,
+    val allWords: List<WordItem> = emptyList(),
+    val globalReadingWords: List<WordItem> = emptyList(),
+    val timestampMs: Long = System.currentTimeMillis()
+)
+
+internal object DualTrackStudySnapshotCache {
+    private val cachedByBookId = ConcurrentHashMap<String, DualTrackStudySnapshot>()
+
+    @Volatile
+    private var lastGlobalReadingWords: List<WordItem> = emptyList()
+
+    fun get(wordbookId: String?): DualTrackStudySnapshot? {
+        if (!wordbookId.isNullOrBlank()) {
+            cachedByBookId[wordbookId]?.let { return it }
+        }
+        val fallbackGlobal = lastGlobalReadingWords
+        return if (fallbackGlobal.isNotEmpty()) {
+            DualTrackStudySnapshot(
+                wordbookId = wordbookId.orEmpty(),
+                allWords = emptyList(),
+                globalReadingWords = fallbackGlobal
+            )
+        } else {
+            null
+        }
+    }
+
+    fun update(wordbookId: String, allWords: List<WordItem>, globalReadingWords: List<WordItem>) {
+        val snap = DualTrackStudySnapshot(
+            wordbookId = wordbookId,
+            allWords = allWords,
+            globalReadingWords = globalReadingWords,
+            timestampMs = System.currentTimeMillis()
+        )
+        if (wordbookId.isNotBlank()) {
+            cachedByBookId[wordbookId] = snap
+        }
+        lastGlobalReadingWords = globalReadingWords
+    }
+
+    fun updateBookWordsOnly(wordbookId: String, allWords: List<WordItem>) {
+        if (wordbookId.isBlank()) return
+        val existingGlobal = cachedByBookId[wordbookId]?.globalReadingWords ?: lastGlobalReadingWords
+        update(wordbookId, allWords, existingGlobal)
+    }
+
+    suspend fun warmUp(repository: WordbookRepository): DualTrackStudySnapshot =
+        withContext(Dispatchers.IO) {
+            val wbId = repository.currentWordbookFlow.value?.id.orEmpty()
+            val (bookWords, globalR) = coroutineScope {
+                val curDeferred = async {
+                    if (wbId.isNotBlank()) repository.getWords(wbId) else emptyList()
+                }
+                val globalDeferred = async {
+                    repository.getAllGlobalReadingWords()
+                }
+                curDeferred.await() to globalDeferred.await()
+            }
+            val snap = DualTrackStudySnapshot(
+                wordbookId = wbId,
+                allWords = bookWords,
+                globalReadingWords = globalR,
+                timestampMs = System.currentTimeMillis()
+            )
+            if (wbId.isNotBlank()) {
+                cachedByBookId[wbId] = snap
+            }
+            lastGlobalReadingWords = globalR
+            snap
+        }
+}
+
 /**
  * 「词书」Tab 主入口（03 紧凑数据双格定稿 + R 轨 3 天防蒙闭环）
  * 严格隔离 W/R 轨：仅管 R 词（含 `|[R]` 长短语），全程纯点击选择、零手写。
@@ -283,9 +361,18 @@ fun DualTrackStudyScreen(
     val targetConsecutiveCorrect by DisplaySettingsRepository.targetConsecutiveCorrect.collectAsState()
     val effectiveWriteM = targetConsecutiveCorrect.coerceIn(2, 3)
 
-    var allWords by remember { mutableStateOf<List<WordItem>>(emptyList()) }
-    var globalReadingWords by remember { mutableStateOf<List<WordItem>>(emptyList()) }
-    var isLoading by remember { mutableStateOf(true) }
+    val initialSnapshot = remember(currentWordbook?.id) {
+        DualTrackStudySnapshotCache.get(currentWordbook?.id)
+    }
+    var allWords by remember { mutableStateOf(initialSnapshot?.allWords ?: emptyList()) }
+    var globalReadingWords by remember { mutableStateOf(initialSnapshot?.globalReadingWords ?: emptyList()) }
+    var isLoading by remember { mutableStateOf(initialSnapshot == null) }
+    var hasLoadedSnapshot by remember(currentWordbook?.id) {
+        mutableStateOf(
+            initialSnapshot != null &&
+                (initialSnapshot.allWords.isNotEmpty() || initialSnapshot.globalReadingWords.isNotEmpty())
+        )
+    }
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
 
     var activePage by remember(currentWordbook?.id) { mutableStateOf(ReadingTabPage.HOME) }
@@ -396,23 +483,57 @@ fun DualTrackStudyScreen(
         }
     }
 
-    var loadedWordbookId by remember { mutableStateOf("") }
+    var loadedWordbookId by remember {
+        mutableStateOf(
+            if (initialSnapshot != null && initialSnapshot.wordbookId == currentWordbook?.id) {
+                initialSnapshot.wordbookId
+            } else {
+                ""
+            }
+        )
+    }
     LaunchedEffect(currentWordbook?.id, currentWordbook?.totalWords, activePage) {
         val wb = currentWordbook
         if (wb == null) {
+            val freshGlobal = repository.getAllGlobalReadingWords()
             loadedWordbookId = ""
             allWords = emptyList()
-            globalReadingWords = repository.getAllGlobalReadingWords()
+            globalReadingWords = freshGlobal
+            DualTrackStudySnapshotCache.update("", emptyList(), freshGlobal)
+            hasLoadedSnapshot = true
             isLoading = false
         } else {
-            if (loadedWordbookId != wb.id || allWords.isEmpty()) {
+            val hasWarmCacheForBook = loadedWordbookId == wb.id &&
+                (allWords.isNotEmpty() || globalReadingWords.isNotEmpty())
+            if (!hasWarmCacheForBook) {
+                DualTrackStudySnapshotCache.get(wb.id)?.let { cached ->
+                    if (cached.wordbookId == wb.id &&
+                        (cached.allWords.isNotEmpty() || cached.globalReadingWords.isNotEmpty())
+                    ) {
+                        allWords = cached.allWords
+                        globalReadingWords = cached.globalReadingWords
+                        loadedWordbookId = wb.id
+                        hasLoadedSnapshot = true
+                        isLoading = false
+                    }
+                }
+            }
+            if (!hasLoadedSnapshot) {
                 isLoading = true
             }
-            allWords = repository.getWords(wb.id)
-            globalReadingWords = repository.getAllGlobalReadingWords()
+            // 并发拉取当前词书与全局阅读轨词条，全部就绪后再一次性原子提交，彻底消灭“半成品中间帧”
+            val (freshBookWords, freshGlobalWords) = coroutineScope {
+                val curDeferred = async(Dispatchers.IO) { repository.getWords(wb.id) }
+                val globalDeferred = async(Dispatchers.IO) { repository.getAllGlobalReadingWords() }
+                curDeferred.await() to globalDeferred.await()
+            }
+            allWords = freshBookWords
+            globalReadingWords = freshGlobalWords
             loadedWordbookId = wb.id
             nowMs = System.currentTimeMillis()
+            hasLoadedSnapshot = true
             isLoading = false
+            DualTrackStudySnapshotCache.update(wb.id, freshBookWords, freshGlobalWords)
         }
     }
 
@@ -823,6 +944,21 @@ fun DualTrackStudyScreen(
     // null = 不显示; "READING" = 移除阅读未完; "PROXY" = 移除代刷未完
     var pendingClearResumeType by remember { mutableStateOf<String?>(null) }
 
+    fun commitWordsUpdate(latestBookWords: List<WordItem>, refreshGlobal: Boolean = true) {
+        allWords = latestBookWords
+        nowMs = System.currentTimeMillis()
+        if (wbId.isNotBlank()) {
+            DualTrackStudySnapshotCache.updateBookWordsOnly(wbId, latestBookWords)
+        }
+        if (refreshGlobal) {
+            scope.launch {
+                val freshGlobal = repository.getAllGlobalReadingWords()
+                globalReadingWords = freshGlobal
+                DualTrackStudySnapshotCache.update(wbId, latestBookWords, freshGlobal)
+            }
+        }
+    }
+
     fun clearReadingResumeState() {
         if (wbId.isBlank()) return
         DualTrackQuizEngine.clearReadingCheckpoint(context, wbId)
@@ -836,7 +972,7 @@ fun DualTrackStudyScreen(
                 clearWriteProxy = false,
                 clearReadStage1 = true
             )
-            if (updated.isNotEmpty()) allWords = updated
+            if (updated.isNotEmpty()) commitWordsUpdate(updated, refreshGlobal = true)
             readingCheckpointRefreshTick += 1L
         }
         Toast.makeText(context, "已移除未完成的阅读进度", Toast.LENGTH_SHORT).show()
@@ -855,7 +991,7 @@ fun DualTrackStudyScreen(
                 clearWriteProxy = true,
                 clearReadStage1 = true
             )
-            if (updated.isNotEmpty()) allWords = updated
+            if (updated.isNotEmpty()) commitWordsUpdate(updated, refreshGlobal = true)
             proxyCheckpointRefreshTick += 1L
         }
         Toast.makeText(context, "已移除未完成的阅读代刷进度", Toast.LENGTH_SHORT).show()
@@ -1028,7 +1164,10 @@ fun DualTrackStudyScreen(
                     }
                 }
 
-                // 2. 主内容区（Hero 黑金主卡 + 2×2 等高数据卡 + 底部数据条）
+                // 2. 主内容区（极端冷启动尚无任何快照时留纯背景占位，绝不闪出假 0 词与错误徽标）
+                if (!hasLoadedSnapshot && isLoading) {
+                    Spacer(modifier = Modifier.weight(1f))
+                } else {
                 Column(
                     modifier = Modifier
                         .weight(1f)
@@ -1618,6 +1757,7 @@ fun DualTrackStudyScreen(
                         )
                     }
                 }
+                }
             }
 
             if (pendingClearResumeType != null) {
@@ -1721,7 +1861,7 @@ fun DualTrackStudyScreen(
                     onPrebuffer = { prebufferWords(it) },
                     palette = palette,
                     repository = repository,
-                    onWordsUpdated = { allWords = it },
+                    onWordsUpdated = { commitWordsUpdate(it, refreshGlobal = false) },
                     onBack = {
                         requestExitWithFocusGuard {
                             pipelineActive = false
@@ -1767,7 +1907,7 @@ fun DualTrackStudyScreen(
                         activePage = ReadingTabPage.STEP2_DRILL
                     },
                     onStageFinished = { latestWords ->
-                        allWords = latestWords
+                        commitWordsUpdate(latestWords, refreshGlobal = true)
                         val nextStep2 = DualTrackQuizEngine.getStep2ReadingWords(
                             latestWords.filter { DualTrackQuizEngine.effectiveTrack(it) == DualTrackQuizEngine.TRACK_READ }
                         )
@@ -1862,7 +2002,7 @@ fun DualTrackStudyScreen(
                 onPrebuffer = { prebufferWords(it) },
                 palette = palette,
                 repository = repository,
-                onWordsUpdated = { allWords = it },
+                onWordsUpdated = { commitWordsUpdate(it, refreshGlobal = false) },
                 onBack = {
                     requestExitWithFocusGuard {
                         pipelineActive = false
@@ -1873,7 +2013,7 @@ fun DualTrackStudyScreen(
                     }
                 },
                 onStageFinished = { latestWords ->
-                    allWords = latestWords
+                    commitWordsUpdate(latestWords, refreshGlobal = true)
                     if (readingRemainingQueue.isEmpty()) {
                         DualTrackQuizEngine.clearReadingCheckpoint(context, wbId)
                     } else {
@@ -2026,11 +2166,7 @@ fun DualTrackStudyScreen(
                 palette = palette,
                 repository = repository,
                 onWordsUpdated = {
-                    allWords = it
-                    nowMs = System.currentTimeMillis()
-                    scope.launch {
-                        globalReadingWords = repository.getAllGlobalReadingWords()
-                    }
+                    commitWordsUpdate(it, refreshGlobal = true)
                 },
                 onFinalWordCompleted = { completedWordId ->
                     todayCompletedFinalIds = DualTrackQuizEngine.recordTodayFinalCompleted(
@@ -2046,12 +2182,8 @@ fun DualTrackStudyScreen(
                     }
                 },
                 onStageFinished = { latestWords ->
-                    allWords = latestWords
-                    nowMs = System.currentTimeMillis()
                     pipelineActive = false
-                    scope.launch {
-                        globalReadingWords = repository.getAllGlobalReadingWords()
-                    }
+                    commitWordsUpdate(latestWords, refreshGlobal = true)
                 }
             )
         }
@@ -2263,7 +2395,7 @@ fun DualTrackStudyScreen(
                     onPrebuffer = { prebufferWords(it) },
                     palette = palette,
                     repository = repository,
-                    onWordsUpdated = { allWords = it },
+                    onWordsUpdated = { commitWordsUpdate(it, refreshGlobal = false) },
                     onBack = {
                         requestExitWithFocusGuard {
                             wProxyStage1Session = null
@@ -2308,7 +2440,7 @@ fun DualTrackStudyScreen(
                         activePage = ReadingTabPage.W_PROXY_STEP2
                     },
                     onStageFinished = { latestWords ->
-                        allWords = latestWords
+                        commitWordsUpdate(latestWords, refreshGlobal = true)
                         if (proxyRemainingQueue.isEmpty()) {
                             val wPending = DualTrackQuizEngine.getWriteProxyPendingStage2Words(latestWords, effectiveWriteM)
                             val rPending = DualTrackQuizEngine.getStep2ReadingWords(
@@ -2392,7 +2524,7 @@ fun DualTrackStudyScreen(
                     onPrebuffer = { prebufferWords(it) },
                     palette = palette,
                     repository = repository,
-                    onWordsUpdated = { allWords = it },
+                    onWordsUpdated = { commitWordsUpdate(it, refreshGlobal = false) },
                     onBack = {
                         requestExitWithFocusGuard {
                             wProxyStage2Session = null
@@ -2402,7 +2534,7 @@ fun DualTrackStudyScreen(
                         }
                     },
                     onStageFinished = { latestWords ->
-                        allWords = latestWords
+                        commitWordsUpdate(latestWords, refreshGlobal = true)
                         if (proxyRemainingQueue.isEmpty()) {
                             DualTrackQuizEngine.clearProxyCheckpoint(context, wbId)
                         } else {

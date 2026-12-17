@@ -74,6 +74,7 @@ import com.k2fsa.sherpa.onnx.dictation.ui.screens.DatabaseSettingsScreen
 import com.k2fsa.sherpa.onnx.dictation.ui.screens.DictationPlayerScreen
 import com.k2fsa.sherpa.onnx.dictation.ui.screens.DisplaySettingsScreen
 import com.k2fsa.sherpa.onnx.dictation.ui.screens.DualTrackStudyScreen
+import com.k2fsa.sherpa.onnx.dictation.ui.screens.DualTrackStudySnapshotCache
 import com.k2fsa.sherpa.onnx.dictation.ui.screens.ErrorNotebookScreen
 import com.k2fsa.sherpa.onnx.dictation.ui.screens.GeneralSettingsScreen
 import com.k2fsa.sherpa.onnx.dictation.ui.screens.ImportWordbookScreen
@@ -157,10 +158,15 @@ fun MainScaffold(repository: WordbookRepository) {
         }
     }
 
-    // 预热词书中心首页数字快照，避免首次切入词书 Tab 时从 0 跳变
-    LaunchedEffect(currentWordbook?.id, allWordbooks.size) {
+    // 预热「听写」与「词书(R轨)」首页数字快照，避免首次或来回切 Tab 时从 0 跳变
+    LaunchedEffect(currentWordbook?.id, currentWordbook?.totalWords, allWordbooks.size) {
         if (currentWordbook != null) {
-            runCatching { WordbookHubSnapshotCache.warmUp(context, repository) }
+            launch(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching { WordbookHubSnapshotCache.warmUp(context, repository) }
+            }
+            launch(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching { DualTrackStudySnapshotCache.warmUp(repository) }
+            }
         }
     }
 
@@ -343,6 +349,9 @@ fun MainScaffold(repository: WordbookRepository) {
                 onBack = {
                     activeWordListWordbook = null
                     activeWordListTrackFilter = null
+                    scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                        runCatching { DualTrackStudySnapshotCache.warmUp(repository) }
+                    }
                 },
                 onStartDictationSession = { config, words, startIndex, allWords, sessionMode ->
                     activeDictationSession = DictationSessionPayload(
