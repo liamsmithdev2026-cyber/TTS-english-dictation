@@ -71,7 +71,7 @@ import com.k2fsa.sherpa.onnx.dictation.repository.NetworkAudioSettingsRepository
 import com.k2fsa.sherpa.onnx.dictation.repository.ReadingMistakeRepository
 import com.k2fsa.sherpa.onnx.dictation.repository.WordbookRepository
 import com.k2fsa.sherpa.onnx.dictation.ui.screens.AiErrorImportScreen
-import com.k2fsa.sherpa.onnx.dictation.ui.screens.BasicGrammarWebScreen
+import com.k2fsa.sherpa.onnx.dictation.ui.screens.BasicGrammarScreen
 import com.k2fsa.sherpa.onnx.dictation.ui.screens.DashboardScreen
 import com.k2fsa.sherpa.onnx.dictation.ui.screens.DataOverviewScreen
 import com.k2fsa.sherpa.onnx.dictation.ui.screens.DatabaseSettingsScreen
@@ -675,14 +675,14 @@ fun MainScaffold(repository: WordbookRepository) {
             )
         }
 
-        // 7. 全屏「基础英语知识 · 英语语法基础全览」离线交互式 HTML 网页视图
+        // 7. 全屏「基础英语知识 · 英语语法基础全览」纯原生交互式语法界面
         AnimatedVisibility(
             visible = showBasicGrammarScreen,
             enter = slideInHorizontally(initialOffsetX = { it }) + fadeIn(),
             exit = slideOutHorizontally(targetOffsetX = { it }) + fadeOut(),
             modifier = Modifier.fillMaxSize()
         ) {
-            BasicGrammarWebScreen(
+            BasicGrammarScreen(
                 onBack = { showBasicGrammarScreen = false }
             )
         }
