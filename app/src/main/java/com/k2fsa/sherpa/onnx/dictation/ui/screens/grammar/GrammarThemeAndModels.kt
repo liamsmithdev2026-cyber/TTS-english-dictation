@@ -577,3 +577,227 @@ internal val GRAMMAR_POS_LIST: List<GrammarPosSpec> = listOf(
         cn = "那只狗很可爱。"
     )
 )
+
+internal enum class GrammarClauseCategory(val label: String) {
+    NOUN("名词性从句"),
+    ATTRIBUTIVE("定语从句"),
+    ADVERBIAL("状语从句 (9类)")
+}
+
+internal enum class ClauseSpanRole {
+    PLAIN,   // 普通主句文本或空格分隔
+    LEAD,    // 橙色引导词 (.hl-lead)
+    CLAUSE   // 天蓝底纹从句骨架 (.hl-clause)
+}
+
+internal data class ClauseTextSpan(
+    val text: String,
+    val role: ClauseSpanRole = ClauseSpanRole.PLAIN
+)
+
+internal data class GrammarClauseSpec(
+    val title: String,
+    val rightTag: String,
+    val rightTagMono: Boolean = false,
+    val spans: List<ClauseTextSpan>,
+    val cn: String
+) {
+    val fullEnglish: String get() = spans.joinToString("") { it.text }
+}
+
+internal val GRAMMAR_CLAUSES_MAP: Map<GrammarClauseCategory, List<GrammarClauseSpec>> = mapOf(
+    GrammarClauseCategory.NOUN to listOf(
+        GrammarClauseSpec(
+            title = "主语从句",
+            rightTag = "作主语",
+            spans = listOf(
+                ClauseTextSpan("What", ClauseSpanRole.LEAD),
+                ClauseTextSpan(" "),
+                ClauseTextSpan("he said", ClauseSpanRole.CLAUSE),
+                ClauseTextSpan(" surprised everyone.")
+            ),
+            cn = "他所说的话让所有人都很惊讶。"
+        ),
+        GrammarClauseSpec(
+            title = "宾语从句",
+            rightTag = "位于动词后",
+            spans = listOf(
+                ClauseTextSpan("I don't know "),
+                ClauseTextSpan("whether", ClauseSpanRole.LEAD),
+                ClauseTextSpan(" "),
+                ClauseTextSpan("she will come", ClauseSpanRole.CLAUSE),
+                ClauseTextSpan(".")
+            ),
+            cn = "我不知道她是否会来。"
+        ),
+        GrammarClauseSpec(
+            title = "表语从句",
+            rightTag = "位于系动词后",
+            spans = listOf(
+                ClauseTextSpan("The truth is "),
+                ClauseTextSpan("that", ClauseSpanRole.LEAD),
+                ClauseTextSpan(" "),
+                ClauseTextSpan("we need practice", ClauseSpanRole.CLAUSE),
+                ClauseTextSpan(".")
+            ),
+            cn = "事实是我们需要练习。"
+        ),
+        GrammarClauseSpec(
+            title = "同位语从句",
+            rightTag = "解释抽象名词",
+            spans = listOf(
+                ClauseTextSpan("The news "),
+                ClauseTextSpan("that", ClauseSpanRole.LEAD),
+                ClauseTextSpan(" "),
+                ClauseTextSpan("our team won", ClauseSpanRole.CLAUSE),
+                ClauseTextSpan(" spread fast.")
+            ),
+            cn = "我们队赢了的消息传得很快。"
+        )
+    ),
+    GrammarClauseCategory.ATTRIBUTIVE to listOf(
+        GrammarClauseSpec(
+            title = "限制性定语从句",
+            rightTag = "无逗号 · 不可或缺",
+            spans = listOf(
+                ClauseTextSpan("The girl "),
+                ClauseTextSpan("who", ClauseSpanRole.LEAD),
+                ClauseTextSpan(" "),
+                ClauseTextSpan("is wearing red", ClauseSpanRole.CLAUSE),
+                ClauseTextSpan(" is my sister.")
+            ),
+            cn = "穿红衣服的那个女孩是我妹妹。"
+        ),
+        GrammarClauseSpec(
+            title = "非限制性定语从句",
+            rightTag = "有逗号 · 不可用 that",
+            spans = listOf(
+                ClauseTextSpan("My sister, "),
+                ClauseTextSpan("who", ClauseSpanRole.LEAD),
+                ClauseTextSpan(" "),
+                ClauseTextSpan("lives in London", ClauseSpanRole.CLAUSE),
+                ClauseTextSpan(", is a doctor.")
+            ),
+            cn = "我妹妹住在伦敦，她是一名医生。"
+        )
+    ),
+    GrammarClauseCategory.ADVERBIAL to listOf(
+        GrammarClauseSpec(
+            title = "1. 时间状语从句",
+            rightTag = "when, while, until",
+            rightTagMono = true,
+            spans = listOf(
+                ClauseTextSpan("Call me "),
+                ClauseTextSpan("when", ClauseSpanRole.LEAD),
+                ClauseTextSpan(" "),
+                ClauseTextSpan("you arrive", ClauseSpanRole.CLAUSE),
+                ClauseTextSpan(".")
+            ),
+            cn = "你到了就给我打电话。"
+        ),
+        GrammarClauseSpec(
+            title = "2. 地点状语从句",
+            rightTag = "where, wherever",
+            rightTagMono = true,
+            spans = listOf(
+                ClauseTextSpan("Sit "),
+                ClauseTextSpan("wherever", ClauseSpanRole.LEAD),
+                ClauseTextSpan(" "),
+                ClauseTextSpan("you like", ClauseSpanRole.CLAUSE),
+                ClauseTextSpan(".")
+            ),
+            cn = "你喜欢坐哪儿就坐哪儿。"
+        ),
+        GrammarClauseSpec(
+            title = "3. 原因状语从句",
+            rightTag = "because, since, as",
+            rightTagMono = true,
+            spans = listOf(
+                ClauseTextSpan("He stayed home "),
+                ClauseTextSpan("because", ClauseSpanRole.LEAD),
+                ClauseTextSpan(" "),
+                ClauseTextSpan("he was ill", ClauseSpanRole.CLAUSE),
+                ClauseTextSpan(".")
+            ),
+            cn = "他待在家是因为生病了。"
+        ),
+        GrammarClauseSpec(
+            title = "4. 条件状语从句",
+            rightTag = "if, unless, as long as",
+            rightTagMono = true,
+            spans = listOf(
+                ClauseTextSpan("If", ClauseSpanRole.LEAD),
+                ClauseTextSpan(" "),
+                ClauseTextSpan("it rains", ClauseSpanRole.CLAUSE),
+                ClauseTextSpan(", we will stay home.")
+            ),
+            cn = "如果下雨，我们就待在家。"
+        ),
+        GrammarClauseSpec(
+            title = "5. 让步状语从句",
+            rightTag = "although, though, even if",
+            rightTagMono = true,
+            spans = listOf(
+                ClauseTextSpan("Although", ClauseSpanRole.LEAD),
+                ClauseTextSpan(" "),
+                ClauseTextSpan("he is young", ClauseSpanRole.CLAUSE),
+                ClauseTextSpan(", he is wise.")
+            ),
+            cn = "虽然他年轻，但很有智慧。"
+        ),
+        GrammarClauseSpec(
+            title = "6. 目的状语从句",
+            rightTag = "so that, in order that",
+            rightTagMono = true,
+            spans = listOf(
+                ClauseTextSpan("Speak up "),
+                ClauseTextSpan("so that", ClauseSpanRole.LEAD),
+                ClauseTextSpan(" "),
+                ClauseTextSpan("we can hear", ClauseSpanRole.CLAUSE),
+                ClauseTextSpan(".")
+            ),
+            cn = "大声点以便我们能听见。"
+        ),
+        GrammarClauseSpec(
+            title = "7. 结果状语从句",
+            rightTag = "so...that, such...that",
+            rightTagMono = true,
+            spans = listOf(
+                ClauseTextSpan("It was "),
+                ClauseTextSpan("so", ClauseSpanRole.LEAD),
+                ClauseTextSpan(" cold "),
+                ClauseTextSpan("that", ClauseSpanRole.LEAD),
+                ClauseTextSpan(" "),
+                ClauseTextSpan("the lake froze", ClauseSpanRole.CLAUSE),
+                ClauseTextSpan(".")
+            ),
+            cn = "天太冷了，湖面都结冰了。"
+        ),
+        GrammarClauseSpec(
+            title = "8. 比较状语从句",
+            rightTag = "than, as...as",
+            rightTagMono = true,
+            spans = listOf(
+                ClauseTextSpan("She runs faster "),
+                ClauseTextSpan("than", ClauseSpanRole.LEAD),
+                ClauseTextSpan(" "),
+                ClauseTextSpan("I do", ClauseSpanRole.CLAUSE),
+                ClauseTextSpan(".")
+            ),
+            cn = "她跑得比我快。"
+        ),
+        GrammarClauseSpec(
+            title = "9. 方式状语从句",
+            rightTag = "as, as if, as though",
+            rightTagMono = true,
+            spans = listOf(
+                ClauseTextSpan("Do "),
+                ClauseTextSpan("as", ClauseSpanRole.LEAD),
+                ClauseTextSpan(" "),
+                ClauseTextSpan("the Romans do", ClauseSpanRole.CLAUSE),
+                ClauseTextSpan(".")
+            ),
+            cn = "入乡随俗。"
+        )
+    )
+)

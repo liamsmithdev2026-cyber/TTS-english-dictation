@@ -61,6 +61,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.k2fsa.sherpa.onnx.dictation.engine.SherpaTtsEngineManager
 import com.k2fsa.sherpa.onnx.dictation.ui.screens.grammar.GrammarBasicsTabContent
+import com.k2fsa.sherpa.onnx.dictation.ui.screens.grammar.GrammarClauseCategory
+import com.k2fsa.sherpa.onnx.dictation.ui.screens.grammar.GrammarClausesTabContent
 import com.k2fsa.sherpa.onnx.dictation.ui.screens.grammar.GrammarPalette
 import com.k2fsa.sherpa.onnx.dictation.ui.screens.grammar.GrammarTenseId
 import com.k2fsa.sherpa.onnx.dictation.ui.screens.grammar.GrammarTensesTabContent
@@ -88,6 +90,7 @@ fun BasicGrammarScreen(
     var replayTick by remember { mutableIntStateOf(0) }
     var selectedPatternId by remember { mutableStateOf("SVO") }
     var expandedPosAbbrs by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var selectedClauseCategory by remember { mutableStateOf(GrammarClauseCategory.NOUN) }
 
     var playingSentence by remember { mutableStateOf<String?>(null) }
     var playJob by remember { mutableStateOf<Job?>(null) }
@@ -181,11 +184,12 @@ fun BasicGrammarScreen(
                     },
                     onSpeakSentence = { speakSentence(it) }
                 )
-                2 -> GrammarPhasePlaceholderCard(
-                    phaseTag = "Phase 3 即将上线",
-                    title = "三大从句双色骨架",
-                    desc = "包含名词性从句、限制/非限制性定语从句以及 9 类状语从句，橙色引导词 + 天蓝从句骨架一目了然。",
-                    palette = palette
+                2 -> GrammarClausesTabContent(
+                    selectedCategory = selectedClauseCategory,
+                    playingSentence = playingSentence,
+                    palette = palette,
+                    onSelectCategory = { selectedClauseCategory = it },
+                    onSpeakSentence = { speakSentence(it) }
                 )
                 else -> GrammarPhasePlaceholderCard(
                     phaseTag = "Phase 4 即将上线",
