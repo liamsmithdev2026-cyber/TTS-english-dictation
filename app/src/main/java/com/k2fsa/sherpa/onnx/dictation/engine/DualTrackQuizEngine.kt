@@ -53,6 +53,7 @@ data class ReadingProxyCheckpoint(
     val totalBatchCount: Int,
     val completedInBatch: Int,
     val passedBatchIds: List<String> = emptyList(),
+    val failedBatchIds: List<String> = emptyList(),
     val nextBatchesWordIds: List<String> = emptyList(),
     val timestamp: Long = System.currentTimeMillis()
 )
@@ -295,13 +296,23 @@ object DualTrackQuizEngine {
             .apply()
     }
 
+    @Suppress("USELESS_ELVIS")
+    private fun sanitizeCheckpoint(cp: ReadingProxyCheckpoint): ReadingProxyCheckpoint {
+        return cp.copy(
+            remainingWordIds = cp.remainingWordIds ?: emptyList(),
+            passedBatchIds = cp.passedBatchIds ?: emptyList(),
+            failedBatchIds = cp.failedBatchIds ?: emptyList(),
+            nextBatchesWordIds = cp.nextBatchesWordIds ?: emptyList()
+        )
+    }
+
     fun getProxyCheckpoint(context: Context, wordbookId: String): ReadingProxyCheckpoint? {
         if (wordbookId.isBlank()) return null
         val key = "${KEY_PROXY_CHECKPOINT_PREFIX}${wordbookId.trim()}"
         val raw = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .getString(key, null) ?: return null
         return try {
-            val parsed = checkpointGson.fromJson(raw, ReadingProxyCheckpoint::class.java)
+            val parsed = checkpointGson.fromJson(raw, ReadingProxyCheckpoint::class.java)?.let { sanitizeCheckpoint(it) }
             if (parsed == null || (parsed.remainingWordIds.isEmpty() && parsed.nextBatchesWordIds.isEmpty())) {
                 null
             } else {
@@ -340,7 +351,7 @@ object DualTrackQuizEngine {
         val raw = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .getString(key, null) ?: return null
         return try {
-            val parsed = checkpointGson.fromJson(raw, ReadingProxyCheckpoint::class.java)
+            val parsed = checkpointGson.fromJson(raw, ReadingProxyCheckpoint::class.java)?.let { sanitizeCheckpoint(it) }
             if (parsed == null || (parsed.remainingWordIds.isEmpty() && parsed.nextBatchesWordIds.isEmpty())) {
                 null
             } else {
@@ -391,7 +402,7 @@ object DualTrackQuizEngine {
         val raw = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .getString(key, null) ?: return null
         return try {
-            val parsed = checkpointGson.fromJson(raw, ReadingProxyCheckpoint::class.java)
+            val parsed = checkpointGson.fromJson(raw, ReadingProxyCheckpoint::class.java)?.let { sanitizeCheckpoint(it) }
             if (parsed == null || (
                     parsed.remainingWordIds.isEmpty() &&
                         parsed.passedBatchIds.isEmpty() &&

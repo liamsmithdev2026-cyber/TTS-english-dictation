@@ -238,6 +238,7 @@ private data class Step1SessionSpec(
     val words: List<WordItem>,
     val isMistakeReview: Boolean = false,
     val initialPassedIds: Set<String> = emptySet(),
+    val initialFailedIds: Set<String> = emptySet(),
     val initialCompletedCount: Int = 0,
     val initialBatchTotal: Int = words.size
 )
@@ -772,6 +773,7 @@ fun DualTrackStudyScreen(
                         words = curWords,
                         isMistakeReview = false,
                         initialPassedIds = cp.passedBatchIds.toSet(),
+                        initialFailedIds = cp.failedBatchIds.toSet(),
                         initialCompletedCount = cp.completedInBatch,
                         initialBatchTotal = batchTotal
                     )
@@ -1931,9 +1933,55 @@ fun DualTrackStudyScreen(
                         }
                     },
                     initialPassedBatchIds = activeSpec.initialPassedIds,
+                    initialFailedBatchIds = activeSpec.initialFailedIds,
                     initialCompletedCount = activeSpec.initialCompletedCount,
                     initialBatchTotal = activeSpec.initialBatchTotal,
-                    onProxyProgressChanged = if (activeSpec.isMistakeReview) null else { remainingIds, completedCount, passedIds ->
+                    remainingBatchCount = readingRemainingQueue.size,
+                    onStartNextBatch = if (activeSpec.isMistakeReview) {
+                        null
+                    } else {
+                        {
+                            val nextRaw = readingRemainingQueue
+                            if (nextRaw.isNotEmpty()) {
+                                val configuredChunk = DualTrackQuizEngine.getProxyBatchSize(context)
+                                val nextBatch = if (configuredChunk > 0 && nextRaw.size > configuredChunk) nextRaw.take(configuredChunk) else nextRaw
+                                val rest = if (configuredChunk > 0 && nextRaw.size > configuredChunk) nextRaw.drop(configuredChunk) else emptyList()
+                                readingRemainingQueue = rest
+                                DualTrackQuizEngine.saveReadingCheckpoint(
+                                    context = context,
+                                    checkpoint = ReadingProxyCheckpoint(
+                                        wordbookId = wbId,
+                                        titleBase = readingBatchTitleBase,
+                                        stage = 1,
+                                        remainingWordIds = nextBatch.map { it.id },
+                                        totalBatchCount = nextBatch.size,
+                                        completedInBatch = 0,
+                                        passedBatchIds = emptyList(),
+                                        failedBatchIds = emptyList(),
+                                        nextBatchesWordIds = rest.map { it.id }
+                                    )
+                                )
+                                readingCheckpointRefreshTick += 1L
+                                val nextTitle = if (rest.isNotEmpty()) {
+                                    "$readingBatchTitleBase · 本组 ${nextBatch.size} 词（余 ${rest.size}）"
+                                } else {
+                                    "$readingBatchTitleBase · 末组 ${nextBatch.size} 词"
+                                }
+                                step1Session = Step1SessionSpec(
+                                    key = System.nanoTime(),
+                                    title = nextTitle,
+                                    words = nextBatch,
+                                    isMistakeReview = false,
+                                    initialPassedIds = emptySet(),
+                                    initialFailedIds = emptySet(),
+                                    initialCompletedCount = 0,
+                                    initialBatchTotal = nextBatch.size
+                                )
+                                activePage = ReadingTabPage.STEP1_DRILL
+                            }
+                        }
+                    },
+                    onProxyProgressChanged = if (activeSpec.isMistakeReview) null else { remainingIds, completedCount, passedIds, failedIds ->
                         if (remainingIds.isNotEmpty()) {
                             DualTrackQuizEngine.saveReadingCheckpoint(
                                 context = context,
@@ -1945,6 +1993,7 @@ fun DualTrackStudyScreen(
                                     totalBatchCount = activeSpec.initialBatchTotal,
                                     completedInBatch = completedCount,
                                     passedBatchIds = passedIds.toList(),
+                                    failedBatchIds = failedIds.toList(),
                                     nextBatchesWordIds = readingRemainingQueue.map { it.id }
                                 )
                             )
@@ -1959,6 +2008,7 @@ fun DualTrackStudyScreen(
                                     totalBatchCount = passedIds.size,
                                     completedInBatch = 0,
                                     passedBatchIds = emptyList(),
+                                    failedBatchIds = emptyList(),
                                     nextBatchesWordIds = readingRemainingQueue.map { it.id }
                                 )
                             )
@@ -1973,6 +2023,7 @@ fun DualTrackStudyScreen(
                                     totalBatchCount = 0,
                                     completedInBatch = 0,
                                     passedBatchIds = emptyList(),
+                                    failedBatchIds = emptyList(),
                                     nextBatchesWordIds = readingRemainingQueue.map { it.id }
                                 )
                             )
@@ -2327,6 +2378,7 @@ fun DualTrackStudyScreen(
                                         words = curWords,
                                         isMistakeReview = false,
                                         initialPassedIds = cp.passedBatchIds.toSet(),
+                                        initialFailedIds = cp.failedBatchIds.toSet(),
                                         initialCompletedCount = cp.completedInBatch,
                                         initialBatchTotal = batchTotal
                                     )
@@ -2457,9 +2509,51 @@ fun DualTrackStudyScreen(
                     mode = DrillTrackMode.PROXY_MIXED,
                     targetWriteStreak = effectiveWriteM,
                     initialPassedBatchIds = spec.initialPassedIds,
+                    initialFailedBatchIds = spec.initialFailedIds,
                     initialCompletedCount = spec.initialCompletedCount,
                     initialBatchTotal = spec.initialBatchTotal,
-                    onProxyProgressChanged = { remainingIds, completedCount, passedIds ->
+                    remainingBatchCount = proxyRemainingQueue.size,
+                    onStartNextBatch = {
+                        val nextRaw = proxyRemainingQueue
+                        if (nextRaw.isNotEmpty()) {
+                            val configuredChunk = DualTrackQuizEngine.getProxyBatchSize(context)
+                            val nextBatch = if (configuredChunk > 0 && nextRaw.size > configuredChunk) nextRaw.take(configuredChunk) else nextRaw
+                            val rest = if (configuredChunk > 0 && nextRaw.size > configuredChunk) nextRaw.drop(configuredChunk) else emptyList()
+                            proxyRemainingQueue = rest
+                            DualTrackQuizEngine.saveProxyCheckpoint(
+                                context = context,
+                                checkpoint = ReadingProxyCheckpoint(
+                                    wordbookId = wbId,
+                                    titleBase = proxyBatchTitleBase,
+                                    stage = 1,
+                                    remainingWordIds = nextBatch.map { it.id },
+                                    totalBatchCount = nextBatch.size,
+                                    completedInBatch = 0,
+                                    passedBatchIds = emptyList(),
+                                    failedBatchIds = emptyList(),
+                                    nextBatchesWordIds = rest.map { it.id }
+                                )
+                            )
+                            proxyCheckpointRefreshTick += 1L
+                            val nextTitle = if (rest.isNotEmpty()) {
+                                "$proxyBatchTitleBase · 本组 ${nextBatch.size} 词（余 ${rest.size}）"
+                            } else {
+                                "$proxyBatchTitleBase · 末组 ${nextBatch.size} 词"
+                            }
+                            wProxyStage1Session = Step1SessionSpec(
+                                key = System.nanoTime(),
+                                title = nextTitle,
+                                words = nextBatch,
+                                isMistakeReview = false,
+                                initialPassedIds = emptySet(),
+                                initialFailedIds = emptySet(),
+                                initialCompletedCount = 0,
+                                initialBatchTotal = nextBatch.size
+                            )
+                            activePage = ReadingTabPage.W_PROXY_STEP1
+                        }
+                    },
+                    onProxyProgressChanged = { remainingIds, completedCount, passedIds, failedIds ->
                         if (remainingIds.isNotEmpty()) {
                             DualTrackQuizEngine.saveProxyCheckpoint(
                                 context = context,
@@ -2471,6 +2565,7 @@ fun DualTrackStudyScreen(
                                     totalBatchCount = spec.initialBatchTotal,
                                     completedInBatch = completedCount,
                                     passedBatchIds = passedIds.toList(),
+                                    failedBatchIds = failedIds.toList(),
                                     nextBatchesWordIds = proxyRemainingQueue.map { it.id }
                                 )
                             )
@@ -2485,6 +2580,7 @@ fun DualTrackStudyScreen(
                                     totalBatchCount = passedIds.size,
                                     completedInBatch = 0,
                                     passedBatchIds = emptyList(),
+                                    failedBatchIds = emptyList(),
                                     nextBatchesWordIds = proxyRemainingQueue.map { it.id }
                                 )
                             )
@@ -2499,6 +2595,7 @@ fun DualTrackStudyScreen(
                                     totalBatchCount = 0,
                                     completedInBatch = 0,
                                     passedBatchIds = emptyList(),
+                                    failedBatchIds = emptyList(),
                                     nextBatchesWordIds = proxyRemainingQueue.map { it.id }
                                 )
                             )
@@ -2795,9 +2892,12 @@ private fun Step1EnToCnScreen(
     mode: DrillTrackMode = DrillTrackMode.R_TRACK,
     targetWriteStreak: Int = 2,
     initialPassedBatchIds: Set<String> = emptySet(),
+    initialFailedBatchIds: Set<String> = emptySet(),
     initialCompletedCount: Int = 0,
     initialBatchTotal: Int = initialWords.size,
-    onProxyProgressChanged: ((remainingWordIds: List<String>, completedCount: Int, passedIds: Set<String>) -> Unit)? = null
+    remainingBatchCount: Int = 0,
+    onStartNextBatch: (() -> Unit)? = null,
+    onProxyProgressChanged: ((remainingWordIds: List<String>, completedCount: Int, passedIds: Set<String>, failedIds: Set<String>) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -2811,6 +2911,8 @@ private fun Step1EnToCnScreen(
     var clearedCount by remember(sessionKey) { mutableIntStateOf(initialCompletedCount) }
     var wrongCount by remember(sessionKey) { mutableIntStateOf(0) }
     var passedBatchIds by remember(sessionKey) { mutableStateOf(initialPassedBatchIds) }
+    var failedInBatchIds by remember(sessionKey) { mutableStateOf(initialFailedBatchIds) }
+    var reinforcedDoneIds by remember(sessionKey) { mutableStateOf<Set<String>>(emptySet()) }
     var lastWasNoneTrap by remember(sessionKey) { mutableStateOf(false) }
 
     var selectedIdx by remember(sessionKey, cursor) { mutableIntStateOf(-1) }
@@ -2852,8 +2954,8 @@ private fun Step1EnToCnScreen(
         }
     }
 
-    // 启用断点回调时，每答题/切词即时刷新持久化断点，防止中途退出丢失进度
-    LaunchedEffect(cursor, isAnswered, queue.size, passedBatchIds.size, sessionKey) {
+    // 启用断点回调时，每答题/切词即时刷新持久化断点，防止中途退出丢失进度与已答错记录
+    LaunchedEffect(cursor, isAnswered, queue.size, passedBatchIds.size, failedInBatchIds.size, sessionKey) {
         if (onProxyProgressChanged != null && queue.isNotEmpty()) {
             val nextIdx = if (isAnswered) cursor + 1 else cursor
             val remainIds = if (nextIdx < queue.size) {
@@ -2861,8 +2963,9 @@ private fun Step1EnToCnScreen(
             } else {
                 emptyList()
             }
-            val completed = (initialCompletedCount + nextIdx).coerceAtMost(totalTarget)
-            onProxyProgressChanged(remainIds, completed, passedBatchIds)
+            val remainUniqueCount = remainIds.distinct().size
+            val completed = (totalTarget - remainUniqueCount).coerceIn(0, totalTarget)
+            onProxyProgressChanged(remainIds, completed, passedBatchIds, failedInBatchIds)
         }
     }
 
@@ -2901,10 +3004,15 @@ private fun Step1EnToCnScreen(
         null -> history.isNotEmpty()
         else -> rIdx > 0
     }
+    val isReinforceRound = currentWord != null && currentWord.id in failedInBatchIds
     val headerProgressBadge = when (val rIdx = reviewIndex) {
         null -> if (currentWord != null) {
-            val displayNum = (initialCompletedCount + cursor + 1).coerceAtMost(totalTarget)
-            "$displayNum/$totalTarget"
+            if (isReinforceRound) {
+                "错词巩固 · 剩 ${(queue.size - cursor).coerceAtLeast(1)} 词"
+            } else {
+                val displayNum = (initialCompletedCount + cursor + 1).coerceAtMost(totalTarget)
+                "$displayNum/$totalTarget"
+            }
         } else null
         else -> "回顾 ${rIdx + 1}/${history.size}"
     }
@@ -2919,8 +3027,16 @@ private fun Step1EnToCnScreen(
         SubPageHeader(
             title = headerTitle,
             rightBadge = headerProgressBadge,
-            rightBadgePalette = palette.goldSoft to palette.gold,
-            rightBadgeBorder = palette.goldBorder,
+            rightBadgePalette = if (isReinforceRound && reviewIndex == null) {
+                palette.redSoft to palette.red
+            } else {
+                palette.goldSoft to palette.gold
+            },
+            rightBadgeBorder = if (isReinforceRound && reviewIndex == null) {
+                palette.redBorder
+            } else {
+                palette.goldBorder
+            },
             showPrevChip = currentWord != null || history.isNotEmpty(),
             prevChipEnabled = canStepPrev,
             onPrevClick = {
@@ -3045,21 +3161,25 @@ private fun Step1EnToCnScreen(
                 }
             }
         } else if (currentWord == null || question == null) {
-            val nextStage2Words = remember(latestSnapshot, mode, targetWriteStreak, passedBatchIds) {
+            val nextStage2Words = remember(latestSnapshot, mode, targetWriteStreak, passedBatchIds, failedInBatchIds) {
                 if (mode == DrillTrackMode.PROXY_MIXED) {
-                    val passedInBatch = latestSnapshot.filter { it.id in passedBatchIds }
+                    val passedInBatch = latestSnapshot.filter { it.id in passedBatchIds && it.id !in failedInBatchIds }
                     val wPending = DualTrackQuizEngine.getWriteProxyPendingStage2Words(latestSnapshot, targetWriteStreak)
+                        .filter { it.id !in failedInBatchIds }
                     val rPending = DualTrackQuizEngine.getStep2ReadingWords(
                         latestSnapshot.filter { DualTrackQuizEngine.effectiveTrack(it) == DualTrackQuizEngine.TRACK_READ }
-                    )
+                    ).filter { it.id !in failedInBatchIds }
                     (passedInBatch + wPending + rPending).distinctBy { it.id }
                 } else {
-                    DualTrackQuizEngine.getStep2ReadingWords(
+                    val passedInBatch = latestSnapshot.filter { it.id in passedBatchIds && it.id !in failedInBatchIds }
+                    val rPending = DualTrackQuizEngine.getStep2ReadingWords(
                         latestSnapshot.filter { DualTrackQuizEngine.effectiveTrack(it) == DualTrackQuizEngine.TRACK_READ }
-                    )
+                    ).filter { it.id !in failedInBatchIds }
+                    (passedInBatch + rPending).distinctBy { it.id }
                 }
             }
             val latestStep2Count = nextStage2Words.size
+            val canLaunchNextBatchDirectly = latestStep2Count == 0 && remainingBatchCount > 0 && onStartNextBatch != null
             CompletionFlatState(
                 badgeText = when {
                     mode == DrillTrackMode.PROXY_MIXED -> "阅读代刷 · 阶段 1 完成"
@@ -3073,21 +3193,29 @@ private fun Step1EnToCnScreen(
                     totalTarget == 0 && mode == DrillTrackMode.PROXY_MIXED -> "当前范围阶段 1 已无待刷词条"
                     totalTarget == 0 -> "当前单元英译汉已全部清空"
                     mode == DrillTrackMode.PROXY_MIXED -> "本批 ${totalTarget} 词英译汉处理完成"
-                    else -> "本组 ${totalTarget} 词已全部通过英译汉"
+                    else -> "本组 ${totalTarget} 词英译汉已完成"
                 },
                 subtitle = when {
-                    mode == DrillTrackMode.PROXY_MIXED ->
-                        "本轮通过 $clearedCount 词（W 词已挂入待清汉译英，R 词按阅读轨进入汉译英）· 答错 $wrongCount 词。"
                     totalTarget == 0 ->
                         "已过关词汇正在「汉译英」或「阅读终检」中流转，可点击下方按钮继续。"
                     isMistakeReview ->
-                        "错题已解除待刷标记，需重新通过「汉译英」及 Day 2/3 阅读终检。"
+                        "首过进入汉译英 ${passedBatchIds.size} 词 · 错词队尾巩固 ${failedInBatchIds.size} 词（首答曾错词仍保留错题标记，留待下轮重测）。"
                     else ->
-                        "通过的词已全部自动流入「汉译英」（错答放回队尾次数：$wrongCount）。"
+                        "首过进入汉译英 ${passedBatchIds.size} 词 · 错词队尾巩固 ${failedInBatchIds.size} 词（不进本轮汉译英，留待下轮重测）。"
                 },
-                primaryButtonText = if (latestStep2Count > 0) "立即进入汉译英 ($latestStep2Count 词)" else null,
+                primaryButtonText = when {
+                    latestStep2Count > 0 -> "立即进入汉译英 ($latestStep2Count 词)"
+                    canLaunchNextBatchDirectly -> "继续下一组（剩余 $remainingBatchCount 词）"
+                    else -> null
+                },
                 primaryButtonIsGreen = false,
-                onPrimaryClick = { onContinueStep2(nextStage2Words) },
+                onPrimaryClick = {
+                    if (latestStep2Count > 0) {
+                        onContinueStep2(nextStage2Words)
+                    } else {
+                        onStartNextBatch?.invoke()
+                    }
+                },
                 secondaryButtonText = if (mode == DrillTrackMode.PROXY_MIXED) "返回阅读代刷词书" else "返回词书",
                 onSecondaryClick = onBack,
                 palette = palette
@@ -3103,6 +3231,16 @@ private fun Step1EnToCnScreen(
             } else {
                 null
             }
+            val progressSliceStart = if (isAnswered && isCurrentCorrect) (cursor + 1).coerceAtMost(queue.size) else cursor
+            val remainingUniqueCount = if (progressSliceStart < queue.size) {
+                queue.subList(progressSliceStart, queue.size).map { it.id }.distinct().size
+            } else {
+                0
+            }
+            val resolvedUniqueCount = maxOf(
+                passedBatchIds.size + reinforcedDoneIds.size,
+                totalTarget - remainingUniqueCount
+            ).coerceIn(0, totalTarget)
             Column(
                 modifier = Modifier
                     .weight(1f)
@@ -3111,11 +3249,11 @@ private fun Step1EnToCnScreen(
                     .padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                // 进度细条
+                // 进度细条（按本组已彻底清完的唯一词数推进，进入队尾巩固不溢出、不卡死）
                 FlatProgressBar(
-                    progress = if (totalTarget > 0) (clearedCount.toFloat() / totalTarget).coerceIn(0f, 1f) else 0f,
+                    progress = if (totalTarget > 0) (resolvedUniqueCount.toFloat() / totalTarget).coerceIn(0f, 1f) else 0f,
                     trackColor = palette.subtle,
-                    fillColor = palette.gold
+                    fillColor = if (isReinforceRound) palette.red else palette.gold
                 )
 
                 // 题干卡片（答后可点击暂停细看真实词条释义）
@@ -3231,14 +3369,17 @@ private fun Step1EnToCnScreen(
                             val realDisp = DualTrackQuizEngine.formatDisplayMeaning(currentWord)
                             val isReadWord = DualTrackQuizEngine.effectiveTrack(currentWord) == DualTrackQuizEngine.TRACK_READ
                             val useRBehavior = mode == DrillTrackMode.R_TRACK || isReadWord
+                            val wasFailedEarlier = currentWord.id in failedInBatchIds
                             val feedbackText = when {
+                                choice.isCorrect && wasFailedEarlier ->
+                                    "巩固答对 · 本轮首答曾错，已完成英译汉巩固（不进本轮汉译英，留待下轮重测）"
                                 mode == DrillTrackMode.PROXY_MIXED && !isReadWord -> when {
                                     choice.isCorrect && question.isNoneTrap ->
                                         "识破防蒙陷阱（正解：$realDisp）· W词已挂入「待清汉译英」"
                                     choice.isCorrect ->
                                         "回答正确 · W词已挂入「待清汉译英」（汉译英通关后顺序次数 +1）"
                                     else ->
-                                        "回答错误（正解：$realDisp）· W词留待下轮代刷"
+                                        "回答错误（正解：$realDisp）· 已放入队尾巩固（不进本轮汉译英）"
                                 }
                                 else -> when {
                                     choice.isCorrect && question.isNoneTrap ->
@@ -3246,7 +3387,7 @@ private fun Step1EnToCnScreen(
                                     choice.isCorrect ->
                                         "回答正确 · 已流入「汉译英」"
                                     else ->
-                                        "回答错误（正解：$realDisp）· 已放入队尾并记入「错题集合」"
+                                        "回答错误（正解：$realDisp）· 已放入队尾巩固并记入「错题集合」（不进本轮汉译英）"
                                 }
                             }
                             history = history + QuizHistoryItem(
@@ -3258,56 +3399,100 @@ private fun Step1EnToCnScreen(
                                 feedbackText = feedbackText
                             )
                             if (choice.isCorrect) {
-                                clearedCount += 1
-                                passedBatchIds = passedBatchIds + currentWord.id
-                                if (!useRBehavior) {
-                                    pendingPersistJob = scope.launch {
-                                        val updated = repository.updateWordDualTrack(wordbookId, currentWord.id) { item ->
-                                            val alreadyFullOrMastered = item.studyStatus == 3 ||
-                                                DualTrackQuizEngine.isWriteReadyForFinalCheck(item, targetWriteStreak)
-                                            if (alreadyFullOrMastered) {
-                                                item.copy(lastStudiedTime = now)
-                                            } else {
+                                if (wasFailedEarlier) {
+                                    // 队尾巩固答对：绝不加入 passedBatchIds，绝不写 stage1Done / wProxyStage1Done = true
+                                    reinforcedDoneIds = reinforcedDoneIds + currentWord.id
+                                    passedBatchIds = passedBatchIds - currentWord.id
+                                    if (!useRBehavior) {
+                                        pendingPersistJob = scope.launch {
+                                            val updated = repository.updateWordDualTrack(wordbookId, currentWord.id) { item ->
                                                 item.copy(
-                                                    wProxyStage1Done = true,
-                                                    studyStatus = if (item.studyStatus == 0) 1 else item.studyStatus,
+                                                    wProxyStage1Done = false,
+                                                    studyStatus = maxOf(item.studyStatus, 1),
                                                     lastStudiedTime = now
                                                 )
                                             }
+                                            if (updated.isNotEmpty()) {
+                                                latestSnapshot = updated
+                                                onWordsUpdated(updated)
+                                            }
                                         }
-                                        if (updated.isNotEmpty()) {
-                                            latestSnapshot = updated
-                                            onWordsUpdated(updated)
+                                    } else {
+                                        pendingPersistJob = scope.launch {
+                                            val updated = repository.syncGlobalReadingWordUpdate(wordbookId, currentWord) { item ->
+                                                if (item.studyStatus == 3 || DualTrackQuizEngine.isInReadingDay2OrDay3(item)) {
+                                                    item.copy(lastStudiedTime = now)
+                                                } else {
+                                                    item.copy(
+                                                        stage1Done = false,
+                                                        stage2Done = false,
+                                                        studyStatus = maxOf(item.studyStatus, 1),
+                                                        lastStudiedTime = now
+                                                    )
+                                                }
+                                            }
+                                            if (updated.isNotEmpty()) {
+                                                latestSnapshot = updated
+                                                onWordsUpdated(updated)
+                                            }
                                         }
                                     }
                                 } else {
-                                    if (isMistakeReview) {
-                                        ReadingMistakeRepository.markWordResolvedGlobally(context, currentWord.word)
-                                    }
-                                    pendingPersistJob = scope.launch {
-                                        val updated = repository.syncGlobalReadingWordUpdate(wordbookId, currentWord) { item ->
-                                            if (item.studyStatus == 3 || DualTrackQuizEngine.isInReadingDay2OrDay3(item)) {
-                                                item.copy(lastStudiedTime = now)
-                                            } else if (!item.stage1Done || mode == DrillTrackMode.PROXY_MIXED) {
-                                                item.copy(
-                                                    stage1Done = true,
-                                                    stage2Done = false,
-                                                    studyStatus = if (item.studyStatus == 0) 1 else item.studyStatus,
-                                                    lastStudiedTime = now
-                                                )
-                                            } else {
-                                                item.copy(lastStudiedTime = now)
+                                    // 首答一次过：正式晋级阶段 2「汉译英」
+                                    clearedCount += 1
+                                    passedBatchIds = passedBatchIds + currentWord.id
+                                    if (!useRBehavior) {
+                                        pendingPersistJob = scope.launch {
+                                            val updated = repository.updateWordDualTrack(wordbookId, currentWord.id) { item ->
+                                                val alreadyFullOrMastered = item.studyStatus == 3 ||
+                                                    DualTrackQuizEngine.isWriteReadyForFinalCheck(item, targetWriteStreak)
+                                                if (alreadyFullOrMastered) {
+                                                    item.copy(lastStudiedTime = now)
+                                                } else {
+                                                    item.copy(
+                                                        wProxyStage1Done = true,
+                                                        studyStatus = if (item.studyStatus == 0) 1 else item.studyStatus,
+                                                        lastStudiedTime = now
+                                                    )
+                                                }
+                                            }
+                                            if (updated.isNotEmpty()) {
+                                                latestSnapshot = updated
+                                                onWordsUpdated(updated)
                                             }
                                         }
-                                        if (updated.isNotEmpty()) {
-                                            latestSnapshot = updated
-                                            onWordsUpdated(updated)
+                                    } else {
+                                        if (isMistakeReview) {
+                                            ReadingMistakeRepository.markWordResolvedGlobally(context, currentWord.word)
+                                        }
+                                        pendingPersistJob = scope.launch {
+                                            val updated = repository.syncGlobalReadingWordUpdate(wordbookId, currentWord) { item ->
+                                                if (item.studyStatus == 3 || DualTrackQuizEngine.isInReadingDay2OrDay3(item)) {
+                                                    item.copy(lastStudiedTime = now)
+                                                } else if (!item.stage1Done || mode == DrillTrackMode.PROXY_MIXED) {
+                                                    item.copy(
+                                                        stage1Done = true,
+                                                        stage2Done = false,
+                                                        studyStatus = if (item.studyStatus == 0) 1 else item.studyStatus,
+                                                        lastStudiedTime = now
+                                                    )
+                                                } else {
+                                                    item.copy(lastStudiedTime = now)
+                                                }
+                                            }
+                                            if (updated.isNotEmpty()) {
+                                                latestSnapshot = updated
+                                                onWordsUpdated(updated)
+                                            }
                                         }
                                     }
                                 }
                             } else {
                                 autoAdvancePaused = true
                                 wrongCount += 1
+                                failedInBatchIds = failedInBatchIds + currentWord.id
+                                passedBatchIds = passedBatchIds - currentWord.id
+                                queue = queue + currentWord
                                 if (!useRBehavior) {
                                     pendingPersistJob = scope.launch {
                                         val updated = repository.updateWordDualTrack(wordbookId, currentWord.id) { item ->
@@ -3331,7 +3516,6 @@ private fun Step1EnToCnScreen(
                                         wrongOptionText = choice.text,
                                         isTimeout = false
                                     )
-                                    queue = queue + currentWord
                                     pendingPersistJob = scope.launch {
                                         val updated = repository.syncGlobalReadingWordUpdate(wordbookId, currentWord) { item ->
                                             if (item.studyStatus == 3) {
@@ -3367,9 +3551,9 @@ private fun Step1EnToCnScreen(
                             val isReadWord = DualTrackQuizEngine.effectiveTrack(currentWord) == DualTrackQuizEngine.TRACK_READ
                             val useRBehavior = mode == DrillTrackMode.R_TRACK || isReadWord
                             val feedbackText = if (!useRBehavior) {
-                                "标记为不认识（正解：$realDisp）· 不蒙直接记牢，W词留待下轮代刷"
+                                "标记为不认识（正解：$realDisp）· 已放入队尾巩固（不进本轮汉译英）"
                             } else {
-                                "标记为不认识（正解：$realDisp）· 已放入本组队尾巩固并记入「错题集合」"
+                                "标记为不认识（正解：$realDisp）· 已放入队尾巩固并记入「错题集合」（不进本轮汉译英）"
                             }
                             selectedIdx = -1
                             isAnswered = true
@@ -3377,6 +3561,9 @@ private fun Step1EnToCnScreen(
                             autoAdvancePaused = true
                             lastWasNoneTrap = question.isNoneTrap
                             wrongCount += 1
+                            failedInBatchIds = failedInBatchIds + currentWord.id
+                            passedBatchIds = passedBatchIds - currentWord.id
+                            queue = queue + currentWord
                             history = history + QuizHistoryItem(
                                 word = currentWord,
                                 question = question,
@@ -3408,7 +3595,6 @@ private fun Step1EnToCnScreen(
                                     wrongOptionText = "主动标记：不认识",
                                     isTimeout = false
                                 )
-                                queue = queue + currentWord
                                 pendingPersistJob = scope.launch {
                                     val updated = repository.syncGlobalReadingWordUpdate(wordbookId, currentWord) { item ->
                                         if (item.studyStatus == 3) {
