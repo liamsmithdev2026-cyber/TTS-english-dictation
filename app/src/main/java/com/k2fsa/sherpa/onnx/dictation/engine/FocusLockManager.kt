@@ -218,6 +218,7 @@ object FocusLockManager {
         _activeSessionLabel.value = label
         isLocking = true
         _isLockingFlow.value = true
+        BackgroundAudioBlocker.startBlocking(appCtx)
         activeServiceRef?.get()?.let { svc ->
             svc.updateForegroundKeepAlive(true, label)
             svc.checkMiniWindowImmediately()
@@ -228,6 +229,7 @@ object FocusLockManager {
         isLocking = false
         _isLockingFlow.value = false
         _activeSessionLabel.value = ""
+        BackgroundAudioBlocker.stopBlocking()
         activeServiceRef?.get()?.let { svc ->
             svc.updateForegroundKeepAlive(false, "")
             svc.onWordAppReturnedToForeground()

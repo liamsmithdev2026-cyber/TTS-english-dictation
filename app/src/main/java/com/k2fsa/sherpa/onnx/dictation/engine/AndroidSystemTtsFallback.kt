@@ -23,8 +23,12 @@ object AndroidSystemTtsFallback {
 
     @Volatile
     private var tts: TextToSpeech? = null
+    @Volatile
+    private var isSpeakingNow: Boolean = false
     private val isInitialized = AtomicBoolean(false)
     private val initLock = Any()
+
+    fun isPlayingAudio(): Boolean = isSpeakingNow
 
     fun initialize(context: Context) {
         if (tts != null && isInitialized.get()) return
@@ -79,34 +83,45 @@ object AndroidSystemTtsFallback {
 
             currentTts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                 override fun onStart(id: String?) {
+                    isSpeakingNow = true
                     Log.d(TAG, "System TTS 开始发音: '$cleanWord' (id: $id)")
                 }
 
                 override fun onDone(id: String?) {
-                    if (id == utteranceId && cont.isActive) {
-                        Log.d(TAG, "System TTS 发音完成: '$cleanWord'")
-                        TtsDiagnosticState.recordSystemTtsFallback(word, cleanWord)
-                        cont.resume(true)
+                    if (id == utteranceId) {
+                        isSpeakingNow = false
+                        if (cont.isActive) {
+                            Log.d(TAG, "System TTS 发音完成: '$cleanWord'")
+                            TtsDiagnosticState.recordSystemTtsFallback(word, cleanWord)
+                            cont.resume(true)
+                        }
                     }
                 }
 
                 override fun onError(id: String?) {
-                    if (id == utteranceId && cont.isActive) {
-                        Log.w(TAG, "System TTS 发音出错: '$cleanWord'")
-                        cont.resume(false)
+                    if (id == utteranceId) {
+                        isSpeakingNow = false
+                        if (cont.isActive) {
+                            Log.w(TAG, "System TTS 发音出错: '$cleanWord'")
+                            cont.resume(false)
+                        }
                     }
                 }
 
                 @Deprecated("Deprecated in Java")
                 override fun onError(id: String?, errorCode: Int) {
-                    if (id == utteranceId && cont.isActive) {
-                        Log.w(TAG, "System TTS 发音出错(code $errorCode): '$cleanWord'")
-                        cont.resume(false)
+                    if (id == utteranceId) {
+                        isSpeakingNow = false
+                        if (cont.isActive) {
+                            Log.w(TAG, "System TTS 发音出错(code $errorCode): '$cleanWord'")
+                            cont.resume(false)
+                        }
                     }
                 }
             })
 
             cont.invokeOnCancellation {
+                isSpeakingNow = false
                 try {
                     currentTts.stop()
                 } catch (_: Exception) {}
@@ -120,6 +135,7 @@ object AndroidSystemTtsFallback {
             )
 
             if (speakResult != TextToSpeech.SUCCESS) {
+                isSpeakingNow = false
                 Log.e(TAG, "TextToSpeech.speak 调用失败: $speakResult")
                 if (cont.isActive) cont.resume(false)
             }
@@ -127,12 +143,14 @@ object AndroidSystemTtsFallback {
     }
 
     fun stopAudio() {
+        isSpeakingNow = false
         try {
             tts?.stop()
         } catch (_: Exception) {}
     }
 
     fun release() {
+        isSpeakingNow = false
         try {
             tts?.stop()
             tts?.shutdown()

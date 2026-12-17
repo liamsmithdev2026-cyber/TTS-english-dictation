@@ -44,6 +44,10 @@ object DictionaryAudioFallback {
     private var activePlayer: MediaPlayer? = null
     private val playerLock = Any()
 
+    fun isPlayingAudio(): Boolean = synchronized(playerLock) {
+        runCatching { activePlayer?.isPlaying == true }.getOrDefault(false)
+    }
+
     fun isNetworkAvailable(context: Context): Boolean {
         return try {
             val cm = context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager

@@ -301,7 +301,7 @@ fun GeneralSettingsScreen(
                                 )
                                 Spacer(modifier = Modifier.height(2.dp))
                                 Text(
-                                    text = "进入背词/听写自动锁机，切出其他应用立即拉回",
+                                    text = "进入背词/听写自动锁机并静默禁止后台放歌，切出立即拉回",
                                     color = TextSecondary,
                                     fontSize = 12.sp
                                 )
@@ -376,7 +376,7 @@ fun GeneralSettingsScreen(
                                 )
                                 Text(
                                     text = if (effectiveLockActive) {
-                                        "已开启：本轮背完或听写结束自动解锁"
+                                        "已开启：背词期间禁止切出与后台听歌，完成后自动解锁"
                                     } else if (focusLockEnabled && !isAccessibilityEnabled) {
                                         "开关已开，但尚未授予系统无障碍权限"
                                     } else {
@@ -513,7 +513,7 @@ fun GeneralSettingsScreen(
                         }
 
                         Text(
-                            text = "仅需在系统无障碍中授权一次（覆盖安装后若显示「需重开无障碍」，在无障碍里关一次再开即可）；不背词时完全静默待命不耗电；来电、锁屏与输入法自动放行。开启「后台弹出界面」可无感秒拉回，未开启时也会弹出全屏专注盾牌死死挡住其他应用。",
+                            text = "仅需在系统无障碍中授权一次（覆盖安装后若显示「需重开无障碍」，在无障碍里关一次再开即可）；不背词时完全静默待命不耗电；来电、锁屏与输入法自动放行。若手机曾开启「声音助手 · 允许多应用同时播放」，建议关闭该项以确保第三方音乐 App 无法绕过焦点控制。",
                             color = TextMuted,
                             fontSize = 11.5.sp,
                             lineHeight = 17.sp
