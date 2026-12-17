@@ -36,6 +36,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
@@ -62,6 +63,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -83,13 +85,20 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.k2fsa.sherpa.onnx.R
@@ -138,7 +147,8 @@ fun DashboardScreen(
     onOpenSettingsHub: () -> Unit = {},
     onOpenImportWordbook: () -> Unit = {},
     onOpenDataOverview: () -> Unit = {},
-    onOpenWordbookTransfer: () -> Unit = {}
+    onOpenWordbookTransfer: () -> Unit = {},
+    onOpenWordSearch: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -356,9 +366,109 @@ fun DashboardScreen(
             }
         }
 
+        val listState = rememberLazyListState()
+        val density = LocalDensity.current
+        val haptic = LocalHapticFeedback.current
+        val triggerRawPullPx = remember(density) { with(density) { 125.dp.toPx() } }
+        var rawPullPx by remember { mutableFloatStateOf(0f) }
+        var hapticFired by remember { mutableStateOf(false) }
+
+        val pullToSearchConnection = remember(listState, triggerRawPullPx, haptic, onOpenWordSearch) {
+            object : NestedScrollConnection {
+                override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                    if (source == NestedScrollSource.UserInput && rawPullPx > 0f && available.y < 0f) {
+                        val consumedY = maxOf(available.y, -rawPullPx)
+                        rawPullPx = (rawPullPx + consumedY).coerceAtLeast(0f)
+                        if (rawPullPx < triggerRawPullPx) {
+                            hapticFired = false
+                        }
+                        return Offset(0f, consumedY)
+                    }
+                    return Offset.Zero
+                }
+
+                override fun onPostScroll(
+                    consumed: Offset,
+                    available: Offset,
+                    source: NestedScrollSource
+                ): Offset {
+                    if (source == NestedScrollSource.UserInput &&
+                        available.y > 0f &&
+                        listState.firstVisibleItemIndex == 0 &&
+                        listState.firstVisibleItemScrollOffset == 0
+                    ) {
+                        val nextPull = (rawPullPx + available.y).coerceAtMost(triggerRawPullPx * 1.45f)
+                        if (!hapticFired && nextPull >= triggerRawPullPx) {
+                            hapticFired = true
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        }
+                        rawPullPx = nextPull
+                        return Offset(0f, available.y)
+                    }
+                    return Offset.Zero
+                }
+
+                override suspend fun onPreFling(available: Velocity): Velocity {
+                    val shouldOpen = rawPullPx >= triggerRawPullPx
+                    rawPullPx = 0f
+                    hapticFired = false
+                    if (shouldOpen) {
+                        onOpenWordSearch()
+                    }
+                    return Velocity.Zero
+                }
+            }
+        }
+
+        val pullProgress = (rawPullPx / triggerRawPullPx).coerceIn(0f, 1f)
+        val rawIndicatorDp = if (pullProgress > 0.30f) {
+            with(density) { (rawPullPx * 0.42f).toDp() }.coerceIn(0.dp, 54.dp)
+        } else {
+            0.dp
+        }
+        val indicatorHeight by animateDpAsState(
+            targetValue = rawIndicatorDp,
+            animationSpec = tween(durationMillis = if (rawPullPx > 0f) 40 else 220),
+            label = "pullToSearchHeight"
+        )
+
+        if (indicatorHeight > 2.dp) {
+            val isReady = pullProgress >= 1f
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(indicatorHeight),
+                contentAlignment = Alignment.Center
+            ) {
+                if (indicatorHeight >= 22.dp) {
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(if (isReady) palette.gold else palette.goldSoft)
+                            .border(
+                                1.dp,
+                                if (isReady) palette.gold else palette.gold.copy(alpha = 0.45f),
+                                CircleShape
+                            )
+                            .padding(horizontal = 14.dp, vertical = 5.dp)
+                    ) {
+                        Text(
+                            text = if (isReady) "松手进入单词搜索" else "继续狠拉以查词",
+                            color = if (isReady) Color.White else palette.gold,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+        }
+
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .fillMaxSize()
+                .nestedScroll(pullToSearchConnection)
                 .padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
@@ -379,7 +489,8 @@ fun DashboardScreen(
                             showUnitProgressPieDialog = true
                         }
                     },
-                    onOpenTransfer = onOpenWordbookTransfer
+                    onOpenTransfer = onOpenWordbookTransfer,
+                    onOpenWordSearch = onOpenWordSearch
                 )
             }
 

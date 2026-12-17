@@ -207,7 +207,8 @@ internal fun ActiveWordbookHeroStage(
     onOpenManage: (Wordbook) -> Unit,
     onOpenUnits: (Wordbook) -> Unit,
     onOpenProgressOverview: (Wordbook) -> Unit,
-    onOpenTransfer: () -> Unit
+    onOpenTransfer: () -> Unit,
+    onOpenWordSearch: () -> Unit = {}
 ) {
     val palette = rememberDashboardPalette()
     val cardShape = RoundedCornerShape(24.dp)
@@ -244,7 +245,8 @@ internal fun ActiveWordbookHeroStage(
                         onOpenDetail = { onOpenDetail(wb) },
                         onOpenManage = { onOpenManage(wb) },
                         onOpenUnits = { onOpenUnits(wb) },
-                        onOpenProgressOverview = { onOpenProgressOverview(wb) }
+                        onOpenProgressOverview = { onOpenProgressOverview(wb) },
+                        onCoverClick = onOpenWordSearch
                     )
                 }
             }
@@ -357,7 +359,8 @@ private fun HeroWordbookPageContent(
     onOpenDetail: () -> Unit,
     onOpenManage: () -> Unit,
     onOpenUnits: () -> Unit,
-    onOpenProgressOverview: () -> Unit
+    onOpenProgressOverview: () -> Unit,
+    onCoverClick: () -> Unit = onOpenDetail
 ) {
     val coverBitmapState by produceState<Bitmap?>(initialValue = null, wb.coverUri) {
         value = withContext(Dispatchers.IO) {
@@ -489,7 +492,7 @@ private fun HeroWordbookPageContent(
                     wb = wb,
                     coverBitmap = coverBitmapState,
                     palette = palette,
-                    onClick = onOpenDetail
+                    onClick = onCoverClick
                 )
 
                 Column(

@@ -7,7 +7,9 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -89,6 +91,7 @@ import com.k2fsa.sherpa.onnx.dictation.ui.screens.WordListScreen
 import com.k2fsa.sherpa.onnx.dictation.ui.screens.WordbookHubScreen
 import com.k2fsa.sherpa.onnx.dictation.ui.screens.WordbookHubSnapshotCache
 import com.k2fsa.sherpa.onnx.dictation.ui.screens.ReadingQuizSettingsScreen
+import com.k2fsa.sherpa.onnx.dictation.ui.screens.WordSearchScreen
 import com.k2fsa.sherpa.onnx.dictation.ui.screens.WordbookTransferScreen
 import com.k2fsa.sherpa.onnx.dictation.ui.theme.AccentOrange
 import com.k2fsa.sherpa.onnx.dictation.ui.theme.BottomNavBackground
@@ -137,6 +140,7 @@ fun MainScaffold(repository: WordbookRepository) {
     var showTodayReviewScreen by remember { mutableStateOf(false) }
     var showErrorNotebookScreen by remember { mutableStateOf(false) }
     var showMasteryFinalCheckScreen by remember { mutableStateOf(false) }
+    var showWordSearchScreen by remember { mutableStateOf(false) }
 
     // 听写会话状态 (配置, 词表, 标题, 起始索引)
     var activeDictationSession by remember { mutableStateOf<DictationSessionPayload?>(null) }
@@ -416,7 +420,8 @@ fun MainScaffold(repository: WordbookRepository) {
                             onOpenSettingsHub = { showSettingsHubScreen = true },
                             onOpenImportWordbook = { showImportWordbookScreen = true },
                             onOpenDataOverview = { showDataOverviewScreen = true },
-                            onOpenWordbookTransfer = { showWordbookTransferScreen = true }
+                            onOpenWordbookTransfer = { showWordbookTransferScreen = true },
+                            onOpenWordSearch = { showWordSearchScreen = true }
                         )
                         1 -> WordbookHubScreen(
                             repository = repository,
@@ -636,6 +641,19 @@ fun MainScaffold(repository: WordbookRepository) {
                     }
                     activeWordListWordbook = targetWb
                 }
+            )
+        }
+
+        // 6. 全屏单词搜索与家族树/形近词词典页（自顶向下平滑呼出）
+        AnimatedVisibility(
+            visible = showWordSearchScreen,
+            enter = slideInVertically(initialOffsetY = { -it / 3 }) + fadeIn(),
+            exit = slideOutVertically(targetOffsetY = { -it / 3 }) + fadeOut(),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            WordSearchScreen(
+                repository = repository,
+                onBack = { showWordSearchScreen = false }
             )
         }
     }

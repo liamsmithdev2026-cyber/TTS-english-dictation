@@ -104,6 +104,7 @@ object LexiconSqliteEngine {
     const val TABLE_PHRASES = "phrases_dictionary"
     const val TABLE_WORD_ITEMS = "word_items"
     const val TABLE_DAILY_STUDY_LOGS = "daily_study_logs"
+    const val TABLE_SEARCH_HISTORY = "word_search_history"
 
     const val COL_LOG_DATE_STR = "date_str"
     const val COL_LOG_LEARNED_COUNT = "learned_count"
@@ -112,6 +113,10 @@ object LexiconSqliteEngine {
 
     const val COL_WORD = "word"
     const val COL_PHRASE = "phrase"
+    const val COL_WORD_LEN = "word_len"
+    const val COL_PREFIX2 = "prefix2"
+    const val COL_ROOT_KEY = "root_key"
+    const val COL_SEARCHED_AT = "last_searched_at"
     const val COL_PHONETIC_US = "phonetic_us"
     const val COL_PHONETIC_UK = "phonetic_uk"
     const val COL_POS = "pos"
@@ -291,7 +296,18 @@ object LexiconSqliteEngine {
                 )
                 """.trimIndent()
             )
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS $TABLE_SEARCH_HISTORY (
+                    $COL_WORD TEXT PRIMARY KEY COLLATE NOCASE,
+                    $COL_SEARCHED_AT INTEGER DEFAULT 0
+                )
+                """.trimIndent()
+            )
             val requiredColumns = mapOf(
+                COL_WORD_LEN to "INTEGER DEFAULT 0",
+                COL_PREFIX2 to "TEXT DEFAULT ''",
+                COL_ROOT_KEY to "TEXT DEFAULT ''",
                 COL_POS to "TEXT DEFAULT ''",
                 COL_MEANING_ZH to "TEXT DEFAULT ''",
                 "meaning" to "TEXT DEFAULT ''",
@@ -354,11 +370,23 @@ object LexiconSqliteEngine {
                     Log.e(TAG, "Error checking columns for $tableName", e)
                 }
             }
+            runCatching {
+                db.execSQL("CREATE INDEX IF NOT EXISTS idx_words_prefix2_len ON $TABLE_WORDS($COL_PREFIX2, $COL_WORD_LEN)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS idx_words_root_key ON $TABLE_WORDS($COL_ROOT_KEY)")
+            }
         }
     }
 
+    private fun computeWordIndexMeta(word: String): Triple<Int, String, String> {
+        val clean = word.trim().lowercase(java.util.Locale.US)
+        if (clean.isEmpty()) return Triple(0, "", "")
+        val prefix2 = clean.take(2)
+        val rootKey = WordFamilyAndConfusableEngine.computeRoughRootKey(clean)
+        return Triple(clean.length, prefix2, rootKey)
+    }
+
     /**
-     * 引擎初始化，检查并自动填充内置 ECDICT 核心数据
+     * 引擎初始化，检查并自动填充内置 ECDICT 核心数据及搜索索引
      */
     fun initialize(context: Context) {
         if (dbHelper == null) {
@@ -368,8 +396,60 @@ object LexiconSqliteEngine {
                 if (stats.wordsCount == 0) {
                     prepopulateBuiltinData(context)
                 }
+                backfillSearchIndexesIfNeeded(context)
                 refreshDbStats(context)
             }
+        }
+    }
+
+    private suspend fun backfillSearchIndexesIfNeeded(context: Context) = withContext(Dispatchers.IO) {
+        val prefs = context.applicationContext.getSharedPreferences("lexicon_search_index_prefs", Context.MODE_PRIVATE)
+        if (prefs.getBoolean("words_search_idx_v1", false)) return@withContext
+        val db = dbHelper?.writableDatabase ?: return@withContext
+        runCatching {
+            val pendingWords = mutableListOf<String>()
+            val c = db.rawQuery(
+                "SELECT $COL_WORD FROM $TABLE_WORDS WHERE $COL_WORD_LEN IS NULL OR $COL_WORD_LEN = 0 OR $COL_PREFIX2 IS NULL OR $COL_PREFIX2 = '' OR $COL_ROOT_KEY IS NULL OR $COL_ROOT_KEY = ''",
+                null
+            )
+            while (c.moveToNext()) {
+                val w = c.getString(0)?.trim().orEmpty()
+                if (w.isNotEmpty()) pendingWords.add(w)
+            }
+            c.close()
+
+            if (pendingWords.isNotEmpty()) {
+                val chunkSize = 2000
+                var start = 0
+                while (start < pendingWords.size) {
+                    val end = minOf(start + chunkSize, pendingWords.size)
+                    db.beginTransaction()
+                    try {
+                        val stmt = db.compileStatement(
+                            "UPDATE $TABLE_WORDS SET $COL_WORD_LEN = ?, $COL_PREFIX2 = ?, $COL_ROOT_KEY = ? WHERE $COL_WORD = ? COLLATE NOCASE"
+                        )
+                        for (i in start until end) {
+                            val w = pendingWords[i]
+                            val (wLen, p2, rk) = computeWordIndexMeta(w)
+                            stmt.bindLong(1, wLen.toLong())
+                            stmt.bindString(2, p2)
+                            stmt.bindString(3, rk)
+                            stmt.bindString(4, w)
+                            stmt.executeUpdateDelete()
+                            stmt.clearBindings()
+                        }
+                        stmt.close()
+                        db.setTransactionSuccessful()
+                    } finally {
+                        db.endTransaction()
+                    }
+                    start = end
+                }
+                Log.i(TAG, "Backfilled search index metadata for ${pendingWords.size} words")
+            }
+            prefs.edit().putBoolean("words_search_idx_v1", true).apply()
+        }.onFailure { e ->
+            Log.w(TAG, "backfillSearchIndexesIfNeeded failed: ${e.message}")
         }
     }
 
@@ -392,8 +472,12 @@ object LexiconSqliteEngine {
                         val phonetic = if (parts.size > 1) parts[1].trim() else ""
                         val meaning = if (parts.size > 2) parts[2].trim() else ""
                         if (word.isNotBlank()) {
+                            val (wLen, p2, rk) = computeWordIndexMeta(word)
                             val values = ContentValues().apply {
                                 put(COL_WORD, word)
+                                put(COL_WORD_LEN, wLen)
+                                put(COL_PREFIX2, p2)
+                                put(COL_ROOT_KEY, rk)
                                 put(COL_PHONETIC_US, phonetic)
                                 put(COL_PHONETIC_UK, phonetic)
                                 put(COL_MEANING_ZH, meaning)
@@ -648,6 +732,10 @@ object LexiconSqliteEngine {
                 put(COL_SOURCE, "wordbook_learned")
             }
             if (!isPhrase) {
+                val (wLen, p2, rk) = computeWordIndexMeta(cleanText)
+                put(COL_WORD_LEN, wLen)
+                put(COL_PREFIX2, p2)
+                put(COL_ROOT_KEY, rk)
                 val mergedPhonetic = when {
                     existing == null -> incomingPhonetic
                     existing.phoneticUs.isBlank() -> incomingPhonetic
@@ -789,11 +877,15 @@ object LexiconSqliteEngine {
         val resolvedPhoneticUk = phoneticUs.trim().ifBlank { existing?.phoneticUk ?: "" }
         val resolvedRawDef = rawDef.trim().ifBlank { existing?.rawDefinition ?: "" }
 
+        val (wLen, p2, rk) = computeWordIndexMeta(cleanWord)
         val values = ContentValues().apply {
             if (existing == null) {
                 put(COL_WORD, cleanWord)
                 put(COL_SOURCE, source)
             }
+            put(COL_WORD_LEN, wLen)
+            put(COL_PREFIX2, p2)
+            put(COL_ROOT_KEY, rk)
             put(COL_PHONETIC_US, resolvedPhoneticUs)
             put(COL_PHONETIC_UK, resolvedPhoneticUk)
             put(COL_POS, mergedPos)
@@ -1016,6 +1108,12 @@ object LexiconSqliteEngine {
             dbHelper = MasterDbHelper(context.applicationContext).also { helper ->
                 helper.writableDatabase // 立即触发 checkAndMigrateColumns，保证旧版导出的 db 自动补齐全部字段
             }
+            context.applicationContext
+                .getSharedPreferences("lexicon_search_index_prefs", Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean("words_search_idx_v1", false)
+                .apply()
+            backfillSearchIndexesIfNeeded(context)
             refreshDbStats(context)
             Result.success(Unit)
         } catch (e: Exception) {
@@ -1254,6 +1352,12 @@ object LexiconSqliteEngine {
         if (existing == null) {
             val cv = ContentValues().apply {
                 put(colWord, cleanWord)
+                if (!isPhrase) {
+                    val (wLen, p2, rk) = computeWordIndexMeta(cleanWord)
+                    put(COL_WORD_LEN, wLen)
+                    put(COL_PREFIX2, p2)
+                    put(COL_ROOT_KEY, rk)
+                }
                 put(COL_POS, pos)
                 put(COL_MEANING_ZH, meaning)
                 put(COL_SOURCE, "ai_grading_learned")
@@ -1279,5 +1383,331 @@ object LexiconSqliteEngine {
             }
             return LearnWordResult(isNew = false, isUpdated = false)
         }
+    }
+
+    private fun prefixRangeUpperBound(prefixLower: String): String {
+        if (prefixLower.isEmpty()) return ""
+        return prefixLower.dropLast(1) + (prefixLower.last() + 1)
+    }
+
+    /**
+     * 毫秒级中英文联想快搜（英文走 B-Tree 范围前缀索引，中文走释义模糊检索）
+     */
+    suspend fun searchQuick(rawQuery: String, limit: Int = 30): List<LexiconSqliteEntry> = withContext(Dispatchers.IO) {
+        val q = rawQuery.trim()
+        if (q.isEmpty()) return@withContext emptyList()
+        val db = dbHelper?.readableDatabase ?: return@withContext emptyList()
+        val results = mutableListOf<LexiconSqliteEntry>()
+        val seen = HashSet<String>()
+
+        val hasChinese = q.any { it in '\u4E00'..'\u9FFF' }
+        runCatching {
+            if (hasChinese) {
+                val likeArg = "%$q%"
+                for (table in listOf(TABLE_WORDS, TABLE_PHRASES)) {
+                    if (results.size >= limit) break
+                    val remain = (limit - results.size).coerceAtLeast(1)
+                    val c = db.query(
+                        table,
+                        null,
+                        "$COL_MEANING_ZH LIKE ?",
+                        arrayOf(likeArg),
+                        null,
+                        null,
+                        if (table == TABLE_WORDS) "$COL_WORD_LEN ASC, $COL_WORD ASC" else "$COL_PHRASE ASC",
+                        remain.toString()
+                    )
+                    while (c.moveToNext()) {
+                        val entry = readEntryFromCursor(c, table)
+                        if (seen.add(entry.text.lowercase(java.util.Locale.US))) {
+                            results.add(entry)
+                        }
+                    }
+                    c.close()
+                }
+            } else {
+                val lower = q.lowercase(java.util.Locale.US)
+                val upper = prefixRangeUpperBound(lower)
+                // 1. 单词表 B-Tree 范围前缀查
+                val c1 = db.query(
+                    TABLE_WORDS,
+                    null,
+                    "$COL_WORD >= ? COLLATE NOCASE AND $COL_WORD < ? COLLATE NOCASE",
+                    arrayOf(lower, upper),
+                    null,
+                    null,
+                    "$COL_WORD_LEN ASC, $COL_WORD ASC",
+                    limit.toString()
+                )
+                while (c1.moveToNext()) {
+                    val entry = readEntryFromCursor(c1, TABLE_WORDS)
+                    if (seen.add(entry.text.lowercase(java.util.Locale.US))) {
+                        results.add(entry)
+                    }
+                }
+                c1.close()
+
+                // 2. 短语表范围前缀查
+                if (results.size < limit) {
+                    val remain = (limit - results.size).coerceAtLeast(1)
+                    val c2 = db.query(
+                        TABLE_PHRASES,
+                        null,
+                        "$COL_PHRASE >= ? COLLATE NOCASE AND $COL_PHRASE < ? COLLATE NOCASE",
+                        arrayOf(lower, upper),
+                        null,
+                        null,
+                        "$COL_PHRASE ASC",
+                        remain.toString()
+                    )
+                    while (c2.moveToNext()) {
+                        val entry = readEntryFromCursor(c2, TABLE_PHRASES)
+                        if (seen.add(entry.text.lowercase(java.util.Locale.US))) {
+                            results.add(entry)
+                        }
+                    }
+                    c2.close()
+                }
+
+                // 3. 若命中极少（可能拼错末尾字母），借助 prefix2 + 长度区间补充容错候选
+                if (results.size < 6 && lower.length >= 3 && !lower.contains(" ")) {
+                    val p2 = lower.take(2)
+                    val minLen = (lower.length - 2).coerceAtLeast(2)
+                    val maxLen = lower.length + 2
+                    val c3 = db.query(
+                        TABLE_WORDS,
+                        null,
+                        "$COL_PREFIX2 = ? AND $COL_WORD_LEN BETWEEN ? AND ?",
+                        arrayOf(p2, minLen.toString(), maxLen.toString()),
+                        null,
+                        null,
+                        "$COL_WORD_LEN ASC",
+                        "40"
+                    )
+                    val fuzzyExtras = mutableListOf<LexiconSqliteEntry>()
+                    while (c3.moveToNext()) {
+                        val entry = readEntryFromCursor(c3, TABLE_WORDS)
+                        if (entry.text.lowercase(java.util.Locale.US) !in seen) {
+                            fuzzyExtras.add(entry)
+                        }
+                    }
+                    c3.close()
+                    fuzzyExtras
+                        .sortedBy { DualTrackQuizEngine.levenshtein(lower, it.text.lowercase(java.util.Locale.US)) }
+                        .take((limit - results.size).coerceAtLeast(0))
+                        .forEach { entry ->
+                            if (seen.add(entry.text.lowercase(java.util.Locale.US))) {
+                                results.add(entry)
+                            }
+                        }
+                }
+            }
+        }.onFailure { e ->
+            Log.w(TAG, "searchQuick failed for '$q': ${e.message}")
+        }
+        results
+    }
+
+    /**
+     * 毫秒级家族树候选召回：root_key 索引 + 基词前缀 + 常见派生前缀变体
+     */
+    suspend fun queryFamilyCandidates(
+        baseRootKey: String,
+        baseWord: String,
+        prefixVariants: List<String>,
+        limit: Int = 60
+    ): List<LexiconSqliteEntry> = withContext(Dispatchers.IO) {
+        val db = dbHelper?.readableDatabase ?: return@withContext emptyList()
+        val out = mutableListOf<LexiconSqliteEntry>()
+        val seen = HashSet<String>()
+
+        fun collectCursor(cursor: Cursor) {
+            while (cursor.moveToNext() && out.size < limit) {
+                val entry = readEntryFromCursor(cursor, TABLE_WORDS)
+                if (seen.add(entry.text.lowercase(java.util.Locale.US))) {
+                    out.add(entry)
+                }
+            }
+            cursor.close()
+        }
+
+        runCatching {
+            val rk = baseRootKey.trim().lowercase(java.util.Locale.US)
+            if (rk.length >= 3) {
+                collectCursor(
+                    db.query(
+                        TABLE_WORDS,
+                        null,
+                        "$COL_ROOT_KEY = ?",
+                        arrayOf(rk),
+                        null,
+                        null,
+                        "$COL_WORD_LEN ASC, $COL_WORD ASC",
+                        limit.toString()
+                    )
+                )
+            }
+            val bw = baseWord.trim().lowercase(java.util.Locale.US)
+            if (bw.length >= 3 && out.size < limit) {
+                val stemPrefix = if (bw.endsWith("e") || bw.endsWith("y")) bw.dropLast(1) else bw
+                if (stemPrefix.length >= 3) {
+                    val upper = prefixRangeUpperBound(stemPrefix)
+                    collectCursor(
+                        db.query(
+                            TABLE_WORDS,
+                            null,
+                            "$COL_WORD >= ? COLLATE NOCASE AND $COL_WORD < ? COLLATE NOCASE",
+                            arrayOf(stemPrefix, upper),
+                            null,
+                            null,
+                            "$COL_WORD_LEN ASC, $COL_WORD ASC",
+                            (limit - out.size).coerceAtLeast(1).toString()
+                        )
+                    )
+                }
+            }
+            for (pref in prefixVariants) {
+                if (out.size >= limit) break
+                val p = pref.trim().lowercase(java.util.Locale.US)
+                if (p.length < 4) continue
+                val upper = prefixRangeUpperBound(p)
+                collectCursor(
+                    db.query(
+                        TABLE_WORDS,
+                        null,
+                        "$COL_WORD >= ? COLLATE NOCASE AND $COL_WORD < ? COLLATE NOCASE",
+                        arrayOf(p, upper),
+                        null,
+                        null,
+                        "$COL_WORD_LEN ASC",
+                        "8"
+                    )
+                )
+            }
+        }.onFailure { e ->
+            Log.w(TAG, "queryFamilyCandidates failed: ${e.message}")
+        }
+        out
+    }
+
+    /**
+     * 毫秒级拼写形近词索引粗筛：先走 (prefix2, word_len) 复合索引，再补少量同尾/近长词捕获首字母差异（如 affect/effect）
+     */
+    suspend fun queryConfusableCandidates(word: String, limit: Int = 180): List<LexiconSqliteEntry> = withContext(Dispatchers.IO) {
+        val clean = word.trim().lowercase(java.util.Locale.US)
+        if (clean.length < 2 || clean.contains(" ")) return@withContext emptyList()
+        val db = dbHelper?.readableDatabase ?: return@withContext emptyList()
+        val out = mutableListOf<LexiconSqliteEntry>()
+        val seen = HashSet<String>()
+        seen.add(clean)
+
+        val minLen = (clean.length - 2).coerceAtLeast(2)
+        val maxLen = clean.length + 2
+        val p2 = clean.take(2)
+
+        runCatching {
+            // 1. 复合索引 (prefix2, word_len) 极速剪枝
+            val c1 = db.query(
+                TABLE_WORDS,
+                null,
+                "$COL_PREFIX2 = ? AND $COL_WORD_LEN BETWEEN ? AND ?",
+                arrayOf(p2, minLen.toString(), maxLen.toString()),
+                null,
+                null,
+                "$COL_WORD_LEN ASC",
+                limit.toString()
+            )
+            while (c1.moveToNext() && out.size < limit) {
+                val entry = readEntryFromCursor(c1, TABLE_WORDS)
+                if (seen.add(entry.text.lowercase(java.util.Locale.US))) {
+                    out.add(entry)
+                }
+            }
+            c1.close()
+
+            // 2. 补充首字母相同 + 长度差 <= 1 的一批词（捕获第 2 个字母不同如 desert/disert、adapt/adept、alter/altar）
+            if (out.size < limit) {
+                val first = clean.take(1)
+                val upper = prefixRangeUpperBound(first)
+                val c2 = db.query(
+                    TABLE_WORDS,
+                    null,
+                    "$COL_WORD >= ? COLLATE NOCASE AND $COL_WORD < ? COLLATE NOCASE AND $COL_WORD_LEN BETWEEN ? AND ?",
+                    arrayOf(first, upper, (clean.length - 1).coerceAtLeast(2).toString(), (clean.length + 1).toString()),
+                    null,
+                    null,
+                    "$COL_WORD_LEN ASC",
+                    "80"
+                )
+                while (c2.moveToNext() && out.size < limit) {
+                    val entry = readEntryFromCursor(c2, TABLE_WORDS)
+                    if (seen.add(entry.text.lowercase(java.util.Locale.US))) {
+                        out.add(entry)
+                    }
+                }
+                c2.close()
+            }
+
+            // 3. 捕获首字母不同但主体完全相同的经典形近词（如 affect/effect, emigrate/immigrate, allusion/illusion）
+            if (clean.length >= 4 && out.size < limit) {
+                val tail = clean.substring(1)
+                val c3 = db.query(
+                    TABLE_WORDS,
+                    null,
+                    "$COL_WORD LIKE ? COLLATE NOCASE AND $COL_WORD_LEN BETWEEN ? AND ?",
+                    arrayOf("_$tail", clean.length.toString(), (clean.length + 1).toString()),
+                    null,
+                    null,
+                    "$COL_WORD ASC",
+                    "12"
+                )
+                while (c3.moveToNext() && out.size < limit) {
+                    val entry = readEntryFromCursor(c3, TABLE_WORDS)
+                    if (seen.add(entry.text.lowercase(java.util.Locale.US))) {
+                        out.add(entry)
+                    }
+                }
+                c3.close()
+            }
+        }.onFailure { e ->
+            Log.w(TAG, "queryConfusableCandidates failed for '$word': ${e.message}")
+        }
+        out
+    }
+
+    suspend fun recordSearchHistory(word: String) = withContext(Dispatchers.IO) {
+        val clean = word.trim()
+        if (clean.isEmpty()) return@withContext
+        val db = dbHelper?.writableDatabase ?: return@withContext
+        runCatching {
+            val cv = ContentValues().apply {
+                put(COL_WORD, clean)
+                put(COL_SEARCHED_AT, System.currentTimeMillis())
+            }
+            db.insertWithOnConflict(TABLE_SEARCH_HISTORY, null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+        }
+    }
+
+    suspend fun getRecentSearchHistory(limit: Int = 12): List<String> = withContext(Dispatchers.IO) {
+        val db = dbHelper?.readableDatabase ?: return@withContext emptyList()
+        val list = mutableListOf<String>()
+        runCatching {
+            val c = db.query(
+                TABLE_SEARCH_HISTORY,
+                arrayOf(COL_WORD),
+                null,
+                null,
+                null,
+                null,
+                "$COL_SEARCHED_AT DESC",
+                limit.toString()
+            )
+            while (c.moveToNext()) {
+                val w = c.getString(0)?.trim().orEmpty()
+                if (w.isNotEmpty()) list.add(w)
+            }
+            c.close()
+        }
+        list
     }
 }
