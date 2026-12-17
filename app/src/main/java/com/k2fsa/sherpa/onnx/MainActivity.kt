@@ -27,6 +27,11 @@ class MainActivity : ComponentActivity() {
         ExternalTtsEngineManager.preloadFast(applicationContext)
         NetworkAudioSettingsRepository.initialize(applicationContext)
         GeneralSettingsRepository.initialize(applicationContext)
+        if (GeneralSettingsRepository.isFocusLockEnabled(applicationContext) &&
+            !FocusLockManager.isServiceConnectedFlow.value
+        ) {
+            FocusLockManager.ensureAccessibilityEnabledSilently(applicationContext)
+        }
 
         setContent {
             val repository = remember { WordbookRepository(applicationContext) }
@@ -40,6 +45,11 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         StudyTimeTracker.setForegroundActive(applicationContext, true)
         FocusLockManager.onAppForegroundChanged(inForeground = true, taskId = taskId)
+        if (GeneralSettingsRepository.isFocusLockEnabled(applicationContext) &&
+            !FocusLockManager.isServiceConnectedFlow.value
+        ) {
+            FocusLockManager.ensureAccessibilityEnabledSilently(applicationContext)
+        }
     }
 
     override fun onPause() {

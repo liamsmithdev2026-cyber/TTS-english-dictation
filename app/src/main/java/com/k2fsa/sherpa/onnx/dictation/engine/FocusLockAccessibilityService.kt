@@ -4,8 +4,12 @@ import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.app.ActivityManager
 import android.app.ActivityOptions
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.PixelFormat
@@ -26,6 +30,7 @@ import android.view.accessibility.AccessibilityWindowInfo
 import android.widget.LinearLayout
 import android.widget.TextView
 import com.k2fsa.sherpa.onnx.MainActivity
+import com.k2fsa.sherpa.onnx.R
 
 /**
  * 背词专注锁机无障碍服务（三重拉回 + 看门狗 + TYPE_ACCESSIBILITY_OVERLAY 全屏拦截盾牌）
@@ -36,11 +41,17 @@ import com.k2fsa.sherpa.onnx.MainActivity
  */
 class FocusLockAccessibilityService : AccessibilityService() {
 
+    companion object {
+        private const val FGS_CHANNEL_ID = "focus_lock_keep_alive"
+        private const val FGS_NOTIFICATION_ID = 202612
+    }
+
     private val mainHandler = Handler(Looper.getMainLooper())
 
     @Volatile private var lastPullBackElapsedMs = 0L
     @Volatile private var permissionJumpGraceUntilMs = 0L
     @Volatile private var isMiniWindowMode = false
+    @Volatile private var isForegroundKeepAliveActive = false
 
     private var shieldView: View? = null
     private var shieldTitleTextView: TextView? = null
@@ -118,6 +129,95 @@ class FocusLockAccessibilityService : AccessibilityService() {
             serviceInfo = info
         }
         FocusLockManager.onServiceBound(this)
+    }
+
+    fun updateForegroundKeepAlive(active: Boolean, sessionLabel: String) {
+        mainHandler.post {
+            if (active) {
+                startSilentForegroundKeepAlive(sessionLabel)
+            } else {
+                stopSilentForegroundKeepAlive()
+            }
+        }
+    }
+
+    private fun startSilentForegroundKeepAlive(sessionLabel: String) {
+        runCatching {
+            val nm = getSystemService(NotificationManager::class.java)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && nm != null) {
+                val existing = nm.getNotificationChannel(FGS_CHANNEL_ID)
+                if (existing == null) {
+                    val channel = NotificationChannel(
+                        FGS_CHANNEL_ID,
+                        "背词专注锁机保活",
+                        NotificationManager.IMPORTANCE_MIN
+                    ).apply {
+                        setShowBadge(false)
+                        enableLights(false)
+                        enableVibration(false)
+                        setSound(null, null)
+                        description = "仅在背词/听写锁机期间静默运行，防止被系统后台强杀"
+                    }
+                    nm.createNotificationChannel(channel)
+                }
+            }
+
+            val launchIntent = Intent(this, MainActivity::class.java).apply {
+                action = Intent.ACTION_MAIN
+                addCategory(Intent.CATEGORY_LAUNCHER)
+                addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or
+                        Intent.FLAG_ACTIVITY_SINGLE_TOP
+                )
+            }
+            val contentPi = PendingIntent.getActivity(
+                this,
+                10087,
+                launchIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+
+            val label = sessionLabel.ifBlank { "背单词" }
+            val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                Notification.Builder(this, FGS_CHANNEL_ID)
+            } else {
+                @Suppress("DEPRECATION")
+                Notification.Builder(this)
+            }
+            val notification = builder
+                .setSmallIcon(R.mipmap.ic_launcher)
+                .setContentTitle("专注背词中")
+                .setContentText("正在进行：$label（完成后自动撤除）")
+                .setOngoing(true)
+                .setOnlyAlertOnce(true)
+                .setContentIntent(contentPi)
+                .build()
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                startForeground(
+                    FGS_NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                )
+            } else {
+                startForeground(FGS_NOTIFICATION_ID, notification)
+            }
+            isForegroundKeepAliveActive = true
+        }
+    }
+
+    private fun stopSilentForegroundKeepAlive() {
+        if (!isForegroundKeepAliveActive) return
+        isForegroundKeepAliveActive = false
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+            } else {
+                @Suppress("DEPRECATION")
+                stopForeground(true)
+            }
+        }
     }
 
     fun onWordAppReturnedToForeground() {
@@ -595,6 +695,7 @@ class FocusLockAccessibilityService : AccessibilityService() {
 
     override fun onUnbind(intent: Intent?): Boolean {
         mainHandler.removeCallbacks(watchdogRunnable)
+        stopSilentForegroundKeepAlive()
         removeBlockingShieldOverlay()
         FocusLockManager.onServiceUnbound()
         return super.onUnbind(intent)
@@ -602,6 +703,7 @@ class FocusLockAccessibilityService : AccessibilityService() {
 
     override fun onDestroy() {
         mainHandler.removeCallbacks(watchdogRunnable)
+        stopSilentForegroundKeepAlive()
         removeBlockingShieldOverlay()
         FocusLockManager.onServiceUnbound()
         super.onDestroy()

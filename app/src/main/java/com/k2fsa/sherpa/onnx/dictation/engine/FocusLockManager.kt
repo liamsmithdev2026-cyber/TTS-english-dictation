@@ -1,12 +1,17 @@
 package com.k2fsa.sherpa.onnx.dictation.engine
 
+import android.Manifest
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
 import android.view.inputmethod.InputMethodManager
+import androidx.core.content.ContextCompat
 import com.k2fsa.sherpa.onnx.dictation.repository.GeneralSettingsRepository
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -54,9 +59,110 @@ object FocusLockManager {
     @Volatile
     private var lastImeRefreshElapsedMs: Long = 0L
 
+    const val ADB_GRANT_SECURE_SETTINGS_CMD =
+        "adb shell pm grant com.k2fsa.sherpa.onnx android.permission.WRITE_SECURE_SETTINGS"
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    @Volatile
+    private var lastSilentEnableElapsedMs: Long = 0L
+
+    fun hasWriteSecureSettingsPermission(context: Context): Boolean {
+        return ContextCompat.checkSelfPermission(
+            context.applicationContext,
+            Manifest.permission.WRITE_SECURE_SETTINGS
+        ) == PackageManager.PERMISSION_GRANTED
+    }
+
+    /**
+     * 利用已授予的 WRITE_SECURE_SETTINGS 权限静默恢复并重新绑定无障碍服务：
+     * - 正常关闭态：直接追加服务名并置 ACCESSIBILITY_ENABLED = 1；
+     * - 小米“僵尸态”（系统列表里还留着名字但实际已断连）：先短暂摘除再重新写回，强制系统立刻重新 bindService。
+     * 返回 true 表示服务已连接或已成功下发静默自启指令。
+     */
+    fun ensureAccessibilityEnabledSilently(
+        context: Context,
+        forceRebindIfDisconnected: Boolean = true
+    ): Boolean {
+        if (_isServiceConnectedFlow.value) return true
+        val appCtx = context.applicationContext
+        if (!hasWriteSecureSettingsPermission(appCtx)) return false
+
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastSilentEnableElapsedMs < 1500L) {
+            return isAccessibilityServiceEnabled(appCtx)
+        }
+        lastSilentEnableElapsedMs = now
+
+        val expectedPkg = appCtx.packageName
+        val expectedClass = FocusLockAccessibilityService::class.java.name
+        val shortClass = expectedClass.removePrefix(expectedPkg)
+        val fullServiceName = "$expectedPkg/$expectedClass"
+
+        return runCatching {
+            val resolver = appCtx.contentResolver
+            val raw = Settings.Secure.getString(
+                resolver,
+                Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+            ).orEmpty()
+
+            val tokens = raw.split(':')
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+
+            fun isOurToken(token: String): Boolean {
+                val cn = ComponentName.unflattenFromString(token)
+                return if (cn != null) {
+                    cn.packageName == expectedPkg &&
+                        (cn.className == expectedClass || cn.className == shortClass || cn.shortClassName == shortClass)
+                } else {
+                    token.equals(fullServiceName, ignoreCase = true) ||
+                        token.equals("$expectedPkg/$shortClass", ignoreCase = true)
+                }
+            }
+
+            val alreadyListed = tokens.any { isOurToken(it) }
+            val otherTokens = tokens.filterNot { isOurToken(it) }
+            val joinedWithUs = (otherTokens + fullServiceName).joinToString(":")
+
+            if (alreadyListed && forceRebindIfDisconnected) {
+                // 小米僵尸态热重启：先摘除自身写回，120ms 后再重新写入并拉起总开关，逼迫系统重新绑定
+                Settings.Secure.putString(
+                    resolver,
+                    Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
+                    otherTokens.joinToString(":")
+                )
+                mainHandler.postDelayed({
+                    runCatching {
+                        Settings.Secure.putString(
+                            resolver,
+                            Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
+                            joinedWithUs
+                        )
+                        Settings.Secure.putInt(resolver, Settings.Secure.ACCESSIBILITY_ENABLED, 1)
+                    }
+                }, 120L)
+            } else if (!alreadyListed) {
+                Settings.Secure.putString(
+                    resolver,
+                    Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
+                    joinedWithUs
+                )
+                Settings.Secure.putInt(resolver, Settings.Secure.ACCESSIBILITY_ENABLED, 1)
+            } else {
+                Settings.Secure.putInt(resolver, Settings.Secure.ACCESSIBILITY_ENABLED, 1)
+            }
+            true
+        }.getOrDefault(false)
+    }
+
     fun onServiceBound(service: FocusLockAccessibilityService) {
         activeServiceRef = WeakReference(service)
         _isServiceConnectedFlow.value = true
+        if (isLocking) {
+            service.updateForegroundKeepAlive(true, _activeSessionLabel.value)
+            service.checkMiniWindowImmediately()
+        }
     }
 
     fun onServiceUnbound() {
@@ -95,7 +201,16 @@ object FocusLockManager {
 
     fun startLock(context: Context, sessionLabel: String) {
         val appCtx = context.applicationContext
-        if (!GeneralSettingsRepository.isFocusLockEnabled(appCtx) || !isAccessibilityServiceEnabled(appCtx)) {
+        if (!GeneralSettingsRepository.isFocusLockEnabled(appCtx)) {
+            stopLock()
+            return
+        }
+        val silentlyRestored = if (!_isServiceConnectedFlow.value) {
+            ensureAccessibilityEnabledSilently(appCtx, forceRebindIfDisconnected = true)
+        } else {
+            true
+        }
+        if (!silentlyRestored && !isAccessibilityServiceEnabled(appCtx)) {
             stopLock()
             return
         }
@@ -103,14 +218,20 @@ object FocusLockManager {
         _activeSessionLabel.value = label
         isLocking = true
         _isLockingFlow.value = true
-        activeServiceRef?.get()?.checkMiniWindowImmediately()
+        activeServiceRef?.get()?.let { svc ->
+            svc.updateForegroundKeepAlive(true, label)
+            svc.checkMiniWindowImmediately()
+        }
     }
 
     fun stopLock() {
         isLocking = false
         _isLockingFlow.value = false
         _activeSessionLabel.value = ""
-        activeServiceRef?.get()?.onWordAppReturnedToForeground()
+        activeServiceRef?.get()?.let { svc ->
+            svc.updateForegroundKeepAlive(false, "")
+            svc.onWordAppReturnedToForeground()
+        }
     }
 
     fun isAccessibilityServiceEnabled(context: Context): Boolean {

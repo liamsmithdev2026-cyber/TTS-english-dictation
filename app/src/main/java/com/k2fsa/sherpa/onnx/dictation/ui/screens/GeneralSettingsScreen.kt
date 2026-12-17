@@ -1,5 +1,8 @@
 package com.k2fsa.sherpa.onnx.dictation.ui.screens
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
@@ -51,6 +54,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -110,6 +114,9 @@ fun GeneralSettingsScreen(
     var isAccessibilityEnabled by remember {
         mutableStateOf(FocusLockManager.isAccessibilityServiceEnabled(context))
     }
+    var hasSecureSettingsPerm by remember {
+        mutableStateOf(FocusLockManager.hasWriteSecureSettingsPermission(context))
+    }
     var pendingAutoEnableAfterAuth by remember { mutableStateOf(false) }
     var showFocusLockGuideDialog by remember { mutableStateOf(false) }
 
@@ -122,6 +129,11 @@ fun GeneralSettingsScreen(
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
+                val permNow = FocusLockManager.hasWriteSecureSettingsPermission(context)
+                hasSecureSettingsPerm = permNow
+                if (permNow && focusLockEnabled && !FocusLockManager.isServiceConnectedFlow.value) {
+                    FocusLockManager.ensureAccessibilityEnabledSilently(context)
+                }
                 val enabledNow = FocusLockManager.isAccessibilityServiceEnabled(context)
                 isAccessibilityEnabled = enabledNow
                 if (enabledNow && pendingAutoEnableAfterAuth) {
@@ -143,6 +155,13 @@ fun GeneralSettingsScreen(
 
     LaunchedEffect(Unit) {
         GeneralSettingsRepository.initialize(context)
+        val permNow = FocusLockManager.hasWriteSecureSettingsPermission(context)
+        hasSecureSettingsPerm = permNow
+        if (permNow && GeneralSettingsRepository.isFocusLockEnabled(context) &&
+            !FocusLockManager.isServiceConnectedFlow.value
+        ) {
+            FocusLockManager.ensureAccessibilityEnabledSilently(context)
+        }
         isAccessibilityEnabled = FocusLockManager.isAccessibilityServiceEnabled(context)
     }
 
@@ -314,6 +333,14 @@ fun GeneralSettingsScreen(
                                     .background(badgeBg)
                                     .border(1.dp, badgeBorder, RoundedCornerShape(999.dp))
                                     .clickable {
+                                        if (hasSecureSettingsPerm && !isServiceConnected) {
+                                            val ok = FocusLockManager.ensureAccessibilityEnabledSilently(context)
+                                            if (ok) {
+                                                isAccessibilityEnabled = true
+                                                Toast.makeText(context, "正在静默重连无障碍服务...", Toast.LENGTH_SHORT).show()
+                                                return@clickable
+                                            }
+                                        }
                                         if (!isAccessibilityEnabled) {
                                             pendingAutoEnableAfterAuth = true
                                         }
@@ -364,13 +391,23 @@ fun GeneralSettingsScreen(
                                 checked = effectiveLockActive,
                                 onCheckedChange = { checked ->
                                     if (checked) {
-                                        val authNow = FocusLockManager.isAccessibilityServiceEnabled(context)
+                                        val restoredSilently = if (!isServiceConnected) {
+                                            FocusLockManager.ensureAccessibilityEnabledSilently(context)
+                                        } else {
+                                            false
+                                        }
+                                        val authNow = restoredSilently || FocusLockManager.isAccessibilityServiceEnabled(context)
                                         isAccessibilityEnabled = authNow
                                         if (!authNow) {
                                             showFocusLockGuideDialog = true
                                         } else {
                                             GeneralSettingsRepository.setFocusLockEnabled(context, true)
-                                            Toast.makeText(context, "已开启背词专注锁机", Toast.LENGTH_SHORT).show()
+                                            val msg = if (restoredSilently) {
+                                                "已静默自动开启无障碍与专注锁机"
+                                            } else {
+                                                "已开启背词专注锁机"
+                                            }
+                                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                                         }
                                     } else {
                                         GeneralSettingsRepository.setFocusLockEnabled(context, false)
@@ -412,6 +449,66 @@ fun GeneralSettingsScreen(
                                 color = WarmGoldDark,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold
+                            )
+                        }
+
+                        // 防小米清理自动自启（WRITE_SECURE_SETTINGS 一次 ADB 永久生效）
+                        val adbBg = if (hasSecureSettingsPerm) EditorialEmeraldSoft else EditorialGoldSoft
+                        val adbBorder = if (hasSecureSettingsPerm) EditorialEmerald.copy(alpha = 0.35f) else WarmGold.copy(alpha = 0.35f)
+                        val adbFg = if (hasSecureSettingsPerm) EditorialEmerald else WarmGoldDark
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(adbBg)
+                                .border(1.dp, adbBorder, RoundedCornerShape(10.dp))
+                                .clickable {
+                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                    cm?.setPrimaryClip(
+                                        ClipData.newPlainText(
+                                            "adb_write_secure_settings",
+                                            FocusLockManager.ADB_GRANT_SECURE_SETTINGS_CMD
+                                        )
+                                    )
+                                    Toast.makeText(
+                                        context,
+                                        "已复制 ADB 授权命令，连电脑执行一次永久生效",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = if (hasSecureSettingsPerm) {
+                                        "防掉权限已激活 · 重启/清后台自动重开"
+                                    } else {
+                                        "未配置防掉权限 · 点此复制 ADB 命令"
+                                    },
+                                    color = adbFg,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    text = "复制命令",
+                                    color = adbFg,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            Text(
+                                text = FocusLockManager.ADB_GRANT_SECURE_SETTINGS_CMD,
+                                color = TextSecondary,
+                                fontSize = 10.5.sp,
+                                fontFamily = FontFamily.Monospace,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
 
