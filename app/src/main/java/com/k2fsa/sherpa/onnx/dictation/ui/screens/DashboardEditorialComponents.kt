@@ -70,6 +70,7 @@ import com.k2fsa.sherpa.onnx.dictation.model.DashboardStats
 import com.k2fsa.sherpa.onnx.dictation.model.Wordbook
 import com.k2fsa.sherpa.onnx.dictation.repository.DailyStudyLog
 import com.k2fsa.sherpa.onnx.dictation.repository.DailyStudyLogRepository
+import com.k2fsa.sherpa.onnx.dictation.repository.WordbookTransferStats
 import com.k2fsa.sherpa.onnx.dictation.ui.theme.LocalAppColors
 import java.io.File
 import java.text.NumberFormat
@@ -201,7 +202,7 @@ private fun buildBrightnessSaturationMatrix(brightness: Float, saturation: Float
 internal fun ActiveWordbookHeroStage(
     allWordbooks: List<Wordbook>,
     pagerState: PagerState,
-    currentUnmasteredCount: Int,
+    transferStats: WordbookTransferStats?,
     onAddWordbook: () -> Unit,
     onOpenDetail: (Wordbook) -> Unit,
     onOpenManage: (Wordbook) -> Unit,
@@ -252,11 +253,19 @@ internal fun ActiveWordbookHeroStage(
             }
         }
 
-        // 2. 词书转移栏条件显隐 (不满足时彻底隐藏不占位)
-        val total = activeWb?.totalWords ?: 0
-        val unmastered = currentUnmasteredCount
-        val showTransfer = total > 0 && unmastered > 0 && (unmastered <= 15 || unmastered.toFloat() / total <= 0.05f)
-        if (showTransfer) {
+        // 2. 词书转移栏条件显隐（按听写轨/阅读轨/整书独立达标触发，且均要求该范围未学习 == 0）
+        val st = transferStats?.takeIf { activeWb == null || it.wordbookId == activeWb.id }
+        val transferBannerText: String? = when {
+            st == null -> null
+            st.isWriteReadyToTransfer && !st.isAllReadyToTransfer ->
+                "听写轨已全学完 · 剩 ${st.writeUnmasteredCount} 词未标熟，可转入新词书"
+            st.isReadReadyToTransfer && !st.isAllReadyToTransfer ->
+                "阅读轨已全学完 · 剩 ${st.readActiveRemainingCount} 词待学，可转入新词书"
+            st.isAllReadyToTransfer ->
+                "本词书已全学完 · 剩 ${st.unmasteredCount} 词未标熟，可转移至新词书"
+            else -> null
+        }
+        if (transferBannerText != null) {
             val transferShape = RoundedCornerShape(16.dp)
             Row(
                 modifier = Modifier
@@ -281,7 +290,7 @@ internal fun ActiveWordbookHeroStage(
                         modifier = Modifier.size(16.dp)
                     )
                     Text(
-                        text = "剩 ${unmastered} 词未标熟，可转移至新词书",
+                        text = transferBannerText,
                         color = palette.textPrimary,
                         fontSize = 12.5.sp,
                         fontWeight = FontWeight.Medium,

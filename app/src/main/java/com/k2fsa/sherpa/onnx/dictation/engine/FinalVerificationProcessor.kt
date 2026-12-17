@@ -81,7 +81,7 @@ object FinalVerificationProcessor {
             val newStatus = if (newStreak >= targetStreak) {
                 AutoFamiliarPromotionEngine.STATUS_FINAL_CHECK
             } else if (isFullyCorrect) {
-                wordItem.studyStatus
+                maxOf(wordItem.studyStatus, AutoFamiliarPromotionEngine.STATUS_REVIEWING)
             } else {
                 AutoFamiliarPromotionEngine.STATUS_REVIEWING
             }

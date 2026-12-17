@@ -65,6 +65,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.k2fsa.sherpa.onnx.dictation.model.WordItem
 import com.k2fsa.sherpa.onnx.dictation.model.Wordbook
+import com.k2fsa.sherpa.onnx.dictation.repository.TransferTrackScope
 import com.k2fsa.sherpa.onnx.dictation.repository.WordbookRepository
 import com.k2fsa.sherpa.onnx.dictation.repository.WordbookTransferResult
 import com.k2fsa.sherpa.onnx.dictation.repository.WordbookTransferStats
@@ -106,6 +107,7 @@ fun WordbookTransferScreen(
     var isLoadingStats by remember { mutableStateOf(true) }
     var selectedSourceId by remember { mutableStateOf(currentWordbook?.id ?: allWordbooks.firstOrNull()?.id ?: "") }
     var selectedTargetId by remember { mutableStateOf("") }
+    var selectedScope by remember { mutableStateOf(TransferTrackScope.WRITE_ONLY) }
     var removeFromSource by remember { mutableStateOf(false) }
     var showWordPreview by remember { mutableStateOf(true) }
     var isTransferring by remember { mutableStateOf(false) }
@@ -131,10 +133,21 @@ fun WordbookTransferScreen(
         }
     }
 
+    LaunchedEffect(selectedSourceId, statsMap) {
+        val srcStats = statsMap[selectedSourceId] ?: return@LaunchedEffect
+        selectedScope = when {
+            srcStats.isWriteReadyToTransfer && !srcStats.isAllReadyToTransfer ->
+                TransferTrackScope.WRITE_ONLY
+            srcStats.isReadReadyToTransfer && !srcStats.isAllReadyToTransfer ->
+                TransferTrackScope.READ_ACTIVE_ONLY
+            else -> TransferTrackScope.ALL_UNMASTERED
+        }
+    }
+
     val sourceBook = allWordbooks.find { it.id == selectedSourceId }
     val targetBook = allWordbooks.find { it.id == selectedTargetId }
     val sourceStats = statsMap[selectedSourceId]
-    val unmasteredWords: List<WordItem> = sourceStats?.unmasteredWords ?: emptyList()
+    val unmasteredWords: List<WordItem> = sourceStats?.wordsForScope(selectedScope) ?: emptyList()
 
     val pageBgModifier = if (isDark) {
         Modifier.background(DarkBackground)
@@ -311,6 +324,70 @@ fun WordbookTransferScreen(
                                 border = BorderStroke(1.dp, cardBorder)
                             ) {
                                 Column(modifier = Modifier.padding(16.dp)) {
+                                    Text(
+                                        text = "选择转移轨道范围",
+                                        color = TextPrimary,
+                                        fontSize = 13.5.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Spacer(modifier = Modifier.height(8.dp))
+                                    val scopeOptions = listOf(
+                                        TransferTrackScope.WRITE_ONLY to "仅听写轨 (W · ${sourceStats?.writeUnmasteredCount ?: 0} 词)",
+                                        TransferTrackScope.READ_ACTIVE_ONLY to "仅阅读轨待学 (R · ${sourceStats?.readActiveRemainingCount ?: 0} 词)",
+                                        TransferTrackScope.ALL_UNMASTERED to "全书未标熟 (${sourceStats?.unmasteredCount ?: 0} 词)"
+                                    )
+                                    FlowRow(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        scopeOptions.forEach { (scopeOpt, label) ->
+                                            val isSelectedOpt = selectedScope == scopeOpt
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .background(
+                                                        if (isSelectedOpt) {
+                                                            goldAccent
+                                                        } else if (isDark) {
+                                                            CardHighlight
+                                                        } else {
+                                                            Color(0xFFF6EFE4)
+                                                        }
+                                                    )
+                                                    .border(
+                                                        1.dp,
+                                                        if (isSelectedOpt) goldAccent else cardBorder,
+                                                        RoundedCornerShape(10.dp)
+                                                    )
+                                                    .clickable { selectedScope = scopeOpt }
+                                                    .padding(horizontal = 11.dp, vertical = 7.dp)
+                                            ) {
+                                                Text(
+                                                    text = label,
+                                                    color = if (isSelectedOpt) Color.White else TextPrimary,
+                                                    fontSize = 12.sp,
+                                                    fontWeight = if (isSelectedOpt) FontWeight.Bold else FontWeight.Medium,
+                                                    maxLines = 1
+                                                )
+                                            }
+                                        }
+                                    }
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    val day23CountNote = sourceStats?.readInDay2Or3Count ?: 0
+                                    Text(
+                                        text = if (day23CountNote > 0) {
+                                            "阅读轨已有 $day23CountNote 词在 Day 2/3 全局复测池独立托管，无需随听写轨重复转移"
+                                        } else {
+                                            "阅读轨已进入 Day 2/3 的词由全局复测池独立托管，无需随听写轨重复转移"
+                                        },
+                                        color = TextSecondary,
+                                        fontSize = 11.5.sp,
+                                        lineHeight = 16.sp
+                                    )
+
+                                    Spacer(modifier = Modifier.height(14.dp))
+
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         verticalAlignment = Alignment.CenterVertically,
@@ -524,7 +601,7 @@ fun WordbookTransferScreen(
                                                 fontWeight = FontWeight.Bold
                                             )
                                             Text(
-                                                text = "包含未学习 / 复习中 / 尚未过熟词终检的全部词条",
+                                                text = "当前范围：${selectedScope.label}",
                                                 color = TextSecondary,
                                                 fontSize = 11.5.sp
                                             )
@@ -541,7 +618,7 @@ fun WordbookTransferScreen(
                                         Spacer(modifier = Modifier.height(10.dp))
                                         if (unmasteredWords.isEmpty()) {
                                             Text(
-                                                text = "《${sourceBook.title}》中的词汇已经全部标熟，没有需要转移的词条 🎉",
+                                                text = "《${sourceBook.title}》在「${selectedScope.label}」范围内没有需要转移的词条 🎉",
                                                 color = Color(0xFF10B981),
                                                 fontSize = 13.sp
                                             )
@@ -619,7 +696,8 @@ fun WordbookTransferScreen(
                                         repository.transferUnmasteredWords(
                                             sourceWordbookId = srcBook.id,
                                             targetWordbookId = dstBook.id,
-                                            removeFromSource = removeFromSource
+                                            removeFromSource = removeFromSource,
+                                            trackScope = selectedScope
                                         )
                                     }.onSuccess { result ->
                                         statsMap = repository.getAllTransferStats()
@@ -651,7 +729,7 @@ fun WordbookTransferScreen(
                             } else {
                                 val btnText = when {
                                     targetBook == null -> "请先选择目标词书"
-                                    unmasteredWords.isEmpty() -> "当前词书已全部标熟"
+                                    unmasteredWords.isEmpty() -> "当前范围暂无可转移词汇"
                                     else -> "确认转移 ${unmasteredWords.size} 词到《${targetBook.title}》第0单元"
                                 }
                                 Text(

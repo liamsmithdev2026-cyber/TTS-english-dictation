@@ -102,12 +102,14 @@ import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.k2fsa.sherpa.onnx.R
+import com.k2fsa.sherpa.onnx.dictation.engine.DualTrackQuizEngine
 import com.k2fsa.sherpa.onnx.dictation.model.DashboardStats
 import com.k2fsa.sherpa.onnx.dictation.model.WordItem
 import com.k2fsa.sherpa.onnx.dictation.model.Wordbook
 import com.k2fsa.sherpa.onnx.dictation.repository.DailyStudyLog
 import com.k2fsa.sherpa.onnx.dictation.repository.DailyStudyLogRepository
 import com.k2fsa.sherpa.onnx.dictation.repository.WordbookRepository
+import com.k2fsa.sherpa.onnx.dictation.repository.WordbookTransferStats
 import com.k2fsa.sherpa.onnx.dictation.ui.components.WordbookCoverView
 import com.k2fsa.sherpa.onnx.dictation.ui.components.WordbookManageSheet
 import com.k2fsa.sherpa.onnx.dictation.ui.theme.AccentOrange
@@ -163,16 +165,16 @@ fun DashboardScreen(
     var showUnitProgressPieDialog by remember { mutableStateOf(false) }
     var pieDialogTargetWb by remember { mutableStateOf<Wordbook?>(null) }
     var pieDialogWords by remember { mutableStateOf<List<WordItem>>(emptyList()) }
-    var currentUnmasteredCount by remember { mutableStateOf(0) }
+    var currentTransferStats by remember { mutableStateOf<WordbookTransferStats?>(null) }
 
     LaunchedEffect(currentWordbook?.id, currentWordbook?.totalWords, currentWordbook?.learnedWords, allWordbooks.size) {
         val activeId = currentWordbook?.id
-        currentUnmasteredCount = if (!activeId.isNullOrBlank()) {
+        currentTransferStats = if (!activeId.isNullOrBlank()) {
             withContext(Dispatchers.IO) {
-                repository.getWords(activeId).count { it.studyStatus != 3 }
+                repository.getTransferStatsForWordbook(activeId)
             }
         } else {
-            0
+            null
         }
     }
 
@@ -477,7 +479,7 @@ fun DashboardScreen(
                 ActiveWordbookHeroStage(
                     allWordbooks = allWordbooks,
                     pagerState = pagerState,
-                    currentUnmasteredCount = currentUnmasteredCount,
+                    transferStats = currentTransferStats,
                     onAddWordbook = onOpenImportWordbook,
                     onOpenDetail = onOpenWordbookDetail,
                     onOpenManage = { wb -> managingWordbook = wb },
@@ -548,6 +550,10 @@ fun DashboardScreen(
                 val targetWb = pieDialogTargetWb!!
                 showUnitProgressPieDialog = false
                 onOpenWordbookDetail(targetWb)
+            },
+            onOpenTransfer = {
+                showUnitProgressPieDialog = false
+                onOpenWordbookTransfer()
             }
         )
     }
@@ -1604,26 +1610,102 @@ private fun ImportWordbookBottomSheet(
 }
 
 /**
- * 词书学习进度饼状图 / 环形图统计弹窗
+ * 词书学习进度饼状图 / 环形图统计弹窗（支持 总览 / 听写轨 W / 阅读轨 R 三段切换）
  */
 @Composable
 private fun UnitProgressPieDialog(
     wordbook: Wordbook,
     words: List<WordItem>,
     onDismiss: () -> Unit,
-    onOpenDetail: () -> Unit
+    onOpenDetail: () -> Unit,
+    onOpenTransfer: (() -> Unit)? = null
 ) {
-    val totalCount = words.size
-    val masteredCount = words.count { it.studyStatus == 3 }
-    val studyingCount = words.count { it.studyStatus == 1 || it.studyStatus == 2 }
-    val unlearnedCount = words.count { it.studyStatus == 0 }
-    val remainingCount = (totalCount - masteredCount).coerceAtLeast(0)
+    val isDark = LocalAppColors.current.isDark
+    val palette = rememberDashboardPalette()
+    var selectedTrackTab by remember { mutableIntStateOf(0) } // 0=总览, 1=听写轨(W), 2=阅读轨(R)
 
+    val writeWords = remember(words) {
+        words.filter { DualTrackQuizEngine.effectiveTrack(it) == DualTrackQuizEngine.TRACK_WRITE }
+    }
+    val readWords = remember(words) {
+        words.filter { DualTrackQuizEngine.effectiveTrack(it) == DualTrackQuizEngine.TRACK_READ }
+    }
+
+    val totalCount: Int
+    val masteredCount: Int
+    val day23Count: Int
+    val studyingCount: Int
+    val unlearnedCount: Int
+
+    when (selectedTrackTab) {
+        1 -> {
+            totalCount = writeWords.size
+            masteredCount = writeWords.count { it.studyStatus == 3 }
+            day23Count = 0
+            studyingCount = writeWords.count { it.studyStatus == 1 || it.studyStatus == 2 }
+            unlearnedCount = writeWords.count { it.studyStatus == 0 }
+        }
+        2 -> {
+            totalCount = readWords.size
+            masteredCount = readWords.count { it.studyStatus == 3 }
+            day23Count = readWords.count {
+                it.studyStatus != 3 && DualTrackQuizEngine.isInReadingDay2OrDay3(it)
+            }
+            studyingCount = readWords.count {
+                it.studyStatus != 3 && !DualTrackQuizEngine.isInReadingDay2OrDay3(it) && it.studyStatus > 0
+            }
+            unlearnedCount = readWords.count {
+                it.studyStatus == 0 && !DualTrackQuizEngine.isInReadingDay2OrDay3(it)
+            }
+        }
+        else -> {
+            totalCount = words.size
+            masteredCount = words.count { it.studyStatus == 3 }
+            day23Count = 0
+            studyingCount = words.count {
+                it.studyStatus != 3 &&
+                    (it.studyStatus == 1 || it.studyStatus == 2 ||
+                        (DualTrackQuizEngine.effectiveTrack(it) == DualTrackQuizEngine.TRACK_READ &&
+                            DualTrackQuizEngine.isInReadingDay2OrDay3(it)))
+            }
+            unlearnedCount = (totalCount - masteredCount - studyingCount).coerceAtLeast(0)
+        }
+    }
+
+    val remainingCount = (totalCount - masteredCount).coerceAtLeast(0)
     val masteredPct = if (totalCount > 0) (masteredCount * 100f / totalCount) else 0f
+    val day23Pct = if (totalCount > 0) (day23Count * 100f / totalCount) else 0f
     val studyingPct = if (totalCount > 0) (studyingCount * 100f / totalCount) else 0f
     val unlearnedPct = if (totalCount > 0) (unlearnedCount * 100f / totalCount) else 0f
 
-    val isDark = LocalAppColors.current.isDark
+    val writeUnmastered = writeWords.count { it.studyStatus != 3 }
+    val writeUnlearned = writeWords.count { it.studyStatus == 0 }
+    val isWriteReadyTransfer = writeWords.isNotEmpty() &&
+        writeUnlearned == 0 &&
+        writeUnmastered > 0 &&
+        (writeUnmastered <= 15 || writeUnmastered.toFloat() / writeWords.size <= 0.05f)
+
+    val readActiveRemaining = readWords.count {
+        it.studyStatus != 3 && !DualTrackQuizEngine.isInReadingDay2OrDay3(it)
+    }
+    val readUnlearned = readWords.count {
+        it.studyStatus == 0 && !DualTrackQuizEngine.isInReadingDay2OrDay3(it)
+    }
+    val isReadReadyTransfer = readWords.isNotEmpty() &&
+        readUnlearned == 0 &&
+        readActiveRemaining > 0 &&
+        (readActiveRemaining <= 15 || readActiveRemaining.toFloat() / readWords.size <= 0.05f)
+
+    val tabTransferTip: String? = when {
+        onOpenTransfer == null -> null
+        selectedTrackTab == 1 && isWriteReadyTransfer ->
+            "听写轨已达转移条件（剩 $writeUnmastered 词）· 去转移 →"
+        selectedTrackTab == 2 && isReadReadyTransfer ->
+            "阅读轨待学已达转移条件（剩 $readActiveRemaining 词）· 去转移 →"
+        selectedTrackTab == 0 && isWriteReadyTransfer ->
+            "听写轨已全学完（剩 $writeUnmastered 词）· 去转移 →"
+        else -> null
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1640,6 +1722,45 @@ private fun UnitProgressPieDialog(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
+                // 顶部三段切换胶囊：总览 | 听写轨 (W) | 阅读轨 (R)
+                val tabTitles = listOf("总览", "听写轨 (W)", "阅读轨 (R)")
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (isDark) CardHighlight else Color(0xFFF3EFE7))
+                        .border(1.dp, CardBorder, RoundedCornerShape(10.dp))
+                        .padding(3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    tabTitles.forEachIndexed { idx, label ->
+                        val active = selectedTrackTab == idx
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(
+                                    if (active) {
+                                        if (isDark) palette.gold else Color(0xFF181715)
+                                    } else {
+                                        Color.Transparent
+                                    }
+                                )
+                                .clickable { selectedTrackTab = idx }
+                                .padding(vertical = 6.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = label,
+                                color = if (active) Color.White else TextSecondary,
+                                fontSize = 11.5.sp,
+                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+
                 // 中间核心：原生 Canvas 厚环形饼状图
                 Box(
                     modifier = Modifier
@@ -1647,8 +1768,8 @@ private fun UnitProgressPieDialog(
                         .padding(vertical = 12.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    Canvas(modifier = Modifier.size(150.dp)) {
-                        val strokeWidth = 24.dp.toPx()
+                    Canvas(modifier = Modifier.size(146.dp)) {
+                        val strokeWidth = 23.dp.toPx()
                         val radius = (size.minDimension - strokeWidth) / 2
                         val center = Offset(size.width / 2, size.height / 2)
                         val arcSize = Size(radius * 2, radius * 2)
@@ -1667,6 +1788,7 @@ private fun UnitProgressPieDialog(
                         } else {
                             var currentAngle = -90f
                             val sweepMastered = (masteredCount.toFloat() / totalCount) * 360f
+                            val sweepDay23 = (day23Count.toFloat() / totalCount) * 360f
                             val sweepStudying = (studyingCount.toFloat() / totalCount) * 360f
                             val sweepUnlearned = (unlearnedCount.toFloat() / totalCount) * 360f
 
@@ -1681,6 +1803,18 @@ private fun UnitProgressPieDialog(
                                     style = Stroke(width = strokeWidth, cap = StrokeCap.Butt)
                                 )
                                 currentAngle += sweepMastered
+                            }
+                            if (sweepDay23 > 0f) {
+                                drawArc(
+                                    color = Color(0xFF3B82F6),
+                                    startAngle = currentAngle,
+                                    sweepAngle = sweepDay23,
+                                    useCenter = false,
+                                    topLeft = topLeft,
+                                    size = arcSize,
+                                    style = Stroke(width = strokeWidth, cap = StrokeCap.Butt)
+                                )
+                                currentAngle += sweepDay23
                             }
                             if (sweepStudying > 0f) {
                                 drawArc(
@@ -1709,9 +1843,13 @@ private fun UnitProgressPieDialog(
                     }
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(
-                            text = "已标熟",
+                            text = when (selectedTrackTab) {
+                                1 -> "听写标熟"
+                                2 -> "阅读标熟"
+                                else -> "已标熟"
+                            },
                             color = TextSecondary,
-                            fontSize = 12.sp
+                            fontSize = 11.5.sp
                         )
                         Text(
                             text = "${String.format(java.util.Locale.US, "%.1f", masteredPct)}%",
@@ -1722,9 +1860,9 @@ private fun UnitProgressPieDialog(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(10.dp))
+                Spacer(modifier = Modifier.height(6.dp))
 
-                // 饼图下方清晰图例明细 (3 行)
+                // 饼图下方清晰图例明细
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1734,7 +1872,7 @@ private fun UnitProgressPieDialog(
                         .padding(12.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    // 行 1：已完成（已标熟）
+                    // 行 1：已标熟
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -1749,7 +1887,7 @@ private fun UnitProgressPieDialog(
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = "已完成（已标熟）",
+                                text = if (selectedTrackTab == 0) "已完成（已标熟）" else "已标熟",
                                 color = TextPrimary,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Medium
@@ -1763,7 +1901,38 @@ private fun UnitProgressPieDialog(
                         )
                     }
 
-                    // 行 2：学习中 / 复习中
+                    // 阅读轨专属行：Day 2/3 复测中
+                    if (selectedTrackTab == 2) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(10.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(0xFF3B82F6))
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "Day 2/3 复测中",
+                                    color = TextPrimary,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+                            Text(
+                                text = "${day23Count} 词 (${String.format(java.util.Locale.US, "%.1f", day23Pct)}%)",
+                                color = Color(0xFF3B82F6),
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+
+                    // 复习中 / 在学
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -1778,7 +1947,11 @@ private fun UnitProgressPieDialog(
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = "学习中 / 复习中",
+                                text = when (selectedTrackTab) {
+                                    1 -> "复习中 / 待终检"
+                                    2 -> "在学 / 复习中"
+                                    else -> "学习中 / 复习中"
+                                },
                                 color = TextPrimary,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Medium
@@ -1792,7 +1965,7 @@ private fun UnitProgressPieDialog(
                         )
                     }
 
-                    // 行 3：未学习
+                    // 未学习
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -1822,11 +1995,40 @@ private fun UnitProgressPieDialog(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(12.dp))
+                // 达标轨道快捷转移行
+                if (tabTransferTip != null && onOpenTransfer != null) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(palette.transferBg)
+                            .border(1.dp, palette.transferBorder, RoundedCornerShape(10.dp))
+                            .clickable { onOpenTransfer() }
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = tabTransferTip,
+                            color = palette.gold,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
 
                 // 底部汇总提示
+                val summaryLine = when (selectedTrackTab) {
+                    1 -> "听写轨 ${totalCount} 词 · 已标熟 ${masteredCount} 词 · 剩 ${remainingCount} 词未标熟"
+                    2 -> "阅读轨 ${totalCount} 词 · 已标熟 ${masteredCount} 词 · Day 2/3 ${day23Count} 词 · 待学 ${studyingCount + unlearnedCount} 词"
+                    else -> "总词数 ${totalCount} 词 · 已完成 ${masteredCount} 词 · 还剩 ${remainingCount} 词未标熟"
+                }
                 Text(
-                    text = "总词数 ${totalCount} 词 · 已完成 ${masteredCount} 词 · 还剩 ${remainingCount} 词未标熟",
+                    text = summaryLine,
                     color = TextSecondary,
                     fontSize = 11.5.sp,
                     modifier = Modifier.fillMaxWidth(),

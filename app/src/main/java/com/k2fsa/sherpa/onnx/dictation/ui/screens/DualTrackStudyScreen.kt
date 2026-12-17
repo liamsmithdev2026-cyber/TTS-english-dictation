@@ -3312,6 +3312,7 @@ private fun Step1EnToCnScreen(
                                     pendingPersistJob = scope.launch {
                                         val updated = repository.updateWordDualTrack(wordbookId, currentWord.id) { item ->
                                             item.copy(
+                                                studyStatus = maxOf(item.studyStatus, 1),
                                                 wProxyStage1Done = false,
                                                 lastStudiedTime = now
                                             )
@@ -3337,6 +3338,7 @@ private fun Step1EnToCnScreen(
                                                 item
                                             } else {
                                                 item.copy(
+                                                    studyStatus = maxOf(item.studyStatus, 1),
                                                     stage1Done = false,
                                                     stage2Done = false,
                                                     finalStreak = 0,
@@ -3387,6 +3389,7 @@ private fun Step1EnToCnScreen(
                                 pendingPersistJob = scope.launch {
                                     val updated = repository.updateWordDualTrack(wordbookId, currentWord.id) { item ->
                                         item.copy(
+                                            studyStatus = maxOf(item.studyStatus, 1),
                                             wProxyStage1Done = false,
                                             lastStudiedTime = now
                                         )
@@ -3412,6 +3415,7 @@ private fun Step1EnToCnScreen(
                                             item
                                         } else {
                                             item.copy(
+                                                studyStatus = maxOf(item.studyStatus, 1),
                                                 stage1Done = false,
                                                 stage2Done = false,
                                                 finalStreak = 0,
@@ -4034,6 +4038,7 @@ private fun Step2CnToEnScreen(
                                     pendingPersistJob = scope.launch {
                                         val updated = repository.updateWordDualTrack(wordbookId, currentWord.id) { item ->
                                             item.copy(
+                                                studyStatus = maxOf(item.studyStatus, 1),
                                                 wProxyStage1Done = false,
                                                 lastStudiedTime = now
                                             )
@@ -4055,6 +4060,7 @@ private fun Step2CnToEnScreen(
                                     pendingPersistJob = scope.launch {
                                         val updated = repository.syncGlobalReadingWordUpdate(wordbookId, currentWord) { item ->
                                             item.copy(
+                                                studyStatus = if (item.studyStatus == 3) 3 else maxOf(item.studyStatus, 1),
                                                 stage1Done = false,
                                                 stage2Done = false,
                                                 finalStreak = 0,
@@ -4104,6 +4110,7 @@ private fun Step2CnToEnScreen(
                                 pendingPersistJob = scope.launch {
                                     val updated = repository.updateWordDualTrack(wordbookId, currentWord.id) { item ->
                                         item.copy(
+                                            studyStatus = maxOf(item.studyStatus, 1),
                                             wProxyStage1Done = false,
                                             lastStudiedTime = now
                                         )
@@ -4125,6 +4132,7 @@ private fun Step2CnToEnScreen(
                                 pendingPersistJob = scope.launch {
                                     val updated = repository.syncGlobalReadingWordUpdate(wordbookId, currentWord) { item ->
                                         item.copy(
+                                            studyStatus = if (item.studyStatus == 3) 3 else maxOf(item.studyStatus, 1),
                                             stage1Done = false,
                                             stage2Done = false,
                                             finalStreak = 0,

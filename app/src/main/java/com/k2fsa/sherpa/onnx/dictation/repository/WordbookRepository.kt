@@ -871,12 +871,28 @@ class WordbookRepository(private val context: Context) {
                 val effectiveStreak = maxOf(it.seqCorrectStreak, it.consecutiveCorrectCount)
                 val isPollutedFinalCheck = resolvedTrack == "WRITE" && (it.studyStatus == 2 || it.isInFinalCheck) && !it.isInheritedMasteryCheck && effectiveStreak < targetStreak
                 val shouldAutoEnterFinalCheck = resolvedTrack == "WRITE" && it.studyStatus != 3 && effectiveStreak >= targetStreak
+                // 底层读盘自愈铁律：凡存在真实学习/听写/错题/刷词痕迹的词，绝不允许落回 0（未学习）
+                val hasStudiedEvidence = it.lastStudiedTime > 0L ||
+                    safeDictationTotal > 0 ||
+                    effectiveWordErrors > 0 ||
+                    it.posErrorCount > 0 ||
+                    it.meaningErrorCount > 0 ||
+                    it.hadMistake ||
+                    it.stage1Done ||
+                    it.stage2Done ||
+                    it.finalStreak > 0 ||
+                    it.unlockAt > 0L ||
+                    it.wProxyStage1Done ||
+                    it.seqCorrectStreak > 0 ||
+                    it.consecutiveCorrectCount > 0 ||
+                    it.dailyCorrectDayStreak > 0
+                val minNonZeroStatus = if (hasStudiedEvidence) maxOf(it.studyStatus, 1) else it.studyStatus
                 val safeStudyStatus = when {
                     it.studyStatus == 3 -> 3
-                    resolvedTrack == "READ" -> it.studyStatus.coerceIn(0, 1)
+                    resolvedTrack == "READ" -> minNonZeroStatus.coerceIn(0, 1)
                     isPollutedFinalCheck -> 1
                     shouldAutoEnterFinalCheck -> 2
-                    else -> it.studyStatus
+                    else -> minNonZeroStatus
                 }
                 val safeIsInFinalCheck = when {
                     it.studyStatus == 3 || resolvedTrack == "READ" -> false
@@ -2352,8 +2368,61 @@ class WordbookRepository(private val context: Context) {
         }
     }
 
+    private fun buildTransferStatsUnsynced(wordbookId: String, words: List<WordItem>): WordbookTransferStats {
+        val unmastered = words.filter { it.studyStatus != 3 }
+        val masteredCount = words.size - unmastered.size
+
+        val writeWords = words.filter { DualTrackQuizEngine.effectiveTrack(it) == DualTrackQuizEngine.TRACK_WRITE }
+        val writeMasteredCount = writeWords.count { it.studyStatus == 3 }
+        val writeUnlearnedCount = writeWords.count { it.studyStatus == 0 }
+        val writeUnmasteredWords = writeWords.filter { it.studyStatus != 3 }
+
+        val readWords = words.filter { DualTrackQuizEngine.effectiveTrack(it) == DualTrackQuizEngine.TRACK_READ }
+        val readMasteredCount = readWords.count { it.studyStatus == 3 }
+        val readInDay2Or3Count = readWords.count {
+            it.studyStatus != 3 && DualTrackQuizEngine.isInReadingDay2OrDay3(it)
+        }
+        val readUnlearnedCount = readWords.count {
+            it.studyStatus == 0 && !DualTrackQuizEngine.isInReadingDay2OrDay3(it)
+        }
+        val readActiveRemainingWords = readWords.filter {
+            it.studyStatus != 3 && !DualTrackQuizEngine.isInReadingDay2OrDay3(it)
+        }
+        val unlearnedCount = writeUnlearnedCount + readUnlearnedCount
+
+        return WordbookTransferStats(
+            wordbookId = wordbookId,
+            totalCount = words.size,
+            masteredCount = masteredCount,
+            unmasteredCount = unmastered.size,
+            unmasteredWords = unmastered,
+            unlearnedCount = unlearnedCount,
+            writeTotalCount = writeWords.size,
+            writeMasteredCount = writeMasteredCount,
+            writeUnlearnedCount = writeUnlearnedCount,
+            writeUnmasteredWords = writeUnmasteredWords,
+            readTotalCount = readWords.size,
+            readMasteredCount = readMasteredCount,
+            readInDay2Or3Count = readInDay2Or3Count,
+            readUnlearnedCount = readUnlearnedCount,
+            readActiveRemainingWords = readActiveRemainingWords
+        )
+    }
+
     /**
-     * 获取所有词书的真实未标熟统计（studyStatus != 3 即未通过熟词终检或未标熟）
+     * 轻量单书分轨转移统计（供仪表盘首页判断是否弹出转移横条）
+     */
+    suspend fun getTransferStatsForWordbook(wordbookId: String): WordbookTransferStats? = withContext(Dispatchers.IO) {
+        if (wordbookId.isBlank()) return@withContext null
+        mutex.withLock {
+            if (_wordbooksFlow.value.none { it.id == wordbookId }) return@withLock null
+            val words = readWordsFromDiskUnsynced(wordbookId)
+            buildTransferStatsUnsynced(wordbookId, words)
+        }
+    }
+
+    /**
+     * 获取所有词书的真实未标熟统计（含 W 听写轨与 R 阅读轨分账统计）
      */
     suspend fun getAllTransferStats(): Map<String, WordbookTransferStats> = withContext(Dispatchers.IO) {
         mutex.withLock {
@@ -2361,28 +2430,20 @@ class WordbookRepository(private val context: Context) {
             val result = LinkedHashMap<String, WordbookTransferStats>(books.size)
             for (wb in books) {
                 val words = readWordsFromDiskUnsynced(wb.id)
-                val unmastered = words.filter { it.studyStatus != 3 }
-                val masteredCount = words.size - unmastered.size
-                result[wb.id] = WordbookTransferStats(
-                    wordbookId = wb.id,
-                    totalCount = words.size,
-                    masteredCount = masteredCount,
-                    unmasteredCount = unmastered.size,
-                    unmasteredWords = unmastered
-                )
+                result[wb.id] = buildTransferStatsUnsynced(wb.id, words)
             }
             result
         }
     }
 
     /**
-     * 将源词书中所有未标熟（studyStatus != 3，含未学习、复习中、未过熟词终检）的词条，
-     * 作为「第0单元 <源词书名>」插入目标词书第一单元之前。
+     * 将源词书中指定轨道范围的未标熟词条，作为「第0单元 <源词书名>」插入目标词书第一单元之前。
      */
     suspend fun transferUnmasteredWords(
         sourceWordbookId: String,
         targetWordbookId: String,
-        removeFromSource: Boolean = false
+        removeFromSource: Boolean = false,
+        trackScope: TransferTrackScope = TransferTrackScope.ALL_UNMASTERED
     ): WordbookTransferResult = withContext(Dispatchers.IO) {
         require(sourceWordbookId.isNotBlank() && targetWordbookId.isNotBlank()) { "请选择有效词书" }
         require(sourceWordbookId != targetWordbookId) { "转出词书与目标词书不能是同一本" }
@@ -2396,8 +2457,20 @@ class WordbookRepository(private val context: Context) {
             val targetBook = allBooks[targetIdx]
 
             val sourceWords = readWordsFromDiskUnsynced(sourceWordbookId)
-            val unmasteredWords = sourceWords.filter { it.studyStatus != 3 }
-            require(unmasteredWords.isNotEmpty()) { "《${sourceBook.title}》中所有词条均已标熟，暂无可转移词汇" }
+            val unmasteredWords = when (trackScope) {
+                TransferTrackScope.WRITE_ONLY -> sourceWords.filter {
+                    DualTrackQuizEngine.effectiveTrack(it) == DualTrackQuizEngine.TRACK_WRITE && it.studyStatus != 3
+                }
+                TransferTrackScope.READ_ACTIVE_ONLY -> sourceWords.filter {
+                    DualTrackQuizEngine.effectiveTrack(it) == DualTrackQuizEngine.TRACK_READ &&
+                        it.studyStatus != 3 &&
+                        !DualTrackQuizEngine.isInReadingDay2OrDay3(it)
+                }
+                TransferTrackScope.ALL_UNMASTERED -> sourceWords.filter { it.studyStatus != 3 }
+            }
+            require(unmasteredWords.isNotEmpty()) {
+                "《${sourceBook.title}》在「${trackScope.label}」范围内暂无可转移词汇"
+            }
 
             val targetWords = readWordsFromDiskUnsynced(targetWordbookId)
             val unit0Name = "第0单元 ${sourceBook.title}"
@@ -2408,6 +2481,7 @@ class WordbookRepository(private val context: Context) {
 
             val existingTargetKeys = targetWords.map { it.word.trim().lowercase() }.filter { it.isNotBlank() }.toMutableSet()
             val transferredItems = mutableListOf<WordItem>()
+            val movedSourceIds = HashSet<String>()
             var skippedDuplicateCount = 0
 
             for (w in unmasteredWords) {
@@ -2417,6 +2491,7 @@ class WordbookRepository(private val context: Context) {
                     skippedDuplicateCount++
                     continue
                 }
+                movedSourceIds.add(w.id)
                 transferredItems.add(
                     w.copy(
                         id = UUID.randomUUID().toString(),
@@ -2446,21 +2521,27 @@ class WordbookRepository(private val context: Context) {
                 getWordsFile(targetWordbookId).writeText(gson.toJson(mergedTargetWords))
                 updateWordbookProgress(targetWordbookId, mergedTargetWords)
 
-                // 如果目标词书当前存在章节过滤，把新建的第0单元自动勾选进去，避免刚转完看不到
-                val filterState = WordListFilterStateStore.getFilterState(context, targetWordbookId)
-                if (filterState.selectedChapterIds.isNotEmpty()) {
-                    WordListFilterStateStore.saveFilterState(
-                        context,
-                        targetWordbookId,
-                        filterState.copy(selectedChapterIds = filterState.selectedChapterIds + unit0Id)
-                    )
+                // 如果目标词书当前存在局部单元过滤（含默认/W轨/R轨），把新建的第0单元自动勾选进去，避免刚转完看不到
+                val filterKeys = listOf(
+                    targetWordbookId,
+                    "${targetWordbookId}_${DualTrackQuizEngine.TRACK_WRITE}",
+                    "${targetWordbookId}_${DualTrackQuizEngine.TRACK_READ}"
+                )
+                for (fk in filterKeys) {
+                    val filterState = WordListFilterStateStore.getFilterState(context, fk)
+                    if (filterState.selectedChapterIds.isNotEmpty()) {
+                        WordListFilterStateStore.saveFilterState(
+                            context,
+                            fk,
+                            filterState.copy(selectedChapterIds = filterState.selectedChapterIds + unit0Id)
+                        )
+                    }
                 }
             }
 
-            if (removeFromSource && transferredItems.isNotEmpty()) {
-                val movedKeys = transferredItems.map { it.word.trim().lowercase() }.toSet()
+            if (removeFromSource && movedSourceIds.isNotEmpty()) {
                 val remainingSourceWords = sourceWords.filter { w ->
-                    w.studyStatus == 3 || !movedKeys.contains(w.word.trim().lowercase())
+                    w.studyStatus == 3 || w.id !in movedSourceIds
                 }
                 getWordsFile(sourceWordbookId).writeText(gson.toJson(remainingSourceWords))
                 updateWordbookProgress(sourceWordbookId, remainingSourceWords)
@@ -2543,13 +2624,59 @@ data class MasteredVocabularyStats(
     val inFinalCheckCount: Int = 0
 )
 
+enum class TransferTrackScope(val label: String) {
+    WRITE_ONLY("仅听写轨 (W)"),
+    READ_ACTIVE_ONLY("仅阅读轨待学 (R)"),
+    ALL_UNMASTERED("全书未标熟 (W+R)")
+}
+
 data class WordbookTransferStats(
     val wordbookId: String,
     val totalCount: Int,
     val masteredCount: Int,
     val unmasteredCount: Int,
-    val unmasteredWords: List<WordItem>
-)
+    val unmasteredWords: List<WordItem>,
+    val unlearnedCount: Int = 0,
+    val writeTotalCount: Int = 0,
+    val writeMasteredCount: Int = 0,
+    val writeUnlearnedCount: Int = 0,
+    val writeUnmasteredWords: List<WordItem> = emptyList(),
+    val readTotalCount: Int = 0,
+    val readMasteredCount: Int = 0,
+    val readInDay2Or3Count: Int = 0,
+    val readUnlearnedCount: Int = 0,
+    val readActiveRemainingWords: List<WordItem> = emptyList()
+) {
+    val writeUnmasteredCount: Int get() = writeUnmasteredWords.size
+    val readActiveRemainingCount: Int get() = readActiveRemainingWords.size
+
+    val isWriteReadyToTransfer: Boolean
+        get() = writeTotalCount > 0 &&
+            writeUnlearnedCount == 0 &&
+            writeUnmasteredCount > 0 &&
+            (writeUnmasteredCount <= 15 || writeUnmasteredCount.toFloat() / writeTotalCount <= 0.05f)
+
+    val isReadReadyToTransfer: Boolean
+        get() = readTotalCount > 0 &&
+            readUnlearnedCount == 0 &&
+            readActiveRemainingCount > 0 &&
+            (readActiveRemainingCount <= 15 || readActiveRemainingCount.toFloat() / readTotalCount <= 0.05f)
+
+    val isAllReadyToTransfer: Boolean
+        get() = totalCount > 0 &&
+            unlearnedCount == 0 &&
+            unmasteredCount > 0 &&
+            (unmasteredCount <= 15 || unmasteredCount.toFloat() / totalCount <= 0.05f)
+
+    val isAnyTrackReadyToTransfer: Boolean
+        get() = isWriteReadyToTransfer || isReadReadyToTransfer || isAllReadyToTransfer
+
+    fun wordsForScope(scope: TransferTrackScope): List<WordItem> = when (scope) {
+        TransferTrackScope.WRITE_ONLY -> writeUnmasteredWords
+        TransferTrackScope.READ_ACTIVE_ONLY -> readActiveRemainingWords
+        TransferTrackScope.ALL_UNMASTERED -> unmasteredWords
+    }
+}
 
 data class WordbookTransferResult(
     val sourceTitle: String,
