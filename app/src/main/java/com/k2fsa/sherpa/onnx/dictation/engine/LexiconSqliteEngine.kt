@@ -1726,6 +1726,13 @@ object LexiconSqliteEngine {
         list
     }
 
+    suspend fun clearSearchHistory() = withContext(Dispatchers.IO) {
+        val db = dbHelper?.writableDatabase ?: return@withContext
+        runCatching {
+            db.delete(TABLE_SEARCH_HISTORY, null, null)
+        }
+    }
+
     /**
      * 离线查询包含指定单词（或其常见变形）的常用短语（查 phrases_dictionary 表 + 内存整词边界校验）
      */

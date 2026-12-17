@@ -39,6 +39,13 @@ data class WordFamilyNode(
     val children: List<WordFamilyNode> = emptyList()
 )
 
+data class AffixExplanation(
+    val tag: String,       // 如 "-ance"
+    val category: String,  // 如 "名词后缀" / "否定前缀" / "形容词后缀"
+    val meaning: String,   // 如 "表示“状态、性质、行为或器具”"
+    val formula: String    // 如 "apply + -ance → appliance"
+)
+
 data class WordFamilyTree(
     val centerWord: String,                   // 永远是当前查询的中心词（如点 commander 后即变为 commander）
     val centerPos: String,
@@ -1716,5 +1723,129 @@ object WordFamilyAndConfusableEngine {
             if (!matchedInMidA[k]) out.add(prefix + k)
         }
         return out
+    }
+
+    private val AFFIX_MEANING_MAP: Map<String, Pair<String, String>> = mapOf(
+        // 常见名词后缀
+        "-ance" to ("名词后缀" to "表示“状态、性质、行为或相关器具”"),
+        "-ence" to ("名词后缀" to "表示“状态、性质、程度或行为”"),
+        "-ancy" to ("名词后缀" to "表示“状态、性质或情况”"),
+        "-ency" to ("名词后缀" to "表示“状态、性质或趋势”"),
+        "-er" to ("名词后缀" to "表示“做……的人、职业或工具/器物”"),
+        "-or" to ("名词后缀" to "表示“执行动作的人、职位或装置”"),
+        "-eer" to ("名词后缀" to "表示“从事……工作的专业人员”"),
+        "-ment" to ("名词后缀" to "表示“行为、过程、结果或机构”"),
+        "-tion" to ("名词后缀" to "表示“行为、过程、状态或抽象结果”"),
+        "-sion" to ("名词后缀" to "表示“动作、过程或形成的状态”"),
+        "-ation" to ("名词后缀" to "表示“动作过程、制度或结果”"),
+        "-ition" to ("名词后缀" to "表示“行为、状态或结果”"),
+        "-ication" to ("名词后缀" to "表示“……化、使成为……的过程”"),
+        "-ization" to ("名词后缀" to "表示“……化、使成为……的体系”"),
+        "-isation" to ("名词后缀" to "表示“……化、使成为……的体系”"),
+        "-ness" to ("名词后缀" to "加在形容词后，表示“……的性质或状态”"),
+        "-ity" to ("名词后缀" to "加在形容词后，表示“……的性质、能力或程度”"),
+        "-ability" to ("名词后缀" to "表示“能够……的能力或性质”"),
+        "-ibility" to ("名词后缀" to "表示“可被……的性质或可能”"),
+        "-ship" to ("名词后缀" to "表示“身份、地位、关系或技能”"),
+        "-hood" to ("名词后缀" to "表示“时期、身份、状态或群体”"),
+        "-ist" to ("名词后缀" to "表示“从事……的人或……主义者”"),
+        "-ism" to ("名词后缀" to "表示“主义、学说、制度或现象”"),
+        "-ant" to ("名词/形容词后缀" to "作名词表“……的人/物”；作形容词表“……的”"),
+        "-ent" to ("名词/形容词后缀" to "作名词表“……的人/物”；作形容词表“……的”"),
+        "-acy" to ("名词后缀" to "表示“性质、状态或职权”"),
+        "-ery" to ("名词后缀" to "表示“场所、行业、行为或总称”"),
+        "-ary" to ("形容词/名词后缀" to "表“与……有关的”或“人/场所”"),
+        "-ory" to ("形容词/名词后缀" to "表“具有……性质的”或“场所/物”"),
+        "-ian" to ("名词/形容词后缀" to "表示“……专家、某地人或……的”"),
+        // 常见形容词/副词/动词后缀
+        "-ed" to ("形容词/过去分词后缀" to "表示“已……的、被……的、具有……特征的”"),
+        "-ing" to ("形容词/动名词后缀" to "表示“正在……的、令人……的”或动作本身"),
+        "-al" to ("形容词/名词后缀" to "表示“属于……的、具有……性质的”，偶作动作名词"),
+        "-ial" to ("形容词后缀" to "表示“具有……特征的、与……相关的”"),
+        "-ic" to ("形容词后缀" to "表示“……的、具有……性质的”"),
+        "-ical" to ("形容词后缀" to "表示“与……有关的、……性质的”"),
+        "-ive" to ("形容词后缀" to "表示“有……倾向的、起……作用的”"),
+        "-tive" to ("形容词后缀" to "表示“具有……属性或倾向的”"),
+        "-sive" to ("形容词后缀" to "表示“倾向于……的、……性质的”"),
+        "-able" to ("形容词后缀" to "表示“能够……的、值得……的、可被……的”"),
+        "-ible" to ("形容词后缀" to "表示“可……的、易于……的”"),
+        "-ful" to ("形容词后缀" to "表示“充满……的、具有……特质的”"),
+        "-less" to ("否定形容词后缀" to "表示“无……的、缺少……的”"),
+        "-ous" to ("形容词后缀" to "表示“充满……的、具有……性质的”"),
+        "-ious" to ("形容词后缀" to "表示“富有……的、……性质的”"),
+        "-eous" to ("形容词后缀" to "表示“像……的、具有……特征的”"),
+        "-y" to ("形容词/名词后缀" to "表示“多……的、有……特征的”"),
+        "-ly" to ("副词/形容词后缀" to "多加在形容词后表“……地”；加在名词后表“如……般的”"),
+        "-ingly" to ("副词后缀" to "表示“以……的方式、令人……地”"),
+        "-ally" to ("副词后缀" to "表示“在……方面、……地”"),
+        "-ically" to ("副词后缀" to "表示“从……角度、……地”"),
+        "-ate" to ("动词/形容词后缀" to "作动词表“使成为、做……”；作形容词表“具有……的”"),
+        "-ize" to ("动词后缀" to "表示“使……化、变成……”"),
+        "-ise" to ("动词后缀" to "表示“使……化、变成……”（英式常见）"),
+        "-en" to ("动词/形容词后缀" to "表示“使变得……”或“由……制成的”"),
+        "-ion" to ("名词后缀" to "表示“行为、过程或状态结果”"),
+        // 常见前缀
+        "un-" to ("否定/反向前缀" to "表示“不、非”或“撤销/反向动作”"),
+        "re-" to ("动词前缀" to "表示“再次、重新”或“向回、返回”"),
+        "dis-" to ("否定/分离前缀" to "表示“不、反对、取消或分开”"),
+        "in-" to ("否定/方向前缀" to "多表示“不、非”，或表示“向内、进入”"),
+        "im-" to ("否定/方向前缀" to "在 b/p/m 前表“不、非”，或“向内”"),
+        "ir-" to ("否定前缀" to "在 r 前表示“不、非”"),
+        "il-" to ("否定前缀" to "在 l 前表示“不、非”"),
+        "de-" to ("反向/去除前缀" to "表示“去除、取消、下降或反转”"),
+        "non-" to ("否定前缀" to "表示“非、不、无”"),
+        "mis-" to ("否定前缀" to "表示“错误地、误……”"),
+        "pre-" to ("时间/位置前缀" to "表示“在……之前、预先”"),
+        "sub-" to ("层级/位置前缀" to "表示“下级、次级、子……或在……之下”"),
+        "over-" to ("程度/位置前缀" to "表示“过度、超过或在……上方”"),
+        "under-" to ("程度/位置前缀" to "表示“不足、在……之下或下属”"),
+        "inter-" to ("关系前缀" to "表示“在……之间、相互”"),
+        "super-" to ("程度前缀" to "表示“超级、超越、在……之上”"),
+        "anti-" to ("对立前缀" to "表示“反对、抗、防……”"),
+        "out-" to ("方向/比较前缀" to "表示“向外、超出、胜过”"),
+        "co-" to ("协作前缀" to "表示“共同、一起、互相”")
+    )
+
+    fun explainAffix(
+        affixTag: String,
+        parentWord: String = "",
+        derivedWord: String = ""
+    ): AffixExplanation {
+        val raw = affixTag.trim()
+        val normalizedKey = when {
+            raw.startsWith("+") -> "-" + raw.removePrefix("+").lowercase(Locale.US)
+            raw.endsWith("+") -> raw.removeSuffix("+").lowercase(Locale.US) + "-"
+            else -> raw.lowercase(Locale.US)
+        }
+        val direct = AFFIX_MEANING_MAP[normalizedKey]
+        val (cat, desc) = when {
+            direct != null -> direct
+            raw.startsWith("+") && raw.contains("-") -> "复合词缀" to "通过连字符拼接构成专有复合词"
+            raw.contains("/") -> {
+                val parts = raw.split("/").map { it.trim() }.filter { it.isNotEmpty() }
+                val meanings = parts.mapNotNull { part ->
+                    val k = if (part.startsWith("-")) part.lowercase(Locale.US) else part.lowercase(Locale.US).trimEnd('-') + "-"
+                    AFFIX_MEANING_MAP[k]?.let { "${part}(${it.first})" }
+                }
+                if (meanings.isNotEmpty()) {
+                    "前后缀组合" to meanings.joinToString(" + ")
+                } else {
+                    "派生词缀" to "由前后缀组合构成的二级派生词"
+                }
+            }
+            raw.endsWith("-") || raw.endsWith("+") -> "词缀前缀" to "加在词根前面，用于改变方向、否定或语义范围"
+            else -> "派生后缀" to "加在词根后面，用于转换词性或延伸词义"
+        }
+        val formula = if (parentWord.isNotBlank() && derivedWord.isNotBlank()) {
+            "$parentWord + $raw → $derivedWord"
+        } else {
+            ""
+        }
+        return AffixExplanation(
+            tag = raw,
+            category = cat,
+            meaning = desc,
+            formula = formula
+        )
     }
 }
