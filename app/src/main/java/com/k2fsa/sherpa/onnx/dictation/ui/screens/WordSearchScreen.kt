@@ -227,6 +227,7 @@ fun WordSearchScreen(
     var recentHistory by remember { mutableStateOf<List<String>>(emptyList()) }
 
     val cleanInitial = initialWord?.trim()?.takeIf { it.isNotEmpty() }
+    val isDirectWordInspect = !cleanInitial.isNullOrBlank()
     var searchQuery by remember(launchKey) { mutableStateOf(cleanInitial.orEmpty()) }
     var isSuggestionMode by remember(launchKey) { mutableStateOf(false) }
     var suggestions by remember(launchKey) { mutableStateOf<List<WordSearchMatch>>(emptyList()) }
@@ -399,114 +400,116 @@ fun WordSearchScreen(
             .statusBarsPadding()
             .navigationBarsPadding()
     ) {
-        // 1. 顶部搜索栏（纯平无阴影；存在浏览返回栈时支持逐层回退）
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(56.dp)
-                .padding(horizontal = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(36.dp)
-                    .clip(CircleShape)
-                    .background(palette.surface)
-                    .border(1.dp, palette.border, CircleShape)
-                    .clickable { handleBack() },
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                    contentDescription = "返回",
-                    tint = palette.ink,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
-
+        // 1. 顶部搜索栏（仅主动搜索态展示；从词表双击单词直达时彻底隐藏，使用系统返回手势/键回词表）
+        if (!isDirectWordInspect) {
             Row(
                 modifier = Modifier
-                    .weight(1f)
-                    .height(40.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(palette.surface)
-                    .border(1.dp, palette.border, RoundedCornerShape(12.dp))
-                    .padding(horizontal = 12.dp),
+                    .fillMaxWidth()
+                    .height(56.dp)
+                    .padding(horizontal = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.Search,
-                    contentDescription = null,
-                    tint = palette.inkMuted,
-                    modifier = Modifier.size(17.dp)
-                )
-                Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                    if (searchQuery.isEmpty()) {
-                        Text(
-                            text = "输入英文或中文瞬时查词...",
-                            color = palette.inkMuted,
-                            fontSize = 14.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    BasicTextField(
-                        value = searchQuery,
-                        onValueChange = { next ->
-                            searchQuery = next
-                            if (next.isBlank()) {
-                                isSuggestionMode = false
-                                suggestions = emptyList()
-                                selectedWord = null
-                            } else {
-                                isSuggestionMode = true
-                            }
-                        },
-                        singleLine = true,
-                        textStyle = TextStyle(
-                            color = palette.ink,
-                            fontSize = 14.5.sp,
-                            fontWeight = FontWeight.Medium
-                        ),
-                        cursorBrush = SolidColor(palette.gold),
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                        keyboardActions = KeyboardActions(
-                            onSearch = {
-                                val target = suggestions.firstOrNull()?.word ?: searchQuery.trim()
-                                if (target.isNotEmpty()) {
-                                    selectAndOpenWord(target, autoSpeak = false, recordHistory = true)
-                                }
-                            }
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .focusRequester(focusRequester)
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .background(palette.surface)
+                        .border(1.dp, palette.border, CircleShape)
+                        .clickable { handleBack() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                        contentDescription = "返回",
+                        tint = palette.ink,
+                        modifier = Modifier.size(18.dp)
                     )
                 }
-                if (searchQuery.isNotEmpty()) {
-                    Box(
-                        modifier = Modifier
-                            .size(22.dp)
-                            .clip(CircleShape)
-                            .background(palette.subtle)
-                            .clickable {
-                                searchQuery = ""
-                                isSuggestionMode = false
-                                suggestions = emptyList()
-                                selectedWord = null
-                                wordBackStack = emptyList()
-                                runCatching { focusRequester.requestFocus() }
+
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(40.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(palette.surface)
+                        .border(1.dp, palette.border, RoundedCornerShape(12.dp))
+                        .padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Search,
+                        contentDescription = null,
+                        tint = palette.inkMuted,
+                        modifier = Modifier.size(17.dp)
+                    )
+                    Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                        if (searchQuery.isEmpty()) {
+                            Text(
+                                text = "输入英文或中文瞬时查词...",
+                                color = palette.inkMuted,
+                                fontSize = 14.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        BasicTextField(
+                            value = searchQuery,
+                            onValueChange = { next ->
+                                searchQuery = next
+                                if (next.isBlank()) {
+                                    isSuggestionMode = false
+                                    suggestions = emptyList()
+                                    selectedWord = null
+                                } else {
+                                    isSuggestionMode = true
+                                }
                             },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Close,
-                            contentDescription = "清空",
-                            tint = palette.inkSec,
-                            modifier = Modifier.size(13.dp)
+                            singleLine = true,
+                            textStyle = TextStyle(
+                                color = palette.ink,
+                                fontSize = 14.5.sp,
+                                fontWeight = FontWeight.Medium
+                            ),
+                            cursorBrush = SolidColor(palette.gold),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                            keyboardActions = KeyboardActions(
+                                onSearch = {
+                                    val target = suggestions.firstOrNull()?.word ?: searchQuery.trim()
+                                    if (target.isNotEmpty()) {
+                                        selectAndOpenWord(target, autoSpeak = false, recordHistory = true)
+                                    }
+                                }
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .focusRequester(focusRequester)
                         )
+                    }
+                    if (searchQuery.isNotEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .size(22.dp)
+                                .clip(CircleShape)
+                                .background(palette.subtle)
+                                .clickable {
+                                    searchQuery = ""
+                                    isSuggestionMode = false
+                                    suggestions = emptyList()
+                                    selectedWord = null
+                                    wordBackStack = emptyList()
+                                    runCatching { focusRequester.requestFocus() }
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "清空",
+                                tint = palette.inkSec,
+                                modifier = Modifier.size(13.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -605,11 +608,36 @@ fun WordSearchScreen(
                         .weight(1f)
                         .fillMaxWidth()
                         .verticalScroll(detailScrollState)
-                        .padding(start = 18.dp, end = 18.dp, top = 4.dp, bottom = 12.dp),
+                        .padding(
+                            start = 18.dp,
+                            end = 18.dp,
+                            top = if (isDirectWordInspect) 14.dp else 4.dp,
+                            bottom = 12.dp
+                        ),
                     verticalArrangement = Arrangement.spacedBy(20.dp)
                 ) {
                     // 模块 0：主词头（Serif 30sp + 发音按钮 + 音标/归属 + 多词性释义 + 深色分割线）
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (isDirectWordInspect && wordBackStack.isNotEmpty()) {
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(palette.subtle)
+                                    .border(1.dp, palette.border, RoundedCornerShape(999.dp))
+                                    .clickable { handleBack() }
+                                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = "‹ 返回 ${wordBackStack.last()}",
+                                    color = palette.inkSec,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    fontFamily = FontFamily.Monospace
+                                )
+                            }
+                        }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
@@ -1252,11 +1280,12 @@ private fun CladogramTreeLevel(
                     ) {
                         val density = LocalDensity.current
                         var isHoldingAffix by remember(node.id, node.affixTag) { mutableStateOf(false) }
-                        val affixExplain = remember(node.affixTag, parentWord, node.word) {
+                        val affixExplain = remember(node.affixTag, parentWord, node.word, node.pos) {
                             WordFamilyAndConfusableEngine.explainAffix(
                                 affixTag = node.affixTag,
                                 parentWord = parentWord,
-                                derivedWord = node.word
+                                derivedWord = node.word,
+                                derivedPos = node.pos
                             )
                         }
                         val tooltipPositionProvider = remember(density) {

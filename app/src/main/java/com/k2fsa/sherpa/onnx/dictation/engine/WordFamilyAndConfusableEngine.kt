@@ -1760,11 +1760,11 @@ object WordFamilyAndConfusableEngine {
         // 常见形容词/副词/动词后缀
         "-ed" to ("形容词/过去分词后缀" to "表示“已……的、被……的、具有……特征的”"),
         "-ing" to ("形容词/动名词后缀" to "表示“正在……的、令人……的”或动作本身"),
-        "-al" to ("形容词/名词后缀" to "表示“属于……的、具有……性质的”，偶作动作名词"),
-        "-ial" to ("形容词后缀" to "表示“具有……特征的、与……相关的”"),
-        "-ic" to ("形容词后缀" to "表示“……的、具有……性质的”"),
+        "-al" to ("形容词/名词后缀" to "作形容词表“属于……的”；作名词表“动作过程、结果或人”"),
+        "-ial" to ("形容词/名词后缀" to "多表“与……相关的、具有……特征的”，偶作名词表相关事物"),
+        "-ic" to ("形容词/名词后缀" to "作形容词表“……的、具有……性质的”；作名词表“具有该性质的物质、事物、学科或人”"),
         "-ical" to ("形容词后缀" to "表示“与……有关的、……性质的”"),
-        "-ive" to ("形容词后缀" to "表示“有……倾向的、起……作用的”"),
+        "-ive" to ("形容词/名词后缀" to "作形容词表“有……倾向的、起……作用的”；作名词表“执行该作用的人或物”"),
         "-tive" to ("形容词后缀" to "表示“具有……属性或倾向的”"),
         "-sive" to ("形容词后缀" to "表示“倾向于……的、……性质的”"),
         "-able" to ("形容词后缀" to "表示“能够……的、值得……的、可被……的”"),
@@ -1806,10 +1806,104 @@ object WordFamilyAndConfusableEngine {
         "co-" to ("协作前缀" to "表示“共同、一起、互相”")
     )
 
+    private data class PosAwareAffixSpec(
+        val noun: Pair<String, String>? = null,
+        val adj: Pair<String, String>? = null,
+        val verb: Pair<String, String>? = null,
+        val adv: Pair<String, String>? = null
+    )
+
+    private val POS_AWARE_SUFFIX_MAP: Map<String, PosAwareAffixSpec> = mapOf(
+        "-ic" to PosAwareAffixSpec(
+            noun = "名词后缀" to "此处作名词后缀，表示“具有该特质的物质/药剂、学科、事物或人”（也常作形容词后缀）",
+            adj = "形容词后缀" to "表示“……的、具有……性质的”"
+        ),
+        "-al" to PosAwareAffixSpec(
+            noun = "名词后缀" to "此处作名词后缀，表示“动作过程、结果或相关事物”",
+            adj = "形容词后缀" to "表示“属于……的、具有……性质的”"
+        ),
+        "-ial" to PosAwareAffixSpec(
+            noun = "名词后缀" to "此处作名词后缀，表示“与该词根相关的事物或人”",
+            adj = "形容词后缀" to "表示“具有……特征的、与……相关的”"
+        ),
+        "-ive" to PosAwareAffixSpec(
+            noun = "名词后缀" to "此处作名词后缀，表示“起该作用的人、物品或成分”",
+            adj = "形容词后缀" to "表示“有……倾向的、起……作用的”"
+        ),
+        "-ant" to PosAwareAffixSpec(
+            noun = "名词后缀" to "此处作名词后缀，表示“做……的人、执行者或物质/制剂”",
+            adj = "形容词后缀" to "此处作形容词后缀，表示“处于……状态的、……的”"
+        ),
+        "-ent" to PosAwareAffixSpec(
+            noun = "名词后缀" to "此处作名词后缀，表示“做……的人、机构或物质”",
+            adj = "形容词后缀" to "此处作形容词后缀，表示“具有……性质的、……的”"
+        ),
+        "-ary" to PosAwareAffixSpec(
+            noun = "名词后缀" to "此处作名词后缀，表示“相关场所、汇编或从事该工作的人”",
+            adj = "形容词后缀" to "此处作形容词后缀，表示“与……有关的、……性质的”"
+        ),
+        "-ory" to PosAwareAffixSpec(
+            noun = "名词后缀" to "此处作名词后缀，表示“……的场所、装置或事物”",
+            adj = "形容词后缀" to "此处作形容词后缀，表示“具有……性质的、用于……的”"
+        ),
+        "-ian" to PosAwareAffixSpec(
+            noun = "名词后缀" to "此处作名词后缀，表示“……专家、从业者或某地人”",
+            adj = "形容词后缀" to "此处作形容词后缀，表示“与……相关的、某地/流派的”"
+        ),
+        "-ed" to PosAwareAffixSpec(
+            adj = "形容词后缀" to "表示“已……的、被……的、具有……特征的”",
+            verb = "动词过去式/分词" to "表示动作的过去式或被动/完成态"
+        ),
+        "-ing" to PosAwareAffixSpec(
+            noun = "名词/动名词后缀" to "此处作名词后缀，表示“该动作本身、结果或相关物品”",
+            adj = "形容词后缀" to "此处作形容词后缀，表示“正在……的、令人……的”"
+        ),
+        "-ate" to PosAwareAffixSpec(
+            verb = "动词后缀" to "此处作动词后缀，表示“使成为、做……、施加……”",
+            adj = "形容词后缀" to "此处作形容词后缀，表示“具有……特征的、处于……状态的”",
+            noun = "名词后缀" to "此处作名词后缀，表示“……的人、职位或化合物”"
+        ),
+        "-y" to PosAwareAffixSpec(
+            noun = "名词后缀" to "此处作名词后缀，表示“性质、状态、行为或小称事物”",
+            adj = "形容词后缀" to "此处作形容词后缀，表示“多……的、有……特征的”"
+        ),
+        "-ly" to PosAwareAffixSpec(
+            adv = "副词后缀" to "加在形容词后，表示“……地、以……的方式”",
+            adj = "形容词后缀" to "此处加在名词后作形容词，表示“如……般的、每……的”"
+        ),
+        "-en" to PosAwareAffixSpec(
+            verb = "动词后缀" to "此处作动词后缀，表示“使变得……、增强……”",
+            adj = "形容词后缀" to "此处作形容词后缀，表示“由……制成的、具有……质地的”"
+        ),
+        "-er" to PosAwareAffixSpec(
+            noun = "名词后缀" to "表示“做……的人、职业或工具/器物”",
+            adj = "形容词比较级" to "表示程度“更……”"
+        )
+    )
+
+    private fun parsePosFlags(rawPos: String): Set<String> {
+        if (rawPos.isBlank()) return emptySet()
+        val flags = linkedSetOf<String>()
+        rawPos.lowercase(Locale.US)
+            .split('/', ',', ';', '；', ' ', '、', '&')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .forEach { tok ->
+                when {
+                    tok == "n." || tok == "n" -> flags.add("n")
+                    tok == "adj." || tok == "adj" || tok == "a." || tok == "a" -> flags.add("adj")
+                    tok == "adv." || tok == "adv" || tok == "ad." || tok == "ad" -> flags.add("adv")
+                    tok == "v." || tok == "v" || tok == "vt." || tok == "vt" || tok == "vi." || tok == "vi" -> flags.add("v")
+                }
+            }
+        return flags
+    }
+
     fun explainAffix(
         affixTag: String,
         parentWord: String = "",
-        derivedWord: String = ""
+        derivedWord: String = "",
+        derivedPos: String = ""
     ): AffixExplanation {
         val raw = affixTag.trim()
         val normalizedKey = when {
@@ -1817,8 +1911,26 @@ object WordFamilyAndConfusableEngine {
             raw.endsWith("+") -> raw.removeSuffix("+").lowercase(Locale.US) + "-"
             else -> raw.lowercase(Locale.US)
         }
+        val posFlags = parsePosFlags(derivedPos)
+        val isPureNoun = posFlags == setOf("n")
+        val isPureAdj = posFlags == setOf("adj")
+        val isPureVerb = posFlags == setOf("v")
+        val isPureAdv = posFlags == setOf("adv")
+
+        // 1. 优先命中“词性感知分流表”，确保气泡与派生词真实词性 100% 一致
+        val posAware = POS_AWARE_SUFFIX_MAP[normalizedKey]
+        val posSpecificMatch: Pair<String, String>? = when {
+            posAware == null -> null
+            isPureNoun -> posAware.noun
+            isPureAdj -> posAware.adj
+            isPureVerb -> posAware.verb
+            isPureAdv -> posAware.adv
+            else -> null
+        }
+
         val direct = AFFIX_MEANING_MAP[normalizedKey]
-        val (cat, desc) = when {
+        var (cat, desc) = when {
+            posSpecificMatch != null -> posSpecificMatch
             direct != null -> direct
             raw.startsWith("+") && raw.contains("-") -> "复合词缀" to "通过连字符拼接构成专有复合词"
             raw.contains("/") -> {
@@ -1836,6 +1948,26 @@ object WordFamilyAndConfusableEngine {
             raw.endsWith("-") || raw.endsWith("+") -> "词缀前缀" to "加在词根前面，用于改变方向、否定或语义范围"
             else -> "派生后缀" to "加在词根后面，用于转换词性或延伸词义"
         }
+
+        // 2. 通用防矛盾兜底：若仍出现静态单义后缀与实际词条词性冲突，自动修正展示口径，绝不自相矛盾
+        if (posSpecificMatch == null && normalizedKey.startsWith("-") && posFlags.size == 1) {
+            val actualCnPos = when (posFlags.first()) {
+                "n" -> "名词"
+                "adj" -> "形容词"
+                "v" -> "动词"
+                "adv" -> "副词"
+                else -> ""
+            }
+            val staticSingleMismatch = actualCnPos.isNotEmpty() &&
+                !cat.contains(actualCnPos) &&
+                (cat.contains("名词") || cat.contains("形容词") || cat.contains("动词") || cat.contains("副词"))
+            if (staticSingleMismatch) {
+                val origCat = cat
+                cat = "${actualCnPos}用法（常作$origCat）"
+                desc = "在本词中转化为${actualCnPos}使用；原$origCat$desc"
+            }
+        }
+
         val formula = if (parentWord.isNotBlank() && derivedWord.isNotBlank()) {
             "$parentWord + $raw → $derivedWord"
         } else {
