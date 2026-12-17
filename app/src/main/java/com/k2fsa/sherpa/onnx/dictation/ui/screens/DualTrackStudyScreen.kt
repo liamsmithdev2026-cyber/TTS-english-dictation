@@ -2845,7 +2845,8 @@ private fun Step1EnToCnScreen(
                         reviewInspectedChoiceIdx = if (reviewInspectedChoiceIdx == idx) null else idx
                     },
                     palette = palette,
-                    compareTargetWord = rWord.word
+                    compareTargetWord = rWord.word,
+                    showChoicePosHint = rQuestion.showPosHint
                 )
 
                 val bannerBg = if (reviewEntry.isCorrect) palette.greenSoft else palette.redSoft
@@ -3026,13 +3027,28 @@ private fun Step1EnToCnScreen(
                             lineHeight = 26.sp
                         )
                         val meta = currentWord.phonetic.trim()
-                        if (meta.isNotBlank()) {
-                            Text(
-                                text = meta,
-                                color = palette.inkMuted,
-                                fontSize = 12.sp,
-                                fontFamily = FontFamily.Monospace
-                            )
+                        if (meta.isNotBlank() || (question.showPosHint && question.targetPosHint.isNotBlank())) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                if (question.showPosHint && question.targetPosHint.isNotBlank()) {
+                                    HubSmallTag(
+                                        text = "考词性 · ${question.targetPosHint}",
+                                        bg = palette.goldSoft,
+                                        border = palette.goldBorder,
+                                        fg = palette.gold
+                                    )
+                                }
+                                if (meta.isNotBlank()) {
+                                    Text(
+                                        text = meta,
+                                        color = palette.inkMuted,
+                                        fontSize = 12.sp,
+                                        fontFamily = FontFamily.Monospace
+                                    )
+                                }
+                            }
                         }
                     }
 
@@ -3069,6 +3085,7 @@ private fun Step1EnToCnScreen(
                     playingWordId = playingWordId,
                     onSpeak = onSpeak,
                     compareTargetWord = currentWord.word,
+                    showChoicePosHint = question.showPosHint,
                     onOptionClick = { idx ->
                         if (!isAnswered) {
                             val choice = question.choices[idx]
@@ -3722,6 +3739,14 @@ private fun Step2CnToEnScreen(
                         modifier = Modifier.weight(1f),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
+                        if (question.showPosHint && question.targetPosHint.isNotBlank()) {
+                            HubSmallTag(
+                                text = "考词性 · ${question.targetPosHint}",
+                                bg = palette.goldSoft,
+                                border = palette.goldBorder,
+                                fg = palette.gold
+                            )
+                        }
                         Text(
                             text = cnText,
                             color = palette.ink,
@@ -3730,7 +3755,11 @@ private fun Step2CnToEnScreen(
                             lineHeight = 25.sp
                         )
                         Text(
-                            text = "点击右侧喇叭可听音提示拼写",
+                            text = if (question.showPosHint && question.targetPosHint.isNotBlank()) {
+                                "同义词性区分题 · 请按词性选对应英文"
+                            } else {
+                                "点击右侧喇叭可听音提示拼写"
+                            },
                             color = palette.inkMuted,
                             fontSize = 11.sp
                         )
@@ -5498,7 +5527,8 @@ private fun FinalCheckTwoPhaseScreen(
                         reviewInspectedChoiceIdx = if (reviewInspectedChoiceIdx == idx) null else idx
                     },
                     palette = palette,
-                    compareTargetWord = rWord.word
+                    compareTargetWord = rWord.word,
+                    showChoicePosHint = rQuestion.showPosHint
                 )
 
                 val bannerBg = if (reviewEntry.isCorrect) palette.greenSoft else palette.redSoft
@@ -5683,6 +5713,14 @@ private fun FinalCheckTwoPhaseScreen(
                         modifier = Modifier.weight(1f),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
+                        if (activeQuestion.showPosHint && activeQuestion.targetPosHint.isNotBlank()) {
+                            HubSmallTag(
+                                text = "考词性 · ${activeQuestion.targetPosHint}",
+                                bg = palette.goldSoft,
+                                border = palette.goldBorder,
+                                fg = palette.gold
+                            )
+                        }
                         val promptTextRaw = if (isPhase1) activeQuestion.promptText else cnText
                         val shouldHighlightPrompt = isPhase1 && isAnswered &&
                             activeInspectedDistractorWord != null &&
@@ -5723,6 +5761,8 @@ private fun FinalCheckTwoPhaseScreen(
                                     append("原形: ${currentWord.word}")
                                 }
                             }
+                        } else if (activeQuestion.showPosHint && activeQuestion.targetPosHint.isNotBlank()) {
+                            "同义词性区分题 · 请按词性选对应英文（可点右侧喇叭听音）"
                         } else {
                             "请选择对应英文词汇（点击右侧喇叭可听音提示）"
                         }
@@ -5768,6 +5808,7 @@ private fun FinalCheckTwoPhaseScreen(
                     playingWordId = playingWordId,
                     onSpeak = onSpeak,
                     compareTargetWord = currentWord.word,
+                    showChoicePosHint = activeQuestion.showPosHint,
                     onOptionClick = { idx ->
                         if (!isAnswered) {
                             if (!isPhase1) {
@@ -6070,7 +6111,8 @@ private fun DrillChoicesInspectionList(
     onOptionClick: (Int) -> Unit,
     onDontKnowClick: (() -> Unit)? = null,
     palette: ReadingHubPalette,
-    compareTargetWord: String? = null
+    compareTargetWord: String? = null,
+    showChoicePosHint: Boolean = false
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (isAnswered) {
@@ -6145,6 +6187,23 @@ private fun DrillChoicesInspectionList(
                             fontWeight = FontWeight.Bold,
                             fontFamily = FontFamily.Monospace
                         )
+                    }
+                    if (!isMonoChoices && showChoicePosHint && choice.posHint.isNotBlank() && !choice.isNoneOption) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(palette.goldSoft)
+                                .border(1.dp, palette.goldBorder, RoundedCornerShape(4.dp))
+                                .padding(horizontal = 5.dp, vertical = 1.dp)
+                        ) {
+                            Text(
+                                text = choice.posHint,
+                                color = palette.gold,
+                                fontSize = 10.5.sp,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
                     }
                     val shouldHighlightChoiceRow = isMonoChoices && isAnswered && !choice.isCorrect && !choice.isNoneOption && !compareTargetWord.isNullOrBlank()
                     val choiceAnnotated = remember(choice.text, compareTargetWord, shouldHighlightChoiceRow, rowFg, palette.red, palette.redSoft) {
