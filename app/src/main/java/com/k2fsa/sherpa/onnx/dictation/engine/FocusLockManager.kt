@@ -308,12 +308,36 @@ object FocusLockManager {
     }
 
     /**
-     * 系统过渡层包名（状态栏、音量条、多任务动画外壳）：
-     * 仅当背词 App 本身仍在前台时放行；一旦离开了前台，必须继续深查底层真实应用包名，绝不让多任务成为逃生门。
+     * 系统过渡层与系统浮层包名（状态栏、音量条、小米 systemui 插件、蓝牙/截屏/通知浮层等）：
+     * 按音量键、调亮度、弹通知、连耳机时绝不误触锁机。
      */
     fun isSystemTransitionPackage(pkg: String): Boolean {
         val lower = pkg.trim().lowercase()
-        return lower == "com.android.systemui" || lower == "android"
+        if (lower.isEmpty()) return true
+        return lower == "com.android.systemui" ||
+            lower == "android" ||
+            lower == "miui.systemui.plugin" ||
+            lower == "com.miui.systemui" ||
+            lower == "com.miui.notification" ||
+            lower == "com.miui.screenshot" ||
+            lower == "com.miui.audioeffect" ||
+            lower == "com.miui.voiceassist" ||
+            lower == "com.miui.miwallpaper" ||
+            lower == "com.miui.securitycenter" ||
+            lower == "com.miui.freeform" ||
+            lower == "com.xiaomi.bluetooth" ||
+            lower == "com.xiaomi.barrage" ||
+            lower == "com.xiaomi.mirror" ||
+            lower.contains("systemui") ||
+            lower.contains("volume")
+    }
+
+    fun isLauncherPackage(pkg: String): Boolean {
+        val lower = pkg.trim().lowercase()
+        return lower == "com.miui.home" ||
+            lower == "com.android.launcher" ||
+            lower == "com.android.launcher3" ||
+            lower.contains("launcher")
     }
 
     fun isSelfPackage(context: Context, pkg: String): Boolean {
