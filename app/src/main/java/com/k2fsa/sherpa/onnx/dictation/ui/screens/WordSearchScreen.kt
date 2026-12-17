@@ -226,8 +226,13 @@ fun WordSearchScreen(
     var globalWords by remember { mutableStateOf<List<WordItem>>(emptyList()) }
     var recentHistory by remember { mutableStateOf<List<String>>(emptyList()) }
 
-    val cleanInitial = initialWord?.trim()?.takeIf { it.isNotEmpty() }
-    val isDirectWordInspect = !cleanInitial.isNullOrBlank()
+    val cleanInitial = remember(launchKey) {
+        initialWord?.trim()?.takeIf { it.isNotEmpty() }
+    }
+    val isDirectWordInspect = remember(launchKey) {
+        !cleanInitial.isNullOrBlank()
+    }
+    var isExiting by remember(launchKey) { mutableStateOf(false) }
     var searchQuery by remember(launchKey) { mutableStateOf(cleanInitial.orEmpty()) }
     var isSuggestionMode by remember(launchKey) { mutableStateOf(false) }
     var suggestions by remember(launchKey) { mutableStateOf<List<WordSearchMatch>>(emptyList()) }
@@ -245,7 +250,7 @@ fun WordSearchScreen(
     fun handleBack() {
         if (isSuggestionMode) {
             isSuggestionMode = false
-            focusManager.clearFocus()
+            focusManager.clearFocus(force = true)
             keyboardController?.hide()
             return
         }
@@ -256,6 +261,9 @@ fun WordSearchScreen(
             selectedWord = prev
             return
         }
+        isExiting = true
+        focusManager.clearFocus(force = true)
+        keyboardController?.hide()
         onBack()
     }
 
@@ -314,16 +322,18 @@ fun WordSearchScreen(
 
     DisposableEffect(Unit) {
         onDispose {
+            isExiting = true
             playJob?.cancel()
             SherpaTtsEngineManager.stopPlayback()
+            keyboardController?.hide()
         }
     }
 
-    // 区分“带词直达（不弹键盘）”与“主动空查词（自动聚焦弹键盘）”
-    LaunchedEffect(initialWord, launchKey) {
-        val target = initialWord?.trim().orEmpty()
-        if (target.isNotEmpty()) {
-            focusManager.clearFocus()
+    // 区分“带词直达（绝不弹键盘）”与“主动空查词（自动聚焦弹键盘）”，严格绑定 launchKey 防止退出动画期间重跑
+    LaunchedEffect(launchKey) {
+        val target = cleanInitial.orEmpty()
+        if (isDirectWordInspect && target.isNotEmpty()) {
+            focusManager.clearFocus(force = true)
             keyboardController?.hide()
             searchQuery = target
             selectedWord = target
@@ -334,9 +344,11 @@ fun WordSearchScreen(
                 val updated = LexiconSqliteEngine.getRecentSearchHistory(12)
                 if (updated.isNotEmpty()) recentHistory = updated
             }
-        } else {
+        } else if (!isDirectWordInspect) {
             delay(90L)
-            runCatching { focusRequester.requestFocus() }
+            if (!isExiting) {
+                runCatching { focusRequester.requestFocus() }
+            }
         }
     }
 

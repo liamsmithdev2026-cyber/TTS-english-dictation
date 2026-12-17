@@ -668,7 +668,6 @@ fun MainScaffold(repository: WordbookRepository) {
                 launchKey = wordSearchLaunchKey,
                 onBack = {
                     showWordSearchScreen = false
-                    wordSearchInitialWord = null
                 }
             )
         }
