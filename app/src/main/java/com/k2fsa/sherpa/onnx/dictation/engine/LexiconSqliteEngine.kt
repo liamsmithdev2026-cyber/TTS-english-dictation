@@ -1778,4 +1778,56 @@ object LexiconSqliteEngine {
         }
         out
     }
+
+    /**
+     * 通过中文核心释义词反查离线词库中的同义词候选（严格限定单词、排除目标词自身）
+     */
+    suspend fun querySynonymCandidatesByChinese(
+        chineseTokens: List<String>,
+        excludeWord: String,
+        limit: Int = 120
+    ): List<LexiconSqliteEntry> = withContext(Dispatchers.IO) {
+        val cleanTokens = chineseTokens
+            .map { it.trim() }
+            .filter { it.length >= 2 }
+            .distinct()
+            .take(6)
+        if (cleanTokens.isEmpty()) return@withContext emptyList()
+        val db = dbHelper?.readableDatabase ?: return@withContext emptyList()
+        val excludeLower = excludeWord.trim().lowercase(java.util.Locale.US)
+        val out = mutableListOf<LexiconSqliteEntry>()
+        val seen = HashSet<String>()
+
+        runCatching {
+            val whereParts = cleanTokens.map { "$COL_MEANING_ZH LIKE ?" }
+            val whereSql = "(${whereParts.joinToString(" OR ")}) AND $COL_WORD NOT LIKE '% %'"
+            val args = cleanTokens.map { "%$it%" }.toTypedArray()
+            val c = db.query(
+                TABLE_WORDS,
+                null,
+                whereSql,
+                args,
+                null,
+                null,
+                "$COL_WORD_ERROR_COUNT DESC, $COL_WORD_LEN ASC",
+                (limit * 2).toString()
+            )
+            while (c.moveToNext() && out.size < limit) {
+                val entry = readEntryFromCursor(c, TABLE_WORDS)
+                val wLower = entry.text.trim().lowercase(java.util.Locale.US)
+                if (wLower.length >= 2 &&
+                    !wLower.contains(" ") &&
+                    wLower != excludeLower &&
+                    entry.meaningZh.isNotBlank() &&
+                    seen.add(wLower)
+                ) {
+                    out.add(entry)
+                }
+            }
+            c.close()
+        }.onFailure { e ->
+            Log.w(TAG, "querySynonymCandidatesByChinese failed for '$excludeWord': ${e.message}")
+        }
+        out
+    }
 }

@@ -68,10 +68,21 @@ data class ConfusableWordItem(
     val pos: String,
     val meaning: String,
     val phonetic: String = "",
-    val diffIndices: Set<Int>,   // 需要红字+加粗+下划线高亮的字符下标
+    val diffIndices: Set<Int>,   // 需要蓝字+加粗+下划线高亮的字符下标
     val tipText: String,         // 如 "e = excellent（优秀 → 称赞）" 或 "历史错题混淆词 · 属 4级的-1"
     val inUserWordbook: Boolean = false,
     val mistakeCount: Int = 0
+)
+
+data class SynonymWordItem(
+    val word: String,
+    val pos: String,
+    val meaning: String,
+    val phonetic: String = "",
+    val sharedGloss: String = "",   // 如 "同义：实用 / 务实"
+    val inUserWordbook: Boolean = false,
+    val wordbookTitle: String = "",
+    val unitCode: String = ""
 )
 
 data class WordDictionaryDetail(
@@ -83,7 +94,8 @@ data class WordDictionaryDetail(
     val studyStatus: Int = 0,
     val familyTree: WordFamilyTree?,
     val commonPhrases: List<CommonPhraseItem> = emptyList(),
-    val confusables: List<ConfusableWordItem>
+    val confusables: List<ConfusableWordItem>,
+    val synonyms: List<SynonymWordItem> = emptyList()
 )
 
 /**
@@ -123,6 +135,167 @@ object WordFamilyAndConfusableEngine {
     private val VALID_DERIV_PREFIXES = listOf(
         "under", "inter", "super", "over", "anti", "dis", "mis", "non",
         "pre", "sub", "out", "un", "re", "in", "im", "ir", "il", "de", "co"
+    )
+
+    // 高频四六级 / 雅思核心同义词簇（中文核心语义相近、英文异形异根）
+    private val CURATED_SYNONYM_GROUPS: List<List<String>> = listOf(
+        listOf("pragmatic", "practical", "realistic", "sensible", "feasible", "viable"),
+        listOf("granular", "detailed", "minute", "elaborate", "precise", "thorough"),
+        listOf("command", "order", "direct", "instruct", "dictate", "mandate"),
+        listOf("commend", "praise", "compliment", "applaud", "acclaim", "extol", "laud"),
+        listOf("abandon", "desert", "forsake", "discard", "renounce", "relinquish"),
+        listOf("abundant", "plentiful", "ample", "copious", "profuse", "bountiful"),
+        listOf("accelerate", "hasten", "expedite", "quicken", "boost"),
+        listOf("accomplish", "achieve", "fulfill", "attain", "complete", "execute"),
+        listOf("accurate", "exact", "precise", "correct", "meticulous"),
+        listOf("adequate", "sufficient", "ample", "enough", "satisfactory"),
+        listOf("adhere", "stick", "cling", "comply", "abide", "conform"),
+        listOf("adjacent", "nearby", "neighboring", "contiguous", "proximate"),
+        listOf("adjust", "adapt", "modify", "alter", "revise", "amend"),
+        listOf("admire", "respect", "esteem", "revere", "appreciate", "cherish"),
+        listOf("admit", "acknowledge", "confess", "concede", "grant"),
+        listOf("advance", "promote", "foster", "further", "elevate", "enhance"),
+        listOf("advantage", "benefit", "merit", "asset", "virtue", "edge"),
+        listOf("advocate", "support", "endorse", "champion", "back", "sponsor"),
+        listOf("affect", "influence", "impact", "sway", "alter"),
+        listOf("affluent", "wealthy", "prosperous", "opulent", "rich"),
+        listOf("aggravate", "worsen", "exacerbate", "intensify", "escalate"),
+        listOf("alleviate", "relieve", "ease", "mitigate", "soothe", "assuage"),
+        listOf("allocate", "assign", "distribute", "allot", "dispense"),
+        listOf("allow", "permit", "authorize", "grant", "enable", "sanction"),
+        listOf("ambiguous", "vague", "obscure", "unclear", "equivocal", "nebulous"),
+        listOf("analyze", "examine", "inspect", "scrutinize", "investigate", "probe"),
+        listOf("anticipate", "expect", "foresee", "predict", "forecast", "envision"),
+        listOf("anxious", "worried", "uneasy", "apprehensive", "nervous", "tense"),
+        listOf("apparent", "obvious", "evident", "manifest", "clear", "conspicuous"),
+        listOf("appropriate", "suitable", "proper", "fitting", "apt", "pertinent"),
+        listOf("arbitrary", "random", "capricious", "haphazard", "erratic"),
+        listOf("arduous", "difficult", "strenuous", "laborious", "grueling", "tough"),
+        listOf("argue", "debate", "dispute", "contend", "quarrel"),
+        listOf("arouse", "stimulate", "provoke", "trigger", "evoke", "elicit"),
+        listOf("artificial", "synthetic", "fake", "counterfeit", "fabricated"),
+        listOf("assess", "evaluate", "appraise", "estimate", "gauge", "measure"),
+        listOf("assist", "help", "aid", "support", "facilitate"),
+        listOf("assume", "suppose", "presume", "infer", "deduce"),
+        listOf("assure", "guarantee", "ensure", "promise", "warrant"),
+        listOf("astonish", "amaze", "astound", "startle", "surprise", "stun"),
+        listOf("authentic", "genuine", "real", "legitimate", "true", "credible"),
+        listOf("ban", "prohibit", "forbid", "bar", "outlaw", "banish"),
+        listOf("barrier", "obstacle", "hurdle", "hindrance", "impediment", "drawback"),
+        listOf("basic", "fundamental", "essential", "primary", "elementary", "core"),
+        listOf("begin", "commence", "initiate", "launch", "originate", "embark"),
+        listOf("brief", "concise", "succinct", "terse", "compact", "fleeting"),
+        listOf("calm", "serene", "tranquil", "placid", "peaceful", "composed"),
+        listOf("cancel", "abolish", "repeal", "revoke", "annul", "nullify"),
+        listOf("candid", "frank", "honest", "blunt", "sincere", "forthright"),
+        listOf("capable", "competent", "proficient", "skilled", "adept", "apt"),
+        listOf("careful", "cautious", "prudent", "meticulous", "scrupulous", "discreet"),
+        listOf("cease", "stop", "halt", "terminate", "discontinue", "quit"),
+        listOf("chaos", "disorder", "turmoil", "confusion", "mayhem", "havoc"),
+        listOf("clever", "smart", "intelligent", "shrewd", "ingenious", "astute"),
+        listOf("collapse", "crumble", "tumble", "plunge", "slump", "fail"),
+        listOf("combine", "merge", "unite", "integrate", "blend", "fuse"),
+        listOf("common", "ordinary", "prevalent", "widespread", "ubiquitous", "mundane"),
+        listOf("compel", "force", "coerce", "oblige", "impel", "drive"),
+        listOf("complex", "complicated", "intricate", "elaborate", "tangled"),
+        listOf("comprehend", "understand", "grasp", "fathom", "perceive", "discern"),
+        listOf("conceal", "hide", "disguise", "mask", "obscure", "shroud"),
+        listOf("condemn", "denounce", "censure", "reproach", "criticize", "blame"),
+        listOf("confine", "restrict", "limit", "restrain", "curb", "constrain"),
+        listOf("confirm", "verify", "validate", "corroborate", "ascertain", "affirm"),
+        listOf("confuse", "bewilder", "perplex", "puzzle", "baffle", "muddle"),
+        listOf("consequence", "result", "outcome", "effect", "aftermath", "impact"),
+        listOf("conserve", "preserve", "protect", "safeguard", "maintain", "sustain"),
+        listOf("constant", "continuous", "persistent", "perpetual", "incessant", "steady"),
+        listOf("contaminate", "pollute", "taint", "corrupt", "infect", "spoil"),
+        listOf("contemporary", "modern", "current", "present", "prevailing"),
+        listOf("convey", "express", "transmit", "communicate", "impart", "deliver"),
+        listOf("convince", "persuade", "induce", "sway", "reassure"),
+        listOf("crucial", "vital", "essential", "pivotal", "critical", "indispensable"),
+        listOf("damage", "harm", "impair", "injure", "undermine", "mar"),
+        listOf("danger", "hazard", "peril", "risk", "jeopardy", "menace"),
+        listOf("deceive", "trick", "mislead", "delude", "fool", "dupe"),
+        listOf("decrease", "reduce", "diminish", "lessen", "shrink", "dwindle", "curtail"),
+        listOf("defect", "flaw", "fault", "blemish", "shortcoming", "imperfection"),
+        listOf("defer", "postpone", "delay", "suspend", "stall", "procrastinate"),
+        listOf("deficient", "lacking", "inadequate", "insufficient", "scarce", "meager"),
+        listOf("deliberate", "intentional", "calculated", "planned", "conscious"),
+        listOf("delicate", "fragile", "brittle", "frail", "flimsy", "exquisite"),
+        listOf("demonstrate", "show", "illustrate", "exhibit", "display", "manifest"),
+        listOf("depict", "portray", "describe", "illustrate", "represent", "sketch"),
+        listOf("deplete", "exhaust", "drain", "consume", "expend"),
+        listOf("despise", "scorn", "detest", "loathe", "abhor", "disdain"),
+        listOf("destroy", "ruin", "demolish", "wreck", "devastate", "eradicate"),
+        listOf("deteriorate", "worsen", "decline", "degrade", "decay", "erode"),
+        listOf("diligent", "hardworking", "industrious", "assiduous", "conscientious"),
+        listOf("disclose", "reveal", "divulge", "expose", "unveil", "uncover"),
+        listOf("disperse", "scatter", "spread", "dissipate", "diffuse", "dispel"),
+        listOf("disregard", "ignore", "neglect", "overlook", "dismiss", "omit"),
+        listOf("diverse", "varied", "various", "assorted", "manifold", "heterogeneous"),
+        listOf("drastic", "radical", "severe", "extreme", "harsh", "stringent"),
+        listOf("durable", "lasting", "sturdy", "enduring", "resilient", "robust"),
+        listOf("eager", "keen", "avid", "enthusiastic", "ardent", "fervent"),
+        listOf("economical", "thrifty", "frugal", "sparing", "affordable"),
+        listOf("eliminate", "remove", "eradicate", "abolish", "wipe", "purge"),
+        listOf("emerge", "appear", "arise", "surface", "loom", "materialize"),
+        listOf("eminent", "distinguished", "prominent", "renowned", "illustrious", "notable"),
+        listOf("emphasize", "stress", "highlight", "underscore", "accentuate"),
+        listOf("encourage", "inspire", "motivate", "stimulate", "spur", "uplift"),
+        listOf("endure", "bear", "tolerate", "withstand", "sustain", "persevere"),
+        listOf("enormous", "huge", "vast", "immense", "massive", "gigantic", "colossal"),
+        listOf("ephemeral", "fleeting", "transient", "brief", "temporary", "momentary"),
+        listOf("evident", "obvious", "clear", "plain", "apparent", "lucid"),
+        listOf("exceed", "surpass", "outstrip", "transcend", "excel", "eclipse"),
+        listOf("excellent", "superb", "outstanding", "exceptional", "splendid", "marvelous"),
+        listOf("expand", "enlarge", "broaden", "extend", "widen", "proliferate"),
+        listOf("fatal", "deadly", "lethal", "mortal", "ruinous"),
+        listOf("flourish", "thrive", "prosper", "bloom", "boom"),
+        listOf("fluctuate", "vary", "shift", "waver", "oscillate", "swing"),
+        listOf("generous", "charitable", "liberal", "lavish", "magnanimous", "munificent"),
+        listOf("gloomy", "bleak", "dreary", "dismal", "morose", "melancholy"),
+        listOf("hamper", "hinder", "impede", "obstruct", "thwart", "foil"),
+        listOf("hostile", "antagonistic", "adverse", "belligerent", "aggressive"),
+        listOf("humble", "modest", "meek", "unassuming", "lowly"),
+        listOf("identical", "same", "alike", "equivalent", "uniform"),
+        listOf("imminent", "impending", "approaching", "looming", "forthcoming"),
+        listOf("impartial", "fair", "unbiased", "neutral", "objective", "equitable"),
+        listOf("inevitable", "unavoidable", "inescapable", "certain", "destined"),
+        listOf("inherent", "innate", "inborn", "intrinsic", "native", "indigenous"),
+        listOf("intimidate", "frighten", "daunt", "threaten", "bully", "deter"),
+        listOf("isolate", "separate", "segregate", "detach", "insulate", "quarantine"),
+        listOf("lucrative", "profitable", "remunerative", "gainful", "rewarding"),
+        listOf("monotonous", "boring", "tedious", "dull", "dreary", "repetitive"),
+        listOf("naive", "innocent", "gullible", "credulous", "artless"),
+        listOf("notorious", "infamous", "disreputable", "scandalous", "flagrant"),
+        listOf("novel", "new", "original", "fresh", "innovative", "unprecedented"),
+        listOf("obsolete", "outdated", "archaic", "antiquated", "defunct", "extinct"),
+        listOf("obstinate", "stubborn", "rigid", "inflexible", "unyielding", "tenacious"),
+        listOf("plausible", "credible", "believable", "reasonable", "convincing"),
+        listOf("scarce", "rare", "sparse", "scanty", "meager", "deficient"),
+        listOf("subtle", "delicate", "faint", "elusive", "nuanced", "slight"),
+        listOf("trivial", "minor", "petty", "negligible", "insignificant", "frivolous"),
+        listOf("urgent", "pressing", "imperative", "critical", "acute", "immediate")
+    )
+
+    private val CURATED_SYNONYM_INDEX: Map<String, Set<String>> by lazy {
+        val map = HashMap<String, LinkedHashSet<String>>()
+        for (group in CURATED_SYNONYM_GROUPS) {
+            val clean = group.map { it.trim().lowercase(Locale.US) }.filter { it.length >= 2 }.distinct()
+            for (w in clean) {
+                val bucket = map.getOrPut(w) { LinkedHashSet() }
+                for (other in clean) {
+                    if (other != w) bucket.add(other)
+                }
+            }
+        }
+        map
+    }
+
+    private val SYNONYM_CHINESE_STOPWORDS = setOf(
+        "东西", "事情", "人们", "一种", "方面", "情况", "方式", "进行", "可以",
+        "具有", "产生", "成为", "表示", "用于", "关于", "属于", "其他", "相关",
+        "部分", "一般", "某种", "作为", "使之", "变得", "状态", "过程", "行为",
+        "性质", "关系", "作用", "程度", "结果", "原因", "方法", "事物", "人物"
     )
 
     // 高频四六级 / 雅思经典形近易混词速记辨析表
@@ -932,6 +1105,22 @@ object WordFamilyAndConfusableEngine {
             emptyList()
         }
 
+        // 5. 构建同义词（中文核心义相同、英文异形异根）
+        val synonyms = if (isSingleWord) {
+            findChineseSynonyms(
+                targetWord = displayWord,
+                targetSegments = segments,
+                targetRawMeaning = rawMeaning.ifBlank { sqlEntry?.rawDefinition.orEmpty() },
+                excludedKeys = familyExcludedKeys,
+                activeBookTitle = activeBookTitle,
+                activeWords = activeWords,
+                activeByLower = activeByLower,
+                unitCodeResolver = { unitCodeOf(it) }
+            )
+        } else {
+            emptyList()
+        }
+
         WordDictionaryDetail(
             word = displayWord,
             phonetic = formatSlashPhonetic(rawPhonetic),
@@ -941,7 +1130,8 @@ object WordFamilyAndConfusableEngine {
             studyStatus = activeItem?.studyStatus ?: sqlEntry?.studyStatus ?: 0,
             familyTree = familyTree,
             commonPhrases = commonPhrases,
-            confusables = confusables
+            confusables = confusables,
+            synonyms = synonyms
         )
     }
 
@@ -1642,6 +1832,211 @@ object WordFamilyAndConfusableEngine {
             midA.isNotEmpty() && midB.isEmpty() -> "缺少字母：-$midA"
             else -> "形近易混词"
         }
+    }
+
+    private val BRACKET_CONTENT_REGEX = Regex("[（(【\\[<〈][^）)】\\]>〉]{0,24}[）)】\\]>〉]")
+    private val POS_PREFIX_REGEX = Regex("(?i)\\b(?:n|v|vt|vi|adj|adv|prep|conj|pron|int|num|art|aux)\\.")
+    private val CJK_ONLY_REGEX = Regex("^[\\u4E00-\\u9FA5]{2,6}$")
+    private val PURE_ASCII_WORD_REGEX = Regex("^[a-z]{3,20}$")
+
+    private fun extractChineseCoreGlosses(
+        rawMeaning: String,
+        segments: List<DatabasePosNormalizer.PosMeaningSegment> = emptyList()
+    ): List<String> {
+        val sources = if (segments.isNotEmpty()) {
+            segments.map { it.meaning }
+        } else {
+            listOf(rawMeaning)
+        }
+        val out = LinkedHashSet<String>()
+        for (src in sources) {
+            val cleaned = src
+                .replace(BRACKET_CONTENT_REGEX, " ")
+                .replace(POS_PREFIX_REGEX, " ")
+            cleaned.split(',', '，', ';', '；', '、', '/', '|', '\n', '·', ' ')
+                .forEach { rawTok ->
+                    var tok = rawTok.trim()
+                        .removePrefix("使")
+                        .removePrefix("把")
+                        .removePrefix("对")
+                        .removePrefix("向")
+                        .removeSuffix("的")
+                        .removeSuffix("地")
+                        .removeSuffix("得")
+                        .trim()
+                    if (tok.length > 6) {
+                        tok = tok.take(4)
+                    }
+                    if (CJK_ONLY_REGEX.matches(tok) && tok !in SYNONYM_CHINESE_STOPWORDS) {
+                        out.add(tok)
+                    }
+                }
+        }
+        return out.take(8)
+    }
+
+    private suspend fun findChineseSynonyms(
+        targetWord: String,
+        targetSegments: List<DatabasePosNormalizer.PosMeaningSegment>,
+        targetRawMeaning: String,
+        excludedKeys: Set<String>,
+        activeBookTitle: String,
+        activeWords: List<WordItem>,
+        activeByLower: Map<String, WordItem>,
+        unitCodeResolver: (WordItem?) -> String
+    ): List<SynonymWordItem> {
+        val targetLower = targetWord.trim().lowercase(Locale.US)
+        if (targetLower.length < 2) return emptyList()
+        val targetRootKey = computeRoughRootKey(targetLower)
+        val targetGlosses = extractChineseCoreGlosses(targetRawMeaning, targetSegments)
+        val targetGlossSet = targetGlosses.toSet()
+        val targetPosFlags = targetSegments.flatMap { parsePosFlags(it.pos) }.toSet()
+
+        data class RawCand(
+            val wordLower: String,
+            var fromCurated: Boolean = false,
+            var fromWordbook: Boolean = false,
+            var sqlEntry: LexiconSqliteEntry? = null
+        )
+
+        val candMap = LinkedHashMap<String, RawCand>()
+
+        fun isSameRootOrExcluded(wl: String): Boolean {
+            if (wl.length < 3 || !PURE_ASCII_WORD_REGEX.matches(wl)) return true
+            if (wl == targetLower || wl in excludedKeys) return true
+            val candRoot = computeRoughRootKey(wl)
+            if (candRoot.length >= 3 && targetRootKey.length >= 3 && candRoot == targetRootKey) return true
+            if (targetLower.length >= 4 && wl.startsWith(targetLower)) return true
+            if (wl.length >= 4 && targetLower.startsWith(wl)) return true
+            return false
+        }
+
+        // 层 1：内置高频四六级 / 雅思核心同义词簇
+        CURATED_SYNONYM_INDEX[targetLower]?.forEach { synLower ->
+            if (!isSameRootOrExcluded(synLower)) {
+                candMap.getOrPut(synLower) { RawCand(synLower) }.fromCurated = true
+            }
+        }
+
+        // 层 2：当前在学词书内同中文核心义词条
+        if (targetGlossSet.isNotEmpty()) {
+            for (item in activeWords) {
+                val wl = item.word.trim().lowercase(Locale.US)
+                if (isSameRootOrExcluded(wl)) continue
+                val itemGlosses = extractChineseCoreGlosses(item.meaning)
+                if (itemGlosses.any { it in targetGlossSet }) {
+                    candMap.getOrPut(wl) { RawCand(wl) }.fromWordbook = true
+                }
+            }
+
+            // 层 3：离线 SQLite 词库反查中文核心词义
+            val sqlHits = LexiconSqliteEngine.querySynonymCandidatesByChinese(
+                chineseTokens = targetGlosses.take(5),
+                excludeWord = targetWord,
+                limit = 120
+            )
+            for (entry in sqlHits) {
+                val wl = entry.text.trim().lowercase(Locale.US)
+                if (isSameRootOrExcluded(wl)) continue
+                val holder = candMap.getOrPut(wl) { RawCand(wl) }
+                if (holder.sqlEntry == null) holder.sqlEntry = entry
+            }
+        }
+
+        if (candMap.isEmpty()) return emptyList()
+
+        data class ScoredSynonym(
+            val meta: CandidateMeta,
+            val sharedGlosses: List<String>,
+            val fromCurated: Boolean,
+            val score: Int
+        )
+
+        val scored = mutableListOf<ScoredSynonym>()
+        for ((wl, raw) in candMap) {
+            val meta = lookupCandidateMeta(wl, activeByLower) ?: raw.sqlEntry?.let { sql ->
+                val (p, m) = toShortMeaning(sql.text, sql.pos, sql.meaningZh)
+                if (m.isNotBlank()) {
+                    CandidateMeta(
+                        word = sql.text.trim(),
+                        phonetic = sql.phoneticUs.ifBlank { sql.phoneticUk }.trim(),
+                        pos = p,
+                        meaning = m,
+                        inUserWordbook = activeByLower.containsKey(wl)
+                    )
+                } else null
+            } ?: continue
+
+            val activeItem = activeByLower[wl]
+            val fullMeaning = activeItem?.meaning?.ifBlank { null }
+                ?: raw.sqlEntry?.meaningZh?.ifBlank { null }
+                ?: meta.meaning
+            val candGlosses = extractChineseCoreGlosses(fullMeaning)
+            val shared = if (targetGlossSet.isNotEmpty()) {
+                candGlosses.filter { it in targetGlossSet }.distinct()
+            } else {
+                emptyList()
+            }
+
+            // 非内置同义词簇必须精确命中至少 1 个中文核心义，杜绝模糊子串误匹配
+            if (!raw.fromCurated && shared.isEmpty()) continue
+
+            val candPosFlags = parsePosFlags(meta.pos)
+            val posMatched = targetPosFlags.isNotEmpty() &&
+                candPosFlags.isNotEmpty() &&
+                targetPosFlags.any { it in candPosFlags }
+
+            var score = 0
+            if (raw.fromCurated) score += 55
+            score += shared.size.coerceAtMost(3) * 28
+            if (meta.inUserWordbook || raw.fromWordbook) score += 18
+            if (posMatched) {
+                score += 15
+            } else if (!raw.fromCurated && targetPosFlags.isNotEmpty() && candPosFlags.isNotEmpty()) {
+                score -= 12
+            }
+            if ((raw.sqlEntry?.wordErrorCount ?: 0) > 0) score += 6
+            if (wl.length > 14) score -= 8
+
+            if (score >= 22) {
+                scored.add(
+                    ScoredSynonym(
+                        meta = meta,
+                        sharedGlosses = shared,
+                        fromCurated = raw.fromCurated,
+                        score = score
+                    )
+                )
+            }
+        }
+
+        return scored
+            .sortedWith(
+                compareByDescending<ScoredSynonym> { it.score }
+                    .thenByDescending { it.meta.inUserWordbook }
+                    .thenBy { it.meta.word.length }
+            )
+            .take(6)
+            .map { sc ->
+                val wl = sc.meta.word.lowercase(Locale.US)
+                val activeItem = activeByLower[wl]
+                val uCode = unitCodeResolver(activeItem)
+                val sharedText = when {
+                    sc.sharedGlosses.isNotEmpty() -> "同义：${sc.sharedGlosses.take(2).joinToString(" / ")}"
+                    sc.fromCurated -> "核心近义词"
+                    else -> ""
+                }
+                SynonymWordItem(
+                    word = sc.meta.word,
+                    pos = sc.meta.pos,
+                    meaning = sc.meta.meaning,
+                    phonetic = formatSlashPhonetic(sc.meta.phonetic),
+                    sharedGloss = sharedText,
+                    inUserWordbook = activeItem != null,
+                    wordbookTitle = if (activeItem != null) activeBookTitle else "",
+                    unitCode = uCode
+                )
+            }
     }
 
     private fun damerauLevenshtein(a: String, b: String): Int {

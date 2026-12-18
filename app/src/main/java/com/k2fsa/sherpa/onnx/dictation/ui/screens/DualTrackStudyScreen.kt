@@ -1862,6 +1862,7 @@ fun DualTrackStudyScreen(
                     playingWordId = playingWordId,
                     onSpeak = { speakWord(it) },
                     onPrebuffer = { prebufferWords(it) },
+                    onOpenWordDictionary = onOpenWordDictionary,
                     palette = palette,
                     repository = repository,
                     onWordsUpdated = { commitWordsUpdate(it, refreshGlobal = false) },
@@ -2052,6 +2053,7 @@ fun DualTrackStudyScreen(
                 playingWordId = playingWordId,
                 onSpeak = { speakWord(it) },
                 onPrebuffer = { prebufferWords(it) },
+                onOpenWordDictionary = onOpenWordDictionary,
                 palette = palette,
                 repository = repository,
                 onWordsUpdated = { commitWordsUpdate(it, refreshGlobal = false) },
@@ -2215,6 +2217,7 @@ fun DualTrackStudyScreen(
                 playingWordId = playingWordId,
                 onSpeak = { speakWord(it) },
                 onPrebuffer = { prebufferWords(it) },
+                onOpenWordDictionary = onOpenWordDictionary,
                 palette = palette,
                 repository = repository,
                 onWordsUpdated = {
@@ -2447,6 +2450,7 @@ fun DualTrackStudyScreen(
                     playingWordId = playingWordId,
                     onSpeak = { speakWord(it) },
                     onPrebuffer = { prebufferWords(it) },
+                    onOpenWordDictionary = onOpenWordDictionary,
                     palette = palette,
                     repository = repository,
                     onWordsUpdated = { commitWordsUpdate(it, refreshGlobal = false) },
@@ -2621,6 +2625,7 @@ fun DualTrackStudyScreen(
                     playingWordId = playingWordId,
                     onSpeak = { speakWord(it) },
                     onPrebuffer = { prebufferWords(it) },
+                    onOpenWordDictionary = onOpenWordDictionary,
                     palette = palette,
                     repository = repository,
                     onWordsUpdated = { commitWordsUpdate(it, refreshGlobal = false) },
@@ -2883,6 +2888,7 @@ private fun Step1EnToCnScreen(
     playingWordId: String?,
     onSpeak: (WordItem) -> Unit,
     onPrebuffer: (List<WordItem>) -> Unit = {},
+    onOpenWordDictionary: (String) -> Unit = {},
     palette: ReadingHubPalette,
     repository: WordbookRepository,
     onWordsUpdated: (List<WordItem>) -> Unit,
@@ -2926,6 +2932,10 @@ private fun Step1EnToCnScreen(
     var history by remember(sessionKey) { mutableStateOf<List<QuizHistoryItem>>(emptyList()) }
     var reviewIndex by remember(sessionKey) { mutableStateOf<Int?>(null) }
     var reviewInspectedChoiceIdx by remember(sessionKey, reviewIndex) { mutableStateOf<Int?>(null) }
+    val openWordDictSafely: (String) -> Unit = { wordText ->
+        if (isAnswered) autoAdvancePaused = true
+        onOpenWordDictionary(wordText)
+    }
 
     LaunchedEffect(allPoolWords) {
         latestSnapshot = allPoolWords
@@ -3040,7 +3050,7 @@ private fun Step1EnToCnScreen(
             showPrevChip = currentWord != null || history.isNotEmpty(),
             prevChipEnabled = canStepPrev,
             onPrevClick = {
-                autoAdvancePaused = true
+                if (isAnswered) autoAdvancePaused = true
                 val curReview = reviewIndex
                 if (curReview == null) {
                     if (history.isNotEmpty()) reviewIndex = history.lastIndex
@@ -3079,7 +3089,8 @@ private fun Step1EnToCnScreen(
                     isSpeaking = isSpeaking,
                     onSpeak = onSpeak,
                     palette = palette,
-                    compareWithWord = inspectedDistractorWord
+                    compareWithWord = inspectedDistractorWord,
+                    onInspectDictionary = openWordDictSafely
                 )
 
                 DrillChoicesInspectionList(
@@ -3096,7 +3107,8 @@ private fun Step1EnToCnScreen(
                     },
                     palette = palette,
                     compareTargetWord = rWord.word,
-                    showChoicePosHint = rQuestion.showPosHint
+                    showChoicePosHint = rQuestion.showPosHint,
+                    onInspectDictionary = openWordDictSafely
                 )
 
                 val bannerBg = if (reviewEntry.isCorrect) palette.greenSoft else palette.redSoft
@@ -3148,7 +3160,10 @@ private fun Step1EnToCnScreen(
                             .height(44.dp)
                             .clip(CircleShape)
                             .background(palette.ink)
-                            .clickable { reviewIndex = null },
+                            .clickable {
+                                reviewIndex = null
+                                if (!isAnswered) autoAdvancePaused = false
+                            },
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
@@ -3358,6 +3373,7 @@ private fun Step1EnToCnScreen(
                     onSpeak = onSpeak,
                     compareTargetWord = currentWord.word,
                     showChoicePosHint = question.showPosHint,
+                    onInspectDictionary = openWordDictSafely,
                     onOptionClick = { idx ->
                         if (!isAnswered) {
                             val choice = question.choices[idx]
@@ -3399,6 +3415,7 @@ private fun Step1EnToCnScreen(
                                 feedbackText = feedbackText
                             )
                             if (choice.isCorrect) {
+                                autoAdvancePaused = false
                                 if (wasFailedEarlier) {
                                     // 队尾巩固答对：绝不加入 passedBatchIds，绝不写 stage1Done / wProxyStage1Done = true
                                     reinforcedDoneIds = reinforcedDoneIds + currentWord.id
@@ -3684,7 +3701,8 @@ private fun Step1EnToCnScreen(
                             isSpeaking = isSpeaking,
                             onSpeak = onSpeak,
                             palette = palette,
-                            compareWithWord = activeInspectedDistractorWord
+                            compareWithWord = activeInspectedDistractorWord,
+                            onInspectDictionary = openWordDictSafely
                         )
 
                         val isLast = cursor + 1 >= queue.size
@@ -3738,6 +3756,7 @@ private fun Step2CnToEnScreen(
     playingWordId: String?,
     onSpeak: (WordItem) -> Unit,
     onPrebuffer: (List<WordItem>) -> Unit = {},
+    onOpenWordDictionary: (String) -> Unit = {},
     palette: ReadingHubPalette,
     repository: WordbookRepository,
     onWordsUpdated: (List<WordItem>) -> Unit,
@@ -3780,6 +3799,10 @@ private fun Step2CnToEnScreen(
     var history by remember(sessionKey) { mutableStateOf<List<QuizHistoryItem>>(emptyList()) }
     var reviewIndex by remember(sessionKey) { mutableStateOf<Int?>(null) }
     var reviewInspectedChoiceIdx by remember(sessionKey, reviewIndex) { mutableStateOf<Int?>(null) }
+    val openWordDictSafely: (String) -> Unit = { wordText ->
+        if (isAnswered) autoAdvancePaused = true
+        onOpenWordDictionary(wordText)
+    }
 
     LaunchedEffect(allPoolWords) {
         latestSnapshot = allPoolWords
@@ -3871,7 +3894,7 @@ private fun Step2CnToEnScreen(
             showPrevChip = currentWord != null || history.isNotEmpty(),
             prevChipEnabled = canStepPrev,
             onPrevClick = {
-                autoAdvancePaused = true
+                if (isAnswered) autoAdvancePaused = true
                 val curReview = reviewIndex
                 if (curReview == null) {
                     if (history.isNotEmpty()) reviewIndex = history.lastIndex
@@ -3909,7 +3932,8 @@ private fun Step2CnToEnScreen(
                     isSpeaking = isSpeaking,
                     onSpeak = onSpeak,
                     palette = palette,
-                    compareWithWord = inspectedDistractorWord
+                    compareWithWord = inspectedDistractorWord,
+                    onInspectDictionary = openWordDictSafely
                 )
 
                 DrillChoicesInspectionList(
@@ -3925,7 +3949,8 @@ private fun Step2CnToEnScreen(
                         reviewInspectedChoiceIdx = if (reviewInspectedChoiceIdx == idx) null else idx
                     },
                     palette = palette,
-                    compareTargetWord = rWord.word
+                    compareTargetWord = rWord.word,
+                    onInspectDictionary = openWordDictSafely
                 )
 
                 val bannerBg = if (reviewEntry.isCorrect) palette.greenSoft else palette.redSoft
@@ -3977,7 +4002,10 @@ private fun Step2CnToEnScreen(
                             .height(44.dp)
                             .clip(CircleShape)
                             .background(palette.ink)
-                            .clickable { reviewIndex = null },
+                            .clickable {
+                                reviewIndex = null
+                                if (!isAnswered) autoAdvancePaused = false
+                            },
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
@@ -4120,6 +4148,7 @@ private fun Step2CnToEnScreen(
                     playingWordId = playingWordId,
                     onSpeak = onSpeak,
                     compareTargetWord = currentWord.word,
+                    onInspectDictionary = openWordDictSafely,
                     onOptionClick = { idx ->
                         if (!isAnswered) {
                             if (autoSpeakEnabled) onSpeak(currentWord)
@@ -4163,6 +4192,7 @@ private fun Step2CnToEnScreen(
                                 feedbackText = feedbackText
                             )
                             if (choice.isCorrect) {
+                                autoAdvancePaused = false
                                 passedCount += 1
                                 if (!useRBehavior) {
                                     wPassedCount += 1
@@ -4399,7 +4429,8 @@ private fun Step2CnToEnScreen(
                             isSpeaking = isSpeaking,
                             onSpeak = onSpeak,
                             palette = palette,
-                            compareWithWord = activeInspectedDistractorWord
+                            compareWithWord = activeInspectedDistractorWord,
+                            onInspectDictionary = openWordDictSafely
                         )
 
                         val isLast = cursor + 1 >= shuffledQueue.size
@@ -4469,6 +4500,7 @@ private fun FinalCheckTwoPhaseScreen(
     playingWordId: String?,
     onSpeak: (WordItem) -> Unit,
     onPrebuffer: (List<WordItem>) -> Unit = {},
+    onOpenWordDictionary: (String) -> Unit = {},
     palette: ReadingHubPalette,
     repository: WordbookRepository,
     onWordsUpdated: (List<WordItem>) -> Unit,
@@ -4524,6 +4556,10 @@ private fun FinalCheckTwoPhaseScreen(
     var history by remember(sessionKey) { mutableStateOf<List<QuizHistoryItem>>(emptyList()) }
     var reviewIndex by remember(sessionKey) { mutableStateOf<Int?>(null) }
     var reviewInspectedChoiceIdx by remember(sessionKey, reviewIndex) { mutableStateOf<Int?>(null) }
+    val openWordDictSafely: (String) -> Unit = { wordText ->
+        if (isAnswered) autoAdvancePaused = true
+        onOpenWordDictionary(wordText)
+    }
 
     // Bug 4：小词书式单元分组与筛选状态
     var selectedUnitIds by remember(sessionKey, dayScope) { mutableStateOf<Set<String>>(emptySet()) }
@@ -5112,7 +5148,7 @@ private fun FinalCheckTwoPhaseScreen(
                     PrevWordChip(
                         enabled = canStepPrev,
                         onClick = {
-                            autoAdvancePaused = true
+                            if (isAnswered) autoAdvancePaused = true
                             val curReview = reviewIndex
                             if (curReview == null) {
                                 if (history.isNotEmpty()) reviewIndex = history.lastIndex
@@ -5852,7 +5888,8 @@ private fun FinalCheckTwoPhaseScreen(
                     isSpeaking = isSpeaking,
                     onSpeak = onSpeak,
                     palette = palette,
-                    compareWithWord = inspectedDistractorWord
+                    compareWithWord = inspectedDistractorWord,
+                    onInspectDictionary = openWordDictSafely
                 )
 
                 DrillChoicesInspectionList(
@@ -5869,7 +5906,8 @@ private fun FinalCheckTwoPhaseScreen(
                     },
                     palette = palette,
                     compareTargetWord = rWord.word,
-                    showChoicePosHint = rQuestion.showPosHint
+                    showChoicePosHint = rQuestion.showPosHint,
+                    onInspectDictionary = openWordDictSafely
                 )
 
                 val bannerBg = if (reviewEntry.isCorrect) palette.greenSoft else palette.redSoft
@@ -5921,7 +5959,10 @@ private fun FinalCheckTwoPhaseScreen(
                             .height(44.dp)
                             .clip(CircleShape)
                             .background(palette.ink)
-                            .clickable { reviewIndex = null },
+                            .clickable {
+                                reviewIndex = null
+                                if (!isAnswered) autoAdvancePaused = false
+                            },
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
@@ -6150,6 +6191,7 @@ private fun FinalCheckTwoPhaseScreen(
                     onSpeak = onSpeak,
                     compareTargetWord = currentWord.word,
                     showChoicePosHint = activeQuestion.showPosHint,
+                    onInspectDictionary = openWordDictSafely,
                     onOptionClick = { idx ->
                         if (!isAnswered) {
                             if (!isPhase1) {
@@ -6161,6 +6203,7 @@ private fun FinalCheckTwoPhaseScreen(
                                 lastWasNoneTrap = activeQuestion.isNoneTrap
                             }
                             if (choice.isCorrect) {
+                                autoAdvancePaused = false
                                 isAnswered = true
                                 isPhaseSuccess = true
                                 isTimeout = false
@@ -6326,7 +6369,8 @@ private fun FinalCheckTwoPhaseScreen(
                             isSpeaking = isSpeaking,
                             onSpeak = onSpeak,
                             palette = palette,
-                            compareWithWord = activeInspectedDistractorWord
+                            compareWithWord = activeInspectedDistractorWord,
+                            onInspectDictionary = openWordDictSafely
                         )
 
                         val isLastInQueue = cursor + 1 >= activeQueue.size
@@ -6453,12 +6497,13 @@ private fun DrillChoicesInspectionList(
     onDontKnowClick: (() -> Unit)? = null,
     palette: ReadingHubPalette,
     compareTargetWord: String? = null,
-    showChoicePosHint: Boolean = false
+    showChoicePosHint: Boolean = false,
+    onInspectDictionary: ((String) -> Unit)? = null
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (isAnswered) {
             Text(
-                text = "点击任意选项可查看真实单词、释义与发音",
+                text = "点击任意选项看真实词条 · 双击词条卡片查详情",
                 color = palette.inkMuted,
                 fontSize = 11.sp
             )
@@ -6597,7 +6642,8 @@ private fun DrillChoicesInspectionList(
                             isSpeaking = playingWordId == item.id,
                             onSpeak = onSpeak,
                             palette = palette,
-                            compareWithWord = if (!choice.isCorrect && !choice.isNoneOption) compareTargetWord else null
+                            compareWithWord = if (!choice.isCorrect && !choice.isNoneOption) compareTargetWord else null,
+                            onInspectDictionary = onInspectDictionary
                         )
                     } else {
                         Box(
@@ -6771,6 +6817,7 @@ private fun buildConfusableHighlightedWord(
     return annotated to true
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun RealWordInspectCard(
     item: WordItem,
@@ -6781,7 +6828,8 @@ private fun RealWordInspectCard(
     isSpeaking: Boolean,
     onSpeak: (WordItem) -> Unit,
     palette: ReadingHubPalette,
-    compareWithWord: String? = null
+    compareWithWord: String? = null,
+    onInspectDictionary: ((String) -> Unit)? = null
 ) {
     val norm = remember(item.id, item.meaning, item.pos) {
         DatabasePosNormalizer.normalizeWordItem(item, dbLookupFallback = false)
@@ -6795,7 +6843,15 @@ private fun RealWordInspectCard(
             .clip(RoundedCornerShape(12.dp))
             .background(palette.surface)
             .border(1.dp, palette.border, RoundedCornerShape(12.dp))
-            .clickable { onSpeak(item) }
+            .combinedClickable(
+                onClick = { onSpeak(item) },
+                onDoubleClick = onInspectDictionary?.let { openDict ->
+                    {
+                        val clean = item.word.trim()
+                        if (clean.isNotEmpty()) openDict(clean)
+                    }
+                }
+            )
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween

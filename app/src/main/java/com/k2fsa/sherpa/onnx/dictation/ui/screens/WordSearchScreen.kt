@@ -100,6 +100,7 @@ import com.k2fsa.sherpa.onnx.dictation.engine.CommonPhraseItem
 import com.k2fsa.sherpa.onnx.dictation.engine.ConfusableWordItem
 import com.k2fsa.sherpa.onnx.dictation.engine.LexiconSqliteEngine
 import com.k2fsa.sherpa.onnx.dictation.engine.SherpaTtsEngineManager
+import com.k2fsa.sherpa.onnx.dictation.engine.SynonymWordItem
 import com.k2fsa.sherpa.onnx.dictation.engine.WordDictionaryDetail
 import com.k2fsa.sherpa.onnx.dictation.engine.WordFamilyAndConfusableEngine
 import com.k2fsa.sherpa.onnx.dictation.engine.WordFamilyNode
@@ -130,6 +131,8 @@ private data class WordSearchPalette(
     val goldBorder: Color,
     val red: Color,
     val redSoft: Color,
+    val blue: Color,
+    val blueSoft: Color,
     val green: Color,
     val greenSoft: Color,
     val greenBorder: Color,
@@ -162,6 +165,8 @@ private fun rememberWordSearchPalette(): WordSearchPalette {
                 goldBorder = Color(0xFF4A3A20),
                 red = Color(0xFFE5685D),
                 redSoft = Color(0xFF2D1B19),
+                blue = Color(0xFF60A5FA),
+                blueSoft = Color(0xFF172542),
                 green = Color(0xFF59B886),
                 greenSoft = Color(0xFF162C22),
                 greenBorder = Color(0xFF284F3C),
@@ -189,6 +194,8 @@ private fun rememberWordSearchPalette(): WordSearchPalette {
                 goldBorder = Color(0xFFEBD9BA),
                 red = Color(0xFFC93E33),
                 redSoft = Color(0xFFFDF2F0),
+                blue = Color(0xFF2563EB),
+                blueSoft = Color(0xFFEFF6FF),
                 green = Color(0xFF2E6A4A),
                 greenSoft = Color(0xFFEEF6F1),
                 greenBorder = Color(0xFFC4E1D0),
@@ -789,7 +796,7 @@ fun WordSearchScreen(
                         )
                     }
 
-                    // 模块三：CONFUSABLES · 拼写相近词（红字加粗下划线差异 + 速记提示 + 点词发音）
+                    // 模块三：CONFUSABLES · 拼写相近词（蓝字加粗下划线差异 + 速记提示 + 点词发音）
                     if (currentDetail.confusables.isNotEmpty()) {
                         ConfusableWordsSection(
                             items = currentDetail.confusables,
@@ -802,9 +809,23 @@ fun WordSearchScreen(
                         )
                     }
 
+                    // 模块四：SYNONYMS · 同义词（中文核心义相同、英文异形异根 + 翠绿竖条 + 点词发音）
+                    if (currentDetail.synonyms.isNotEmpty()) {
+                        SynonymWordsSection(
+                            items = currentDetail.synonyms,
+                            playingWordKey = playingWordKey,
+                            palette = palette,
+                            onSpeakWord = { speakWord(it) },
+                            onInspectWord = { nextWord ->
+                                selectAndOpenWord(nextWord, autoSpeak = true, recordHistory = true)
+                            }
+                        )
+                    }
+
                     if (currentDetail.familyTree == null &&
                         currentDetail.commonPhrases.isEmpty() &&
-                        currentDetail.confusables.isEmpty()
+                        currentDetail.confusables.isEmpty() &&
+                        currentDetail.synonyms.isEmpty()
                     ) {
                         Box(
                             modifier = Modifier
@@ -815,7 +836,7 @@ fun WordSearchScreen(
                                 .padding(horizontal = 14.dp, vertical = 14.dp)
                         ) {
                             Text(
-                                text = "离线词库中暂未收录该词的同根派生词、常用短语或高相似度形近词。",
+                                text = "离线词库中暂未收录该词的同根派生词、常用短语、形近词或同义词。",
                                 color = palette.inkMuted,
                                 fontSize = 12.5.sp
                             )
@@ -1689,13 +1710,13 @@ private fun ConfusableWordsSection(
         ) {
             Text(
                 text = "CONFUSABLES · 拼写相近词",
-                color = palette.red,
+                color = palette.blue,
                 fontSize = 11.5.sp,
                 fontWeight = FontWeight.Bold,
                 letterSpacing = 0.8.sp
             )
             Text(
-                text = "红字标差异 · 点词发音",
+                text = "蓝字标差异 · 点词发音",
                 color = palette.inkMuted,
                 fontSize = 11.sp
             )
@@ -1707,7 +1728,7 @@ private fun ConfusableWordsSection(
                 .drawBehind {
                     val barW = 2.5.dp.toPx()
                     drawLine(
-                        color = palette.red,
+                        color = palette.blue,
                         start = Offset(barW / 2f, 2.dp.toPx()),
                         end = Offset(barW / 2f, size.height - 2.dp.toPx()),
                         strokeWidth = barW,
@@ -1719,20 +1740,20 @@ private fun ConfusableWordsSection(
         ) {
             items.forEachIndexed { idx, item ->
                 val isSpeaking = playingWordKey == item.word.lowercase(Locale.US)
-                val wordColor = if (isSpeaking) palette.gold else palette.ink
-                val annotated = remember(item.word, item.diffIndices, wordColor, palette.red) {
+                val wordColor = if (isSpeaking) palette.blue else palette.ink
+                val annotated = remember(item.word, item.diffIndices, wordColor, palette.blue) {
                     buildDiffUnderlinedWord(
                         word = item.word,
                         diffIndices = item.diffIndices,
                         baseColor = wordColor,
-                        diffColor = palette.red
+                        diffColor = palette.blue
                     )
                 }
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(8.dp))
-                        .background(if (isSpeaking) palette.goldSoft.copy(alpha = 0.55f) else Color.Transparent)
+                        .background(if (isSpeaking) palette.blueSoft.copy(alpha = 0.65f) else Color.Transparent)
                         .combinedClickable(
                             onClick = { onSpeakWord(item.word) },
                             onLongClick = { onInspectWord(item.word) }
@@ -1783,6 +1804,147 @@ private fun ConfusableWordsSection(
                             color = palette.inkMuted,
                             fontSize = 12.sp,
                             lineHeight = 17.sp
+                        )
+                    }
+                }
+                if (idx < items.lastIndex) {
+                    HorizontalDivider(thickness = 0.7.dp, color = palette.border)
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun SynonymWordsSection(
+    items: List<SynonymWordItem>,
+    playingWordKey: String?,
+    palette: WordSearchPalette,
+    onSpeakWord: (String) -> Unit,
+    onInspectWord: (String) -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = "SYNONYMS · 同义词",
+                color = palette.green,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 0.8.sp
+            )
+            Text(
+                text = "中文同义 · 英文异形 · 点词发音",
+                color = palette.inkMuted,
+                fontSize = 11.sp
+            )
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .drawBehind {
+                    val barW = 2.5.dp.toPx()
+                    drawLine(
+                        color = palette.green,
+                        start = Offset(barW / 2f, 2.dp.toPx()),
+                        end = Offset(barW / 2f, size.height - 2.dp.toPx()),
+                        strokeWidth = barW,
+                        cap = StrokeCap.Round
+                    )
+                }
+                .padding(start = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            items.forEachIndexed { idx, item ->
+                val isSpeaking = playingWordKey == item.word.lowercase(Locale.US)
+                val wordColor = if (isSpeaking) palette.green else palette.ink
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (isSpeaking) palette.greenSoft.copy(alpha = 0.70f) else Color.Transparent)
+                        .combinedClickable(
+                            onClick = { onSpeakWord(item.word) },
+                            onLongClick = { onInspectWord(item.word) }
+                        )
+                        .padding(vertical = 3.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = item.word,
+                            color = wordColor,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace,
+                            maxLines = 1
+                        )
+                        if (item.unitCode.isNotBlank()) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(palette.greenSoft)
+                                    .border(0.7.dp, palette.greenBorder, RoundedCornerShape(4.dp))
+                                    .padding(horizontal = 5.dp, vertical = 1.dp)
+                            ) {
+                                Text(
+                                    text = item.unitCode,
+                                    color = palette.green,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontFamily = FontFamily.Monospace
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.weight(1f))
+                        val meaningStr = listOf(item.pos, item.meaning)
+                            .filter { it.isNotBlank() }
+                            .joinToString(" ")
+                        Text(
+                            text = meaningStr,
+                            color = palette.inkSec,
+                            fontSize = 13.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(palette.subtle)
+                                .clickable { onInspectWord(item.word) }
+                                .padding(horizontal = 6.dp, vertical = 1.dp)
+                        ) {
+                            Text(
+                                text = "›",
+                                color = palette.inkMuted,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                    val subInfo = buildList {
+                        if (item.sharedGloss.isNotBlank()) add(item.sharedGloss)
+                        if (item.inUserWordbook && item.wordbookTitle.isNotBlank()) {
+                            add("属 ${item.wordbookTitle}")
+                        }
+                    }.joinToString(" · ")
+                    if (subInfo.isNotBlank()) {
+                        Text(
+                            text = subInfo,
+                            color = palette.inkMuted,
+                            fontSize = 12.sp,
+                            lineHeight = 17.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
