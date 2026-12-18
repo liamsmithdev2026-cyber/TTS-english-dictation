@@ -4,8 +4,13 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import com.k2fsa.sherpa.onnx.dictation.engine.ExternalTtsEngineManager
 import com.k2fsa.sherpa.onnx.dictation.engine.FocusLockManager
 import com.k2fsa.sherpa.onnx.dictation.engine.SherpaTtsEngineManager
@@ -35,9 +40,24 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val repository = remember { WordbookRepository(applicationContext) }
+            val isFocusLocking by FocusLockManager.isLockingFlow.collectAsState()
+            LaunchedEffect(isFocusLocking) {
+                applyFocusLockImmersiveMode(isFocusLocking)
+            }
             DictationAppTheme {
                 MainScaffold(repository = repository)
             }
+        }
+    }
+
+    private fun applyFocusLockImmersiveMode(locked: Boolean) {
+        val controller = WindowCompat.getInsetsController(window, window.decorView)
+        if (locked) {
+            controller.systemBarsBehavior =
+                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller.hide(WindowInsetsCompat.Type.navigationBars())
+        } else {
+            controller.show(WindowInsetsCompat.Type.navigationBars())
         }
     }
 
@@ -45,6 +65,7 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         StudyTimeTracker.setForegroundActive(applicationContext, true)
         FocusLockManager.onAppForegroundChanged(inForeground = true, taskId = taskId)
+        applyFocusLockImmersiveMode(FocusLockManager.isLocking)
         if (GeneralSettingsRepository.isFocusLockEnabled(applicationContext) &&
             !FocusLockManager.isServiceConnectedFlow.value
         ) {
@@ -55,6 +76,8 @@ class MainActivity : ComponentActivity() {
     override fun onPause() {
         super.onPause()
         StudyTimeTracker.setForegroundActive(applicationContext, false)
+        // 按多任务键或 Home 键第 1 毫秒立刻预警，不等 onStop()
+        FocusLockManager.onAppPaused(taskId = taskId)
     }
 
     override fun onStop() {
@@ -64,6 +87,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
+        if (hasFocus && FocusLockManager.isLocking) {
+            applyFocusLockImmersiveMode(true)
+        }
         FocusLockManager.onWindowFocusChanged(hasFocus, taskId)
     }
 

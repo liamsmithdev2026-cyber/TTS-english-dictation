@@ -161,6 +161,7 @@ object FocusLockManager {
         _isServiceConnectedFlow.value = true
         if (isLocking) {
             service.updateForegroundKeepAlive(true, _activeSessionLabel.value)
+            service.updateEdgeTouchGuards(true)
             service.checkMiniWindowImmediately()
         }
     }
@@ -182,6 +183,15 @@ object FocusLockManager {
         } else if (isLocking) {
             // 锁机中离开前台（Home / 多任务 / 切 App），立刻触发无障碍拉回与防漏网看门狗
             svc?.onWordAppLeftForeground()
+        }
+    }
+
+    fun onAppPaused(taskId: Int = -1) {
+        if (taskId > 0) {
+            mainTaskId = taskId
+        }
+        if (isLocking) {
+            activeServiceRef?.get()?.onWordAppPausedWhileLocking()
         }
     }
 
@@ -221,6 +231,7 @@ object FocusLockManager {
         BackgroundAudioBlocker.startBlocking(appCtx)
         activeServiceRef?.get()?.let { svc ->
             svc.updateForegroundKeepAlive(true, label)
+            svc.updateEdgeTouchGuards(true)
             svc.checkMiniWindowImmediately()
         }
     }
@@ -232,6 +243,7 @@ object FocusLockManager {
         BackgroundAudioBlocker.stopBlocking()
         activeServiceRef?.get()?.let { svc ->
             svc.updateForegroundKeepAlive(false, "")
+            svc.updateEdgeTouchGuards(false)
             svc.onWordAppReturnedToForeground()
         }
     }
@@ -340,6 +352,15 @@ object FocusLockManager {
             lower == "com.android.launcher" ||
             lower == "com.android.launcher3" ||
             lower.contains("launcher")
+    }
+
+    fun isRecentsOrOverviewClass(className: String?): Boolean {
+        val lower = className?.trim()?.lowercase().orEmpty()
+        if (lower.isEmpty()) return false
+        return lower.contains("recents") ||
+            lower.contains("overview") ||
+            lower.contains("recentapp") ||
+            lower.contains("taskstack")
     }
 
     fun isSelfPackage(context: Context, pkg: String): Boolean {
