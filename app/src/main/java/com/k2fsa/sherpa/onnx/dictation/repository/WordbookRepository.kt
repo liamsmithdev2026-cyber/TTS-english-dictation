@@ -2369,44 +2369,7 @@ class WordbookRepository(private val context: Context) {
     }
 
     private fun buildTransferStatsUnsynced(wordbookId: String, words: List<WordItem>): WordbookTransferStats {
-        val unmastered = words.filter { it.studyStatus != 3 }
-        val masteredCount = words.size - unmastered.size
-
-        val writeWords = words.filter { DualTrackQuizEngine.effectiveTrack(it) == DualTrackQuizEngine.TRACK_WRITE }
-        val writeMasteredCount = writeWords.count { it.studyStatus == 3 }
-        val writeUnlearnedCount = writeWords.count { it.studyStatus == 0 }
-        val writeUnmasteredWords = writeWords.filter { it.studyStatus != 3 }
-
-        val readWords = words.filter { DualTrackQuizEngine.effectiveTrack(it) == DualTrackQuizEngine.TRACK_READ }
-        val readMasteredCount = readWords.count { it.studyStatus == 3 }
-        val readInDay2Or3Count = readWords.count {
-            it.studyStatus != 3 && DualTrackQuizEngine.isInReadingDay2OrDay3(it)
-        }
-        val readUnlearnedCount = readWords.count {
-            it.studyStatus == 0 && !DualTrackQuizEngine.isInReadingDay2OrDay3(it)
-        }
-        val readActiveRemainingWords = readWords.filter {
-            it.studyStatus != 3 && !DualTrackQuizEngine.isInReadingDay2OrDay3(it)
-        }
-        val unlearnedCount = writeUnlearnedCount + readUnlearnedCount
-
-        return WordbookTransferStats(
-            wordbookId = wordbookId,
-            totalCount = words.size,
-            masteredCount = masteredCount,
-            unmasteredCount = unmastered.size,
-            unmasteredWords = unmastered,
-            unlearnedCount = unlearnedCount,
-            writeTotalCount = writeWords.size,
-            writeMasteredCount = writeMasteredCount,
-            writeUnlearnedCount = writeUnlearnedCount,
-            writeUnmasteredWords = writeUnmasteredWords,
-            readTotalCount = readWords.size,
-            readMasteredCount = readMasteredCount,
-            readInDay2Or3Count = readInDay2Or3Count,
-            readUnlearnedCount = readUnlearnedCount,
-            readActiveRemainingWords = readActiveRemainingWords
-        )
+        return WordbookTransferStats.fromWords(wordbookId, words)
     }
 
     /**
@@ -2650,23 +2613,52 @@ data class WordbookTransferStats(
     val writeUnmasteredCount: Int get() = writeUnmasteredWords.size
     val readActiveRemainingCount: Int get() = readActiveRemainingWords.size
 
+    val masteredRatio: Float
+        get() = if (totalCount > 0) masteredCount.toFloat() / totalCount.toFloat() else 0f
+    val writeMasteredRatio: Float
+        get() = if (writeTotalCount > 0) writeMasteredCount.toFloat() / writeTotalCount.toFloat() else 0f
+    val readMasteredRatio: Float
+        get() = if (readTotalCount > 0) readMasteredCount.toFloat() / readTotalCount.toFloat() else 0f
+
+    val masteredPctText: String
+        get() = String.format(java.util.Locale.US, "%.1f%%", masteredRatio * 100f)
+    val writeMasteredPctText: String
+        get() = String.format(java.util.Locale.US, "%.1f%%", writeMasteredRatio * 100f)
+    val readMasteredPctText: String
+        get() = String.format(java.util.Locale.US, "%.1f%%", readMasteredRatio * 100f)
+
+    /**
+     * 听写轨达标：必须 0 未学 + 真实已标熟率 >= 85% + (剩 <= 15 词 或 标熟率 >= 95%)
+     */
     val isWriteReadyToTransfer: Boolean
-        get() = writeTotalCount > 0 &&
-            writeUnlearnedCount == 0 &&
-            writeUnmasteredCount > 0 &&
-            (writeUnmasteredCount <= 15 || writeUnmasteredCount.toFloat() / writeTotalCount <= 0.05f)
+        get() = isScopeEligibleForTransfer(
+            scopeTotal = writeTotalCount,
+            scopeMastered = writeMasteredCount,
+            scopeUnlearned = writeUnlearnedCount,
+            transferableCount = writeUnmasteredCount
+        )
 
+    /**
+     * 阅读轨达标：必须 0 未学 + 真实已标熟率(仅 studyStatus==3，绝不把 Day 2/3 当标熟) >= 85% + 仍有在学待转词
+     */
     val isReadReadyToTransfer: Boolean
-        get() = readTotalCount > 0 &&
-            readUnlearnedCount == 0 &&
-            readActiveRemainingCount > 0 &&
-            (readActiveRemainingCount <= 15 || readActiveRemainingCount.toFloat() / readTotalCount <= 0.05f)
+        get() = isScopeEligibleForTransfer(
+            scopeTotal = readTotalCount,
+            scopeMastered = readMasteredCount,
+            scopeUnlearned = readUnlearnedCount,
+            transferableCount = readActiveRemainingCount
+        )
 
+    /**
+     * 整书达标：必须 0 未学 + 全书真实已标熟率 >= 85% + (剩 <= 15 词 或 标熟率 >= 95%)
+     */
     val isAllReadyToTransfer: Boolean
-        get() = totalCount > 0 &&
-            unlearnedCount == 0 &&
-            unmasteredCount > 0 &&
-            (unmasteredCount <= 15 || unmasteredCount.toFloat() / totalCount <= 0.05f)
+        get() = isScopeEligibleForTransfer(
+            scopeTotal = totalCount,
+            scopeMastered = masteredCount,
+            scopeUnlearned = unlearnedCount,
+            transferableCount = unmasteredCount
+        )
 
     val isAnyTrackReadyToTransfer: Boolean
         get() = isWriteReadyToTransfer || isReadReadyToTransfer || isAllReadyToTransfer
@@ -2675,6 +2667,70 @@ data class WordbookTransferStats(
         TransferTrackScope.WRITE_ONLY -> writeUnmasteredWords
         TransferTrackScope.READ_ACTIVE_ONLY -> readActiveRemainingWords
         TransferTrackScope.ALL_UNMASTERED -> unmasteredWords
+    }
+
+    companion object {
+        /** 最低真实已标熟率门槛（仅 studyStatus == 3 计入，Day 2/3 与复习中绝不计入） */
+        const val TRANSFER_MIN_MASTERED_RATIO = 0.85f
+        /** 超大词书免受 15 词上限的高标熟门槛 */
+        const val TRANSFER_HIGH_MASTERED_RATIO = 0.95f
+        /** 常规收尾剩余词数上限 */
+        const val TRANSFER_MAX_TAIL_WORDS = 15
+
+        fun isScopeEligibleForTransfer(
+            scopeTotal: Int,
+            scopeMastered: Int,
+            scopeUnlearned: Int,
+            transferableCount: Int
+        ): Boolean {
+            if (scopeTotal <= 0 || scopeMastered <= 0 || scopeUnlearned > 0 || transferableCount <= 0) {
+                return false
+            }
+            val ratio = scopeMastered.toFloat() / scopeTotal.toFloat()
+            if (ratio < TRANSFER_MIN_MASTERED_RATIO) return false
+            return transferableCount <= TRANSFER_MAX_TAIL_WORDS || ratio >= TRANSFER_HIGH_MASTERED_RATIO
+        }
+
+        fun fromWords(wordbookId: String, words: List<WordItem>): WordbookTransferStats {
+            val unmastered = words.filter { it.studyStatus != 3 }
+            val masteredCount = words.size - unmastered.size
+
+            val writeWords = words.filter { DualTrackQuizEngine.effectiveTrack(it) == DualTrackQuizEngine.TRACK_WRITE }
+            val writeMasteredCount = writeWords.count { it.studyStatus == 3 }
+            val writeUnlearnedCount = writeWords.count { it.studyStatus == 0 }
+            val writeUnmasteredWords = writeWords.filter { it.studyStatus != 3 }
+
+            val readWords = words.filter { DualTrackQuizEngine.effectiveTrack(it) == DualTrackQuizEngine.TRACK_READ }
+            val readMasteredCount = readWords.count { it.studyStatus == 3 }
+            val readInDay2Or3Count = readWords.count {
+                it.studyStatus != 3 && DualTrackQuizEngine.isInReadingDay2OrDay3(it)
+            }
+            val readUnlearnedCount = readWords.count {
+                it.studyStatus == 0 && !DualTrackQuizEngine.isInReadingDay2OrDay3(it)
+            }
+            val readActiveRemainingWords = readWords.filter {
+                it.studyStatus != 3 && !DualTrackQuizEngine.isInReadingDay2OrDay3(it)
+            }
+            val unlearnedCount = writeUnlearnedCount + readUnlearnedCount
+
+            return WordbookTransferStats(
+                wordbookId = wordbookId,
+                totalCount = words.size,
+                masteredCount = masteredCount,
+                unmasteredCount = unmastered.size,
+                unmasteredWords = unmastered,
+                unlearnedCount = unlearnedCount,
+                writeTotalCount = writeWords.size,
+                writeMasteredCount = writeMasteredCount,
+                writeUnlearnedCount = writeUnlearnedCount,
+                writeUnmasteredWords = writeUnmasteredWords,
+                readTotalCount = readWords.size,
+                readMasteredCount = readMasteredCount,
+                readInDay2Or3Count = readInDay2Or3Count,
+                readUnlearnedCount = readUnlearnedCount,
+                readActiveRemainingWords = readActiveRemainingWords
+            )
+        }
     }
 }
 

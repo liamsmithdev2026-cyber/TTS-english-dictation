@@ -1699,32 +1699,22 @@ private fun UnitProgressPieDialog(
     val studyingPct = if (totalCount > 0) (studyingCount * 100f / totalCount) else 0f
     val unlearnedPct = if (totalCount > 0) (unlearnedCount * 100f / totalCount) else 0f
 
-    val writeUnmastered = writeWords.count { it.studyStatus != 3 }
-    val writeUnlearned = writeWords.count { it.studyStatus == 0 }
-    val isWriteReadyTransfer = writeWords.isNotEmpty() &&
-        writeUnlearned == 0 &&
-        writeUnmastered > 0 &&
-        (writeUnmastered <= 15 || writeUnmastered.toFloat() / writeWords.size <= 0.05f)
-
-    val readActiveRemaining = readWords.count {
-        it.studyStatus != 3 && !DualTrackQuizEngine.isInReadingDay2OrDay3(it)
+    val transferStats = remember(wordbook.id, words) {
+        WordbookTransferStats.fromWords(wordbook.id, words)
     }
-    val readUnlearned = readWords.count {
-        it.studyStatus == 0 && !DualTrackQuizEngine.isInReadingDay2OrDay3(it)
-    }
-    val isReadReadyTransfer = readWords.isNotEmpty() &&
-        readUnlearned == 0 &&
-        readActiveRemaining > 0 &&
-        (readActiveRemaining <= 15 || readActiveRemaining.toFloat() / readWords.size <= 0.05f)
 
     val tabTransferTip: String? = when {
         onOpenTransfer == null -> null
-        selectedTrackTab == 1 && isWriteReadyTransfer ->
-            "听写轨已达转移条件（剩 $writeUnmastered 词）· 去转移 →"
-        selectedTrackTab == 2 && isReadReadyTransfer ->
-            "阅读轨待学已达转移条件（剩 $readActiveRemaining 词）· 去转移 →"
-        selectedTrackTab == 0 && isWriteReadyTransfer ->
-            "听写轨已全学完（剩 $writeUnmastered 词）· 去转移 →"
+        selectedTrackTab == 1 && transferStats.isWriteReadyToTransfer ->
+            "听写轨已标熟 ${transferStats.writeMasteredPctText}（剩 ${transferStats.writeUnmasteredCount} 词）· 去转移 →"
+        selectedTrackTab == 2 && transferStats.isReadReadyToTransfer ->
+            "阅读轨已标熟 ${transferStats.readMasteredPctText}（剩 ${transferStats.readActiveRemainingCount} 词）· 去转移 →"
+        selectedTrackTab == 0 && transferStats.isAllReadyToTransfer ->
+            "全书已标熟 ${transferStats.masteredPctText}（剩 ${transferStats.unmasteredCount} 词）· 去转移 →"
+        selectedTrackTab == 0 && transferStats.isWriteReadyToTransfer ->
+            "听写轨已标熟 ${transferStats.writeMasteredPctText}（剩 ${transferStats.writeUnmasteredCount} 词）· 去转移 →"
+        selectedTrackTab == 0 && transferStats.isReadReadyToTransfer ->
+            "阅读轨已标熟 ${transferStats.readMasteredPctText}（剩 ${transferStats.readActiveRemainingCount} 词）· 去转移 →"
         else -> null
     }
 

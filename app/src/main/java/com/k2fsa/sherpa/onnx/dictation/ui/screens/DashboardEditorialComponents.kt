@@ -253,16 +253,16 @@ internal fun ActiveWordbookHeroStage(
             }
         }
 
-        // 2. 词书转移栏条件显隐（按听写轨/阅读轨/整书独立达标触发，且均要求该范围未学习 == 0）
+        // 2. 词书转移栏条件显隐（强制要求真实已标熟率 >= 85% 且未学习 == 0，杜绝未标熟误弹）
         val st = transferStats?.takeIf { activeWb == null || it.wordbookId == activeWb.id }
         val transferBannerText: String? = when {
             st == null -> null
-            st.isWriteReadyToTransfer && !st.isAllReadyToTransfer ->
-                "听写轨已全学完 · 剩 ${st.writeUnmasteredCount} 词未标熟，可转入新词书"
-            st.isReadReadyToTransfer && !st.isAllReadyToTransfer ->
-                "阅读轨已全学完 · 剩 ${st.readActiveRemainingCount} 词待学，可转入新词书"
             st.isAllReadyToTransfer ->
-                "本词书已全学完 · 剩 ${st.unmasteredCount} 词未标熟，可转移至新词书"
+                "已标熟 ${st.masteredPctText} · 剩 ${st.unmasteredCount} 词未标熟，可转入新词书"
+            st.isWriteReadyToTransfer ->
+                "听写轨已标熟 ${st.writeMasteredPctText} · 剩 ${st.writeUnmasteredCount} 词，可转入新词书"
+            st.isReadReadyToTransfer ->
+                "阅读轨已标熟 ${st.readMasteredPctText} · 剩 ${st.readActiveRemainingCount} 词，可转入新词书"
             else -> null
         }
         if (transferBannerText != null) {
