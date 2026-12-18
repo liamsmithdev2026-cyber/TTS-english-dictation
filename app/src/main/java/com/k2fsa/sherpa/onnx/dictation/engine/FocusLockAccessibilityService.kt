@@ -14,7 +14,6 @@ import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Rect
-import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.media.AudioManager
 import android.os.Build
@@ -29,8 +28,6 @@ import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityWindowInfo
-import android.widget.FrameLayout
-import android.widget.TextView
 import com.k2fsa.sherpa.onnx.MainActivity
 import com.k2fsa.sherpa.onnx.R
 
@@ -61,30 +58,14 @@ class FocusLockAccessibilityService : AccessibilityService() {
 
     private var maskView: View? = null
     private var lastMaskRect: Rect? = null
-    private var isFullScreenFallbackMask: Boolean = false
     private var topEdgeGuardView: View? = null
     private var bottomEdgeGuardView: View? = null
-
-    private val returnFocusVerifyRunnable = Runnable {
-        if (!FocusLockManager.isLocking || !isScreenInteractive()) {
-            removeSilentMask()
-            removeEdgeTouchGuards()
-            return@Runnable
-        }
-        if (FocusLockManager.isAppInForeground && (FocusLockManager.hasWindowFocus || isSelfWindowFocused())) {
-            awayRetryCount = 0
-            pullBackInFlightUntilMs = 0L
-            removeSilentMask()
-            updateEdgeTouchGuards(true)
-        }
-    }
 
     private val delayedPullBackRunnable = Runnable {
         if (!FocusLockManager.isLocking || !isScreenInteractive()) return@Runnable
         if (FocusLockManager.isAppInForeground && (FocusLockManager.hasWindowFocus || isSelfWindowFocused())) {
             awayRetryCount = 0
             pullBackInFlightUntilMs = 0L
-            removeSilentMask()
             updateEdgeTouchGuards(true)
             return@Runnable
         }
@@ -96,19 +77,19 @@ class FocusLockAccessibilityService : AccessibilityService() {
         pendingBackCloseRecents = false
 
         if (doRecentsBack && now - lastRecentsBackElapsedMs >= 1500L) {
-            // 仅确认处于多任务卡片页时单发一次 BACK 打关多任务，绝不同步并发 bringWordAppToFront()
+            // 仅确认处于多任务卡片页时单发一次 BACK 秒关多任务，绝不同步并发拉起
             lastRecentsBackElapsedMs = now
-            pullBackInFlightUntilMs = now + 800L
+            pullBackInFlightUntilMs = now + 750L
             runCatching { performGlobalAction(GLOBAL_ACTION_BACK) }
             mainHandler.removeCallbacks(watchdogRunnable)
-            mainHandler.postDelayed(watchdogRunnable, 850L)
+            mainHandler.postDelayed(watchdogRunnable, 800L)
         } else {
-            // 桌面 / 外部应用：绝不发 BACK，只发严格单通道拉回，并给足 1100ms 动画落稳窗口
+            // 桌面 / 外部应用：纯静默单通道拉回（零黑幕、零提示、绝不发 BACK）
             lastPullBackElapsedMs = now
-            pullBackInFlightUntilMs = now + 1100L
-            bringWordAppToFrontSingleChannel()
+            pullBackInFlightUntilMs = now + 900L
+            bringWordAppToFrontSingleChannel(preferMoveTaskFirst = true)
             mainHandler.removeCallbacks(watchdogRunnable)
-            mainHandler.postDelayed(watchdogRunnable, 1150L)
+            mainHandler.postDelayed(watchdogRunnable, 950L)
         }
     }
 
@@ -201,18 +182,17 @@ class FocusLockAccessibilityService : AccessibilityService() {
                 return
             }
 
-            // 3. 仍滞留在外部 App / 桌面 / 多任务：稳稳保持全屏幕布锁死触控；若上一次拉起动画尚未结束则安静等待
+            // 3. 仍滞留在外部 App / 桌面 / 多任务：纯静默单通道轮换补拉（绝不弹任何黑幕或文字提示）
             awayRetryCount += 1
-            removeEdgeTouchGuards()
-            showSilentFullScreenVeil()
+            removeSilentMask()
 
             val now = SystemClock.elapsedRealtime()
-            if (now >= pullBackInFlightUntilMs && now - lastPullBackElapsedMs >= 1100L) {
+            if (now >= pullBackInFlightUntilMs && now - lastPullBackElapsedMs >= 900L) {
                 lastPullBackElapsedMs = now
-                pullBackInFlightUntilMs = now + 1100L
-                bringWordAppToFrontSingleChannel()
+                pullBackInFlightUntilMs = now + 900L
+                bringWordAppToFrontSingleChannel(preferMoveTaskFirst = (awayRetryCount % 2 == 0))
             }
-            mainHandler.postDelayed(this, 1200L)
+            mainHandler.postDelayed(this, 950L)
         }
     }
 
@@ -449,30 +429,21 @@ class FocusLockAccessibilityService : AccessibilityService() {
             mainHandler.removeCallbacks(delayedPullBackRunnable)
             mainHandler.removeCallbacks(pauseVerifyRunnable)
             mainHandler.removeCallbacks(miniWindowConfirmRunnable)
-            mainHandler.removeCallbacks(returnFocusVerifyRunnable)
             if (!FocusLockManager.isLocking || !isScreenInteractive()) {
                 mainHandler.removeCallbacks(watchdogRunnable)
                 removeSilentMask()
                 removeEdgeTouchGuards()
                 return@post
             }
-            if (FocusLockManager.hasWindowFocus || isSelfWindowFocused()) {
-                if (isFullScreenFallbackMask) {
-                    removeSilentMask()
-                }
-                updateEdgeTouchGuards(true)
-                val intruder = findRealFloatingOrSplitWindow()
-                if (intruder == null) {
-                    mainHandler.removeCallbacks(watchdogRunnable)
-                    removeSilentMask()
-                } else {
-                    showMiniWindowRegionMask(intruder.bounds)
-                    mainHandler.removeCallbacks(watchdogRunnable)
-                    mainHandler.postDelayed(watchdogRunnable, 700L)
-                }
+            updateEdgeTouchGuards(true)
+            val intruder = findRealFloatingOrSplitWindow()
+            if (intruder == null) {
+                mainHandler.removeCallbacks(watchdogRunnable)
+                removeSilentMask()
             } else {
-                // onResume 刚抵达但窗口焦点尚差几十毫秒，稍候一次稳稳撤幕，避免闪烁重入
-                mainHandler.postDelayed(returnFocusVerifyRunnable, 120L)
+                showMiniWindowRegionMask(intruder.bounds)
+                mainHandler.removeCallbacks(watchdogRunnable)
+                mainHandler.postDelayed(watchdogRunnable, 700L)
             }
         }
     }
@@ -519,7 +490,6 @@ class FocusLockAccessibilityService : AccessibilityService() {
             awayRetryCount = 0
             pullBackInFlightUntilMs = 0L
             mainHandler.removeCallbacks(delayedPullBackRunnable)
-            mainHandler.removeCallbacks(returnFocusVerifyRunnable)
             mainHandler.removeCallbacks(pauseVerifyRunnable)
             mainHandler.removeCallbacks(miniWindowConfirmRunnable)
             mainHandler.removeCallbacks(watchdogRunnable)
@@ -536,8 +506,6 @@ class FocusLockAccessibilityService : AccessibilityService() {
         // A. 优先直截多任务界面 / 桌面切换（严格区分：只有明确命中 Recents 类名才走单次 BACK，桌面绝不发 BACK！）
         if ((isRecentsEvent || isLauncherEvent) && !isSelfWindowFocused()) {
             if (SystemClock.elapsedRealtime() < pullBackInFlightUntilMs) {
-                // 正在平稳拉回动画中：仅确保全屏幕布盖住，绝不重复触发新拉起打断动画！
-                showSilentFullScreenVeil()
                 return
             }
             lockdownEscapeAttempt(confirmedRecentsOnly = isRecentsEvent)
@@ -564,10 +532,8 @@ class FocusLockAccessibilityService : AccessibilityService() {
             if (intruder == null) {
                 mainHandler.removeCallbacks(miniWindowConfirmRunnable)
                 mainHandler.removeCallbacks(watchdogRunnable)
-                if (FocusLockManager.hasWindowFocus || isSelfWindowFocused()) {
-                    removeSilentMask()
-                }
-            } else if (maskView != null && !isFullScreenFallbackMask) {
+                removeSilentMask()
+            } else if (maskView != null) {
                 showMiniWindowRegionMask(intruder.bounds)
                 mainHandler.removeCallbacks(watchdogRunnable)
                 mainHandler.postDelayed(watchdogRunnable, 700L)
@@ -585,7 +551,7 @@ class FocusLockAccessibilityService : AccessibilityService() {
         }
 
         if (FocusLockManager.isSelfPackage(this, topPkg)) {
-            if (FocusLockManager.isAppInForeground && (FocusLockManager.hasWindowFocus || isSelfWindowFocused())) {
+            if (FocusLockManager.isAppInForeground) {
                 awayRetryCount = 0
                 pullBackInFlightUntilMs = 0L
                 mainHandler.removeCallbacks(delayedPullBackRunnable)
@@ -691,29 +657,53 @@ class FocusLockAccessibilityService : AccessibilityService() {
     private fun lockdownEscapeAttempt(confirmedRecentsOnly: Boolean) {
         mainHandler.post {
             if (!FocusLockManager.isLocking || !isScreenInteractive()) return@post
-            // 1. 第 0 毫秒立即摘掉边缘条并盖上全屏不可穿透锁屏幕布：彻底封死桌面图标与多任务清后台
-            removeEdgeTouchGuards()
-            showSilentFullScreenVeil()
+            removeSilentMask()
 
             val now = SystemClock.elapsedRealtime()
-            // 2. 若已有一次拉起/关多任务动画正在飞行中，严禁重复下发指令打断系统过渡动画！
             if (now < pullBackInFlightUntilMs) {
                 return@post
             }
 
-            // 3. 避让系统缩小动画初期（多任务 120ms / 桌面或外部 App 260ms），合并防抖后只发一次干净指令
             pendingBackCloseRecents = confirmedRecentsOnly
             mainHandler.removeCallbacks(delayedPullBackRunnable)
-            val settleDelayMs = if (confirmedRecentsOnly) 120L else 260L
+            val settleDelayMs = if (confirmedRecentsOnly) 80L else 120L
             mainHandler.postDelayed(delayedPullBackRunnable, settleDelayMs)
         }
     }
 
-    /**
-     * 严格互斥单通道拉回：每次只向系统提交 1 个窗口切换请求，彻底杜绝双通道并发把澎湃 OS 过渡动画打成鬼畜抖动
-     */
     @Suppress("DEPRECATION")
-    private fun bringWordAppToFrontSingleChannel() {
+    private fun tryMoveTaskToFront(): Boolean {
+        val taskId = FocusLockManager.mainTaskId
+        if (taskId <= 0) return false
+        return runCatching {
+            val am = getSystemService(ActivityManager::class.java) ?: return@runCatching false
+            am.moveTaskToFront(taskId, ActivityManager.MOVE_TASK_NO_USER_ACTION)
+            true
+        }.getOrDefault(false)
+    }
+
+    private fun tryPendingIntentBringToFront(intent: Intent): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return false
+        return runCatching {
+            val opts = ActivityOptions.makeBasic()
+                .setPendingIntentBackgroundActivityStartMode(
+                    ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED
+                )
+            val pi = PendingIntent.getActivity(
+                this,
+                10086,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            pi.send(this, 0, null, null, null, null, opts.toBundle())
+            true
+        }.getOrDefault(false)
+    }
+
+    /**
+     * 严格互斥单通道轮换拉回：每次只向系统提交 1 个窗口切换请求，在 moveTaskToFront 与 PendingIntent 间自动互补，零黑幕、零抖动
+     */
+    private fun bringWordAppToFrontSingleChannel(preferMoveTaskFirst: Boolean = true) {
         val intent = Intent(this, MainActivity::class.java).apply {
             action = Intent.ACTION_MAIN
             addCategory(Intent.CATEGORY_LAUNCHER)
@@ -724,37 +714,15 @@ class FocusLockAccessibilityService : AccessibilityService() {
             )
         }
 
-        // 通道 1（Android 14+ 首选）：PendingIntent 显式声明 BAL 权限，单一事务拉起
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            val sent = runCatching {
-                val opts = ActivityOptions.makeBasic()
-                    .setPendingIntentBackgroundActivityStartMode(
-                        ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED
-                    )
-                val pi = PendingIntent.getActivity(
-                    this,
-                    10086,
-                    intent,
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-                )
-                pi.send(this, 0, null, null, null, null, opts.toBundle())
-                true
-            }.getOrDefault(false)
-            if (sent) return
+        if (preferMoveTaskFirst) {
+            if (tryMoveTaskToFront()) return
+            if (tryPendingIntentBringToFront(intent)) return
+        } else {
+            if (tryPendingIntentBringToFront(intent)) return
+            if (tryMoveTaskToFront()) return
         }
 
-        // 通道 2（降级）：把现有背词任务栈提至前台
-        val taskId = FocusLockManager.mainTaskId
-        if (taskId > 0) {
-            val moved = runCatching {
-                val am = getSystemService(ActivityManager::class.java)
-                am?.moveTaskToFront(taskId, ActivityManager.MOVE_TASK_NO_USER_ACTION)
-                am != null
-            }.getOrDefault(false)
-            if (moved) return
-        }
-
-        // 通道 3（终极兜底）：直接 startActivity
+        // 终极兜底：直接 startActivity
         runCatching { startActivity(intent) }
     }
 
@@ -764,7 +732,7 @@ class FocusLockAccessibilityService : AccessibilityService() {
             mainHandler.removeCallbacks(delayedPullBackRunnable)
             lastPullBackElapsedMs = now
             pullBackInFlightUntilMs = now + 900L
-            bringWordAppToFrontSingleChannel()
+            bringWordAppToFrontSingleChannel(preferMoveTaskFirst = true)
             mainHandler.removeCallbacks(watchdogRunnable)
             mainHandler.postDelayed(watchdogRunnable, 1000L)
         }
@@ -779,12 +747,12 @@ class FocusLockAccessibilityService : AccessibilityService() {
     }
 
     /**
-     * 局部静默屏蔽：仅覆盖自由小窗/分屏自身的精确矩形，不弹窗、不抢焦点、绝不遮挡背词卡片。
+     * 局部静默屏蔽：仅覆盖自由小窗/分屏自身的精确矩形，无文字、不弹窗、不抢焦点、绝不遮挡背词卡片。
      */
     private fun showMiniWindowRegionMask(bounds: Rect) {
         if (bounds.isEmpty) return
         val wm = getSystemService(WindowManager::class.java) ?: return
-        if (maskView != null && !isFullScreenFallbackMask && lastMaskRect == bounds) {
+        if (maskView != null && lastMaskRect == bounds) {
             return
         }
         removeSilentMask()
@@ -822,62 +790,6 @@ class FocusLockAccessibilityService : AccessibilityService() {
         if (added) {
             maskView = blockView
             lastMaskRect = Rect(bounds)
-            isFullScreenFallbackMask = false
-        }
-    }
-
-    /**
-     * 0ms 瞬封全屏不可穿透锁屏幕布（覆盖至挖孔与导航栏边缘，杜绝点桌面图标或清后台；轻点任意处即刻穿透 5s 限制秒回背词页）
-     */
-    private fun showSilentFullScreenVeil() {
-        if (maskView != null && isFullScreenFallbackMask) return
-        removeSilentMask()
-        val wm = getSystemService(WindowManager::class.java) ?: return
-        val isDark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
-            Configuration.UI_MODE_NIGHT_YES
-        val veil = FrameLayout(this).apply {
-            setBackgroundColor(if (isDark) Color.parseColor("#FA121110") else Color.parseColor("#FAF6F2EA"))
-            isClickable = true
-            setOnClickListener { handleMaskUserTapPullBack() }
-            val tip = TextView(context).apply {
-                text = "专注背词中 · 轻点屏幕立即返回"
-                setTextColor(if (isDark) Color.parseColor("#B8B2A8") else Color.parseColor("#5C574F"))
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-                setTypeface(Typeface.DEFAULT, Typeface.BOLD)
-                gravity = Gravity.CENTER
-            }
-            addView(
-                tip,
-                FrameLayout.LayoutParams(
-                    FrameLayout.LayoutParams.WRAP_CONTENT,
-                    FrameLayout.LayoutParams.WRAP_CONTENT,
-                    Gravity.CENTER
-                )
-            )
-        }
-        val params = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.MATCH_PARENT,
-            WindowManager.LayoutParams.MATCH_PARENT,
-            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
-            PixelFormat.TRANSLUCENT
-        ).apply {
-            gravity = Gravity.CENTER
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                layoutInDisplayCutoutMode =
-                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
-            }
-        }
-        val added = runCatching {
-            wm.addView(veil, params)
-            true
-        }.getOrDefault(false)
-        if (added) {
-            maskView = veil
-            lastMaskRect = null
-            isFullScreenFallbackMask = true
         }
     }
 
@@ -885,7 +797,6 @@ class FocusLockAccessibilityService : AccessibilityService() {
         val view = maskView ?: return
         maskView = null
         lastMaskRect = null
-        isFullScreenFallbackMask = false
         runCatching {
             val wm = getSystemService(WindowManager::class.java)
             wm?.removeViewImmediate(view)
