@@ -24,6 +24,8 @@ import com.k2fsa.sherpa.onnx.dictation.ui.theme.DictationAppTheme
 
 class MainActivity : ComponentActivity() {
 
+    private var lastImmersiveLocked: Boolean? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
@@ -50,7 +52,9 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun applyFocusLockImmersiveMode(locked: Boolean) {
+    private fun applyFocusLockImmersiveMode(locked: Boolean, force: Boolean = false) {
+        if (!force && lastImmersiveLocked == locked) return
+        lastImmersiveLocked = locked
         val controller = WindowCompat.getInsetsController(window, window.decorView)
         if (locked) {
             controller.systemBarsBehavior =
@@ -65,7 +69,7 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         StudyTimeTracker.setForegroundActive(applicationContext, true)
         FocusLockManager.onAppForegroundChanged(inForeground = true, taskId = taskId)
-        applyFocusLockImmersiveMode(FocusLockManager.isLocking)
+        applyFocusLockImmersiveMode(FocusLockManager.isLocking, force = true)
         if (GeneralSettingsRepository.isFocusLockEnabled(applicationContext) &&
             !FocusLockManager.isServiceConnectedFlow.value
         ) {
@@ -88,7 +92,7 @@ class MainActivity : ComponentActivity() {
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus && FocusLockManager.isLocking) {
-            applyFocusLockImmersiveMode(true)
+            applyFocusLockImmersiveMode(true, force = false)
         }
         FocusLockManager.onWindowFocusChanged(hasFocus, taskId)
     }
