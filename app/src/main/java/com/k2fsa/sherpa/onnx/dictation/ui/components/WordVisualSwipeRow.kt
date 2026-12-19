@@ -49,9 +49,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -92,6 +95,7 @@ fun SwipeableWordVisualRow(
     wordItem: WordItem,
     hasVisual: Boolean,
     isExpanded: Boolean,
+    isSelectedAnchor: Boolean,
     isDark: Boolean,
     isPlaying: Boolean,
     inkPrimary: Color,
@@ -109,85 +113,110 @@ fun SwipeableWordVisualRow(
     val haptic = LocalHapticFeedback.current
     val density = LocalDensity.current
 
-    // 1. 无图词条：仅挂载极轻橡皮筋阻尼左滑回弹（不展开、不弹窗、零多余装饰）
+    // 1. 无图词条：左滑(←)向左侧产生橡皮筋压缩+位移，松手干脆弹回（橙色小边只往左走，绝不往右拱）
     if (!hasVisual) {
         val bounceOffsetX = remember(wordItem.id) { Animatable(0f) }
-        val maxBouncePx = with(density) { 36.dp.toPx() }
-        val resistancePx = with(density) { 95.dp.toPx() }
+        val maxBouncePx = with(density) { 32.dp.toPx() }
+        val resistancePx = with(density) { 90.dp.toPx() }
         val touchSlopPx = with(density) { 10.dp.toPx() }
 
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .pointerInput(wordItem.id, false) {
-                    awaitEachGesture {
-                        val down = awaitFirstDown(requireUnconsumed = false)
-                        var totalDx = 0f
-                        var totalDy = 0f
-                        var lockedHorizontal = false
-                        var lockedVertical = false
+        Column(modifier = Modifier.fillMaxWidth()) {
+            val rawOff = bounceOffsetX.value
+            // 仅允许向左平移与左侧轴心微压缩，松手过冲时化作轻盈弹起而非往右拱
+            val leftShift = rawOff.coerceAtMost(0f)
+            val pullRatio = (-leftShift / maxBouncePx).coerceIn(0f, 1f)
+            val reboundRatio = (rawOff / maxBouncePx).coerceIn(0f, 0.25f)
 
-                        try {
-                            while (true) {
-                                val event = awaitPointerEvent()
-                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                                if (!change.pressed) break
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .pointerInput(wordItem.id, false) {
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            var totalDx = 0f
+                            var totalDy = 0f
+                            var lockedHorizontal = false
+                            var lockedVertical = false
 
-                                val delta = change.positionChange()
-                                totalDx += delta.x
-                                totalDy += delta.y
+                            try {
+                                while (true) {
+                                    val event = awaitPointerEvent()
+                                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                    if (!change.pressed) break
 
-                                if (!lockedHorizontal && !lockedVertical) {
-                                    if (abs(totalDx) > touchSlopPx || abs(totalDy) > touchSlopPx) {
-                                        if (abs(totalDx) > abs(totalDy) * 1.2f && totalDx < 0f) {
-                                            lockedHorizontal = true
-                                        } else {
-                                            lockedVertical = true
+                                    val delta = change.positionChange()
+                                    totalDx += delta.x
+                                    totalDy += delta.y
+
+                                    if (!lockedHorizontal && !lockedVertical) {
+                                        if (abs(totalDx) > touchSlopPx || abs(totalDy) > touchSlopPx) {
+                                            if (abs(totalDx) > abs(totalDy) * 1.2f && totalDx < 0f) {
+                                                lockedHorizontal = true
+                                            } else {
+                                                lockedVertical = true
+                                            }
                                         }
                                     }
-                                }
 
-                                if (lockedHorizontal) {
-                                    change.consume()
-                                    val pull = (-totalDx).coerceAtLeast(0f)
-                                    // 非线性橡皮筋阻尼：越往左拉越沉，最多平移 36dp
-                                    val damped = -maxBouncePx * (1f - exp((-pull / resistancePx).toDouble()).toFloat())
-                                    scope.launch { bounceOffsetX.snapTo(damped) }
+                                    if (lockedHorizontal) {
+                                        change.consume()
+                                        val pull = (-totalDx).coerceAtLeast(0f)
+                                        val damped = -maxBouncePx * (1f - exp((-pull / resistancePx).toDouble()).toFloat())
+                                        scope.launch { bounceOffsetX.snapTo(damped) }
+                                    }
                                 }
-                            }
-                        } finally {
-                            if (lockedHorizontal || bounceOffsetX.value != 0f) {
-                                scope.launch {
-                                    bounceOffsetX.animateTo(
-                                        targetValue = 0f,
-                                        animationSpec = spring(
-                                            dampingRatio = 0.62f,
-                                            stiffness = 520f
+                            } finally {
+                                if (lockedHorizontal || bounceOffsetX.value != 0f) {
+                                    scope.launch {
+                                        bounceOffsetX.animateTo(
+                                            targetValue = 0f,
+                                            animationSpec = spring(
+                                                dampingRatio = 0.58f,
+                                                stiffness = 500f
+                                            )
                                         )
-                                    )
+                                    }
                                 }
                             }
                         }
                     }
+                    .drawBehind {
+                        if (isSelectedAnchor) {
+                            // 橙色小边只随左拉向左贴壁收紧，永不向右偏移
+                            drawRect(
+                                color = goldColor,
+                                topLeft = Offset(leftShift * 0.2f, 0f),
+                                size = Size(2.dp.toPx(), size.height)
+                            )
+                        }
+                    }
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .graphicsLayer {
+                            transformOrigin = TransformOrigin(0f, 0.5f)
+                            translationX = leftShift * 0.45f
+                            scaleX = 1f - 0.045f * pullRatio + 0.02f * reboundRatio
+                        }
+                ) {
+                    normalContent()
                 }
-                .graphicsLayer {
-                    translationX = bounceOffsetX.value
-                }
-        ) {
-            normalContent()
+            }
+            HorizontalDivider(thickness = 1.dp, color = borderColor)
         }
         return
     }
 
-    // 2. 有图词条：丝滑跟手挤压 + 弹簧展开/收回
+    // 2. 有图词条：左侧轴心挤压 + 弹性展开/收回
     val progress = remember(wordItem.id) { Animatable(if (isExpanded) 1f else 0f) }
     var isDragging by remember(wordItem.id) { mutableStateOf(false) }
     var measuredCollapsedHeightDp by remember(wordItem.id) { mutableStateOf(80.dp) }
 
     val expandSpring = remember {
         spring<Float>(
-            dampingRatio = 0.78f,
-            stiffness = 360f
+            dampingRatio = 0.72f,
+            stiffness = 400f
         )
     }
 
@@ -228,186 +257,219 @@ fun SwipeableWordVisualRow(
     val quickFlickPx = with(density) { 40.dp.toPx() }
     val imagePlaceholderBg = if (isDark) Color(0xFF1F1E1C) else Color(0xFFEEEAE2)
 
-    BoxWithConstraints(
-        modifier = Modifier
-            .fillMaxWidth()
-            .pointerInput(wordItem.id, true) {
-                awaitEachGesture {
-                    val down = awaitFirstDown(requireUnconsumed = false)
-                    var totalDx = 0f
-                    var totalDy = 0f
-                    var lockedHorizontal = false
-                    var lockedVertical = false
-                    val startProgress = progress.value
+    Column(modifier = Modifier.fillMaxWidth()) {
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxWidth()
+                .pointerInput(wordItem.id, true) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        var totalDx = 0f
+                        var totalDy = 0f
+                        var lockedHorizontal = false
+                        var lockedVertical = false
+                        val startProgress = progress.value
 
-                    try {
-                        while (true) {
-                            val event = awaitPointerEvent()
-                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                            if (!change.pressed) break
+                        try {
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                if (!change.pressed) break
 
-                            val delta = change.positionChange()
-                            totalDx += delta.x
-                            totalDy += delta.y
+                                val delta = change.positionChange()
+                                totalDx += delta.x
+                                totalDy += delta.y
 
-                            if (!lockedHorizontal && !lockedVertical) {
-                                if (abs(totalDx) > touchSlopPx || abs(totalDy) > touchSlopPx) {
-                                    val wantsHorizontal = abs(totalDx) > abs(totalDy) * 1.15f
-                                    // 收起态仅响应从右往左滑(dx < 0)；展开态响应从左往右滑(dx > 0)
-                                    val validDir = if (startProgress < 0.5f) totalDx < 0f else totalDx > 0f
-                                    if (wantsHorizontal && validDir) {
-                                        lockedHorizontal = true
-                                        isDragging = true
-                                    } else {
-                                        lockedVertical = true
+                                if (!lockedHorizontal && !lockedVertical) {
+                                    if (abs(totalDx) > touchSlopPx || abs(totalDy) > touchSlopPx) {
+                                        val wantsHorizontal = abs(totalDx) > abs(totalDy) * 1.15f
+                                        val validDir = if (startProgress < 0.5f) totalDx < 0f else totalDx > 0f
+                                        if (wantsHorizontal && validDir) {
+                                            lockedHorizontal = true
+                                            isDragging = true
+                                        } else {
+                                            lockedVertical = true
+                                        }
                                     }
                                 }
-                            }
 
+                                if (lockedHorizontal) {
+                                    change.consume()
+                                    val nextP = (startProgress - totalDx / dragDistancePx).coerceIn(0f, 1f)
+                                    scope.launch { progress.snapTo(nextP) }
+                                }
+                            }
+                        } finally {
                             if (lockedHorizontal) {
-                                change.consume()
-                                val nextP = (startProgress - totalDx / dragDistancePx).coerceIn(0f, 1f)
-                                scope.launch { progress.snapTo(nextP) }
-                            }
-                        }
-                    } finally {
-                        if (lockedHorizontal) {
-                            isDragging = false
-                            val cur = progress.value
-                            val targetOpen = if (startProgress < 0.5f) {
-                                cur >= 0.22f || totalDx <= -quickFlickPx
-                            } else {
-                                !(cur <= 0.78f || totalDx >= quickFlickPx)
-                            }
-                            if (targetOpen != isExpanded) {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onExpandedChange(targetOpen)
-                            }
-                            scope.launch {
-                                progress.animateTo(
-                                    targetValue = if (targetOpen) 1f else 0f,
-                                    animationSpec = expandSpring
-                                )
+                                isDragging = false
+                                val cur = progress.value
+                                val targetOpen = if (startProgress < 0.5f) {
+                                    cur >= 0.22f || totalDx <= -quickFlickPx
+                                } else {
+                                    !(cur <= 0.78f || totalDx >= quickFlickPx)
+                                }
+                                if (targetOpen != isExpanded) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onExpandedChange(targetOpen)
+                                }
+                                scope.launch {
+                                    progress.animateTo(
+                                        targetValue = if (targetOpen) 1f else 0f,
+                                        animationSpec = expandSpring
+                                    )
+                                }
                             }
                         }
                     }
                 }
-            }
-    ) {
-        val rawP = progress.value
-        val p = rawP.coerceIn(0f, 1f)
-        val fullW = maxWidth
+        ) {
+            val rawP = progress.value
+            val p = rawP.coerceIn(0f, 1f)
+            // 收回弹簧略微过冲 (< 0) 时，化作文字原地轻盈弹起，绝不推动橙色边向右
+            val collapsePop = (-rawP).coerceIn(0f, 0.08f)
+            val isFullyRested = !isDragging && !progress.isRunning && rawP in -0.002f..0.002f
+            val fullW = maxWidth
 
-        if (p <= 0.004f) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .onSizeChanged { sz ->
-                        if (sz.height > 0) {
-                            measuredCollapsedHeightDp = with(density) { sz.height.toDp() }.coerceIn(64.dp, 130.dp)
-                        }
-                    }
-            ) {
-                normalContent()
-            }
-        } else {
-            val padH = 16.dp
-            val padV = lerp(0.dp, 12.dp, p)
-            val gap = lerp(0.dp, 12.dp, p)
-            val contentW = (fullW - padH * 2).coerceAtLeast(240.dp)
-            val rightTargetW = (contentW - gap) * 0.65f
-            val targetExpandedH = (rightTargetW * 9f / 16f).coerceIn(134.dp, 168.dp)
-
-            val currentRightW = (rightTargetW * p).coerceAtLeast(0.dp)
-            val currentLeftW = (contentW - currentRightW - gap * p).coerceAtLeast(92.dp)
-            val currentHeight = lerp(measuredCollapsedHeightDp, targetExpandedH, p)
-
-            Column(modifier = Modifier.fillMaxWidth()) {
-                Row(
+            if (isFullyRested) {
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = padH, vertical = padV)
-                        .height(currentHeight),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    // 1. 左侧：完全沿用原版词表风格，仅紧凑缩小字号（零粉框、零橙框、零绿框、零背景卡片）
-                    Box(
-                        modifier = Modifier
-                            .width(currentLeftW)
-                            .fillMaxHeight()
-                            .combinedClickable(
-                                onClick = onSpeakWord,
-                                onDoubleClick = onOpenDetail
-                            ),
-                        contentAlignment = Alignment.CenterStart
-                    ) {
-                        val normalFade = (1f - p * 3.4f).coerceIn(0f, 1f)
-                        if (normalFade > 0.01f) {
-                            Box(modifier = Modifier.graphicsLayer { alpha = normalFade }) {
-                                normalContent()
+                        .onSizeChanged { sz ->
+                            if (sz.height > 0) {
+                                measuredCollapsedHeightDp = with(density) { sz.height.toDp() }.coerceIn(64.dp, 130.dp)
                             }
                         }
-
-                        val compactAlpha = ((p - 0.14f) / 0.42f).coerceIn(0f, 1f)
-                        if (compactAlpha > 0.01f) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .graphicsLayer {
-                                        alpha = compactAlpha
-                                        val sc = 0.96f + 0.04f * compactAlpha
-                                        scaleX = sc
-                                        scaleY = sc
-                                    },
-                                verticalArrangement = Arrangement.spacedBy(5.dp)
-                            ) {
-                                Text(
-                                    text = wordItem.word.trim(),
-                                    color = if (isPlaying) goldColor else inkPrimary,
-                                    fontSize = if (wordItem.word.length > 11) 13.sp else 15.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    lineHeight = 18.sp,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
+                        .drawBehind {
+                            if (isSelectedAnchor) {
+                                drawRect(
+                                    color = goldColor,
+                                    topLeft = Offset.Zero,
+                                    size = Size(2.dp.toPx(), size.height)
                                 )
+                            }
+                        }
+                ) {
+                    normalContent()
+                }
+            } else {
+                val baseStartPad = if (isSelectedAnchor) 14.dp else 16.dp
+                val endPad = 16.dp
+                val leftStartPad = lerp(baseStartPad, 12.dp, p)
+                val padV = lerp(0.dp, 12.dp, p)
+                val gap = lerp(0.dp, 12.dp, p)
 
-                                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                    posSegments.take(3).forEach { seg ->
-                                        if (seg.pos.isNotBlank() || seg.meaning.isNotBlank()) {
-                                            FlowRow(
-                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                                verticalArrangement = Arrangement.spacedBy(2.dp)
-                                            ) {
-                                                if (seg.pos.isNotBlank()) {
-                                                    seg.pos.split("/").filter { it.isNotBlank() }.take(2).forEach { tag ->
-                                                        val (pillBg, pillFg) = resolveCompactPosPillColors(tag, isDark)
-                                                        Box(
-                                                            modifier = Modifier
-                                                                .align(Alignment.CenterVertically)
-                                                                .clip(RoundedCornerShape(3.5.dp))
-                                                                .background(pillBg)
-                                                                .padding(horizontal = 4.dp, vertical = 0.5.dp)
-                                                        ) {
-                                                            Text(
-                                                                text = tag,
-                                                                fontFamily = FontFamily.Monospace,
-                                                                color = pillFg,
-                                                                fontSize = 9.5.sp,
-                                                                fontWeight = FontWeight.SemiBold,
-                                                                maxLines = 1
-                                                            )
+                val contentW = (fullW - leftStartPad - endPad).coerceAtLeast(240.dp)
+                val rightTargetW = (contentW - gap) * 0.65f
+                val targetExpandedH = (rightTargetW * 9f / 16f).coerceIn(134.dp, 168.dp)
+
+                val currentRightW = (rightTargetW * p).coerceAtLeast(0.dp)
+                val currentLeftW = (contentW - currentRightW - gap * p).coerceAtLeast(92.dp)
+                val currentHeight = lerp(measuredCollapsedHeightDp, targetExpandedH, p)
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(currentHeight),
+                    contentAlignment = Alignment.CenterStart
+                ) {
+                    // 层 1（底层全宽）：normalContent 始终在 x = 0.dp 处，绝不包进 16.dp padding；
+                    // 以最左边缘(0f, 0.5f)为轴心向左压扁并淡出，收回时带微弹性弹起
+                    val normalFade = (1f - p * 3.0f).coerceIn(0f, 1f)
+                    if (normalFade > 0.01f) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .graphicsLayer {
+                                    transformOrigin = TransformOrigin(0f, 0.5f)
+                                    translationX = -p * 10.dp.toPx()
+                                    scaleX = 1f - 0.12f * p + collapsePop * 0.35f
+                                    scaleY = 1f + collapsePop * 0.18f
+                                    alpha = normalFade
+                                }
+                        ) {
+                            normalContent()
+                        }
+                    }
+
+                    // 层 2（展开态前景）：左侧紧凑文字（左对齐原位并微向左收）+ 右侧无框高清大图
+                    Row(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(start = leftStartPad, end = endPad, top = padV, bottom = padV),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .width(currentLeftW)
+                                .fillMaxHeight()
+                                .combinedClickable(
+                                    onClick = onSpeakWord,
+                                    onDoubleClick = onOpenDetail
+                                ),
+                            contentAlignment = Alignment.CenterStart
+                        ) {
+                            val compactAlpha = ((p - 0.14f) / 0.42f).coerceIn(0f, 1f)
+                            if (compactAlpha > 0.01f) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .graphicsLayer {
+                                            transformOrigin = TransformOrigin(0f, 0.5f)
+                                            alpha = compactAlpha
+                                            val scX = 0.90f + 0.10f * rawP.coerceIn(0f, 1.03f)
+                                            scaleX = scX
+                                            scaleY = 0.96f + 0.04f * compactAlpha
+                                        },
+                                    verticalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Text(
+                                        text = wordItem.word.trim(),
+                                        color = if (isPlaying) goldColor else inkPrimary,
+                                        fontSize = if (wordItem.word.length > 11) 13.sp else 15.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        lineHeight = 18.sp,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+
+                                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                        posSegments.take(3).forEach { seg ->
+                                            if (seg.pos.isNotBlank() || seg.meaning.isNotBlank()) {
+                                                FlowRow(
+                                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                                ) {
+                                                    if (seg.pos.isNotBlank()) {
+                                                        seg.pos.split("/").filter { it.isNotBlank() }.take(2).forEach { tag ->
+                                                            val (pillBg, pillFg) = resolveCompactPosPillColors(tag, isDark)
+                                                            Box(
+                                                                modifier = Modifier
+                                                                    .align(Alignment.CenterVertically)
+                                                                    .clip(RoundedCornerShape(3.5.dp))
+                                                                    .background(pillBg)
+                                                                    .padding(horizontal = 4.dp, vertical = 0.5.dp)
+                                                            ) {
+                                                                Text(
+                                                                    text = tag,
+                                                                    fontFamily = FontFamily.Monospace,
+                                                                    color = pillFg,
+                                                                    fontSize = 9.5.sp,
+                                                                    fontWeight = FontWeight.SemiBold,
+                                                                    maxLines = 1
+                                                                )
+                                                            }
                                                         }
                                                     }
-                                                }
-                                                if (seg.meaning.isNotBlank()) {
-                                                    Text(
-                                                        text = seg.meaning,
-                                                        color = inkSecondary,
-                                                        fontSize = 11.5.sp,
-                                                        lineHeight = 15.5.sp,
-                                                        maxLines = 3,
-                                                        overflow = TextOverflow.Ellipsis
-                                                    )
+                                                    if (seg.meaning.isNotBlank()) {
+                                                        Text(
+                                                            text = seg.meaning,
+                                                            color = inkSecondary,
+                                                            fontSize = 11.5.sp,
+                                                            lineHeight = 15.5.sp,
+                                                            maxLines = 3,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                    }
                                                 }
                                             }
                                         }
@@ -415,54 +477,71 @@ fun SwipeableWordVisualRow(
                                 }
                             }
                         }
-                    }
 
-                    if (gap * p > 0.5.dp) {
-                        Spacer(modifier = Modifier.width(gap * p))
-                    }
+                        if (gap * p > 0.5.dp) {
+                            Spacer(modifier = Modifier.width(gap * p))
+                        }
 
-                    // 2. 右侧：纯粹无边框圆角高清图（零黑框、零灰框、零右上角遮挡按钮；点图全屏放大，右滑收回）
-                    if (currentRightW > 2.dp) {
-                        val bmp = loadedBitmap
-                        Box(
-                            modifier = Modifier
-                                .width(currentRightW)
-                                .fillMaxHeight()
-                                .graphicsLayer {
-                                    val sc = 0.90f + 0.10f * rawP.coerceIn(0f, 1.03f)
-                                    scaleX = sc
-                                    scaleY = sc
-                                    translationX = (1f - p) * 24.dp.toPx()
-                                    alpha = (p * 1.45f).coerceIn(0f, 1f)
+                        if (currentRightW > 2.dp) {
+                            val bmp = loadedBitmap
+                            Box(
+                                modifier = Modifier
+                                    .width(currentRightW)
+                                    .fillMaxHeight()
+                                    .graphicsLayer {
+                                        val sc = 0.90f + 0.10f * rawP.coerceIn(0f, 1.03f)
+                                        scaleX = sc
+                                        scaleY = sc
+                                        translationX = (1f - p) * 24.dp.toPx()
+                                        alpha = (p * 1.45f).coerceIn(0f, 1f)
+                                    }
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(imagePlaceholderBg)
+                                    .clickable(enabled = bmp != null) {
+                                        bmp?.let { onPreviewFullScreen(it, loadedEntry?.visualId ?: wordItem.word) }
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (bmp != null) {
+                                    Image(
+                                        bitmap = bmp.asImageBitmap(),
+                                        contentDescription = "${wordItem.word} 视觉图解",
+                                        contentScale = ContentScale.Crop,
+                                        filterQuality = FilterQuality.High,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                } else if (isLoadingImg) {
+                                    CircularProgressIndicator(
+                                        color = goldColor,
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier.size(18.dp)
+                                    )
                                 }
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(imagePlaceholderBg)
-                                .clickable(enabled = bmp != null) {
-                                    bmp?.let { onPreviewFullScreen(it, loadedEntry?.visualId ?: wordItem.word) }
-                                },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            if (bmp != null) {
-                                Image(
-                                    bitmap = bmp.asImageBitmap(),
-                                    contentDescription = "${wordItem.word} 视觉图解",
-                                    contentScale = ContentScale.Crop,
-                                    filterQuality = FilterQuality.High,
-                                    modifier = Modifier.fillMaxSize()
-                                )
-                            } else if (isLoadingImg) {
-                                CircularProgressIndicator(
-                                    color = goldColor,
-                                    strokeWidth = 2.dp,
-                                    modifier = Modifier.size(18.dp)
-                                )
                             }
                         }
                     }
+
+                    // 层 3（最左边缘锚点橙条）：永远钉在 x <= 0.dp，向左压入左壁、收回时从左侧丝滑复位，绝不向右拱
+                    if (isSelectedAnchor) {
+                        val stripeAlpha = (1f - p * 1.25f).coerceIn(0f, 1f)
+                        if (stripeAlpha > 0.01f) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.CenterStart)
+                                    .width(2.dp)
+                                    .fillMaxHeight()
+                                    .graphicsLayer {
+                                        translationX = -p * 3.dp.toPx()
+                                        alpha = stripeAlpha
+                                    }
+                                    .background(goldColor)
+                            )
+                        }
+                    }
                 }
-                HorizontalDivider(thickness = 1.dp, color = borderColor)
             }
         }
+        HorizontalDivider(thickness = 1.dp, color = borderColor)
     }
 }
 

@@ -1512,6 +1512,7 @@ fun WordListScreen(
                             wordItem = wordItem,
                             hasVisual = wordHasVisual,
                             isExpanded = isVisualExpanded,
+                            isSelectedAnchor = selectedAnchorWordId == wordItem.id,
                             isDark = palette.isDark,
                             isPlaying = playingWordId == wordItem.id,
                             inkPrimary = palette.inkPrimary,
@@ -1591,7 +1592,9 @@ fun WordListScreen(
                                         playingWordId = null
                                         openDict(wordItem.word.trim())
                                     }
-                                }
+                                },
+                                showAnchorStripe = false,
+                                showDivider = false
                             )
                         }
                     }
@@ -3075,7 +3078,9 @@ private fun MinimalDictionaryRow(
     onTogglePeek: () -> Unit,
     onSpeakerClick: () -> Unit,
     onLongClick: () -> Unit,
-    onDoubleClick: (() -> Unit)? = null
+    onDoubleClick: (() -> Unit)? = null,
+    showAnchorStripe: Boolean = true,
+    showDivider: Boolean = true
 ) {
     val flashBg by animateColorAsState(
         targetValue = if (isFlashingLocate) palette.goldTint else Color.Transparent,
@@ -3118,7 +3123,7 @@ private fun MinimalDictionaryRow(
                 onLongClick = onLongClick,
                 onDoubleClick = onDoubleClick
             )
-            .drawAnchorStripe(isActive = isSelectedAnchor, stripeColor = palette.gold)
+            .drawAnchorStripe(isActive = isSelectedAnchor && showAnchorStripe, stripeColor = palette.gold)
             .padding(
                 start = if (isSelectedAnchor) 14.dp else 16.dp,
                 end = 16.dp,
@@ -3327,7 +3332,9 @@ private fun MinimalDictionaryRow(
             }
         }
     }
-    HorizontalDivider(thickness = 1.dp, color = palette.border)
+    if (showDivider) {
+        HorizontalDivider(thickness = 1.dp, color = palette.border)
+    }
 }
 
 private fun Modifier.drawAnchorStripe(isActive: Boolean, stripeColor: Color): Modifier {
