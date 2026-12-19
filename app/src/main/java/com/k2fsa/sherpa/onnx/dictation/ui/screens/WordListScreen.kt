@@ -119,7 +119,6 @@ import com.k2fsa.sherpa.onnx.dictation.repository.WordVisualRepository
 import com.k2fsa.sherpa.onnx.dictation.repository.WordbookRepository
 import com.k2fsa.sherpa.onnx.dictation.ui.components.SharedVisualZoomDialog
 import com.k2fsa.sherpa.onnx.dictation.ui.components.SwipeableWordVisualRow
-import com.k2fsa.sherpa.onnx.dictation.ui.components.WordHasVisualBadge
 import com.k2fsa.sherpa.onnx.dictation.ui.theme.LocalAppColors
 import java.io.BufferedWriter
 import java.io.OutputStreamWriter
@@ -1515,6 +1514,8 @@ fun WordListScreen(
                             isExpanded = isVisualExpanded,
                             isDark = palette.isDark,
                             isPlaying = playingWordId == wordItem.id,
+                            inkPrimary = palette.inkPrimary,
+                            inkSecondary = palette.inkSecondary,
                             borderColor = palette.border,
                             goldColor = palette.gold,
                             onExpandedChange = { open ->
@@ -1590,14 +1591,6 @@ fun WordListScreen(
                                         playingWordId = null
                                         openDict(wordItem.word.trim())
                                     }
-                                },
-                                hasVisual = wordHasVisual,
-                                onQuickToggleVisual = if (wordHasVisual) {
-                                    {
-                                        expandedVisualWordId = if (expandedVisualWordId == wordItem.id) null else wordItem.id
-                                    }
-                                } else {
-                                    null
                                 }
                             )
                         }
@@ -3082,9 +3075,7 @@ private fun MinimalDictionaryRow(
     onTogglePeek: () -> Unit,
     onSpeakerClick: () -> Unit,
     onLongClick: () -> Unit,
-    onDoubleClick: (() -> Unit)? = null,
-    hasVisual: Boolean = false,
-    onQuickToggleVisual: (() -> Unit)? = null
+    onDoubleClick: (() -> Unit)? = null
 ) {
     val flashBg by animateColorAsState(
         targetValue = if (isFlashingLocate) palette.goldTint else Color.Transparent,
@@ -3288,19 +3279,11 @@ private fun MinimalDictionaryRow(
             }
         }
 
-        // Right Rail: 可选「‹ 图」微章 + 2 点连对圆点 + 32.dp 喇叭 / 3-bar 声波按钮
+        // Right Rail: 2 点连对圆点 + 32.dp 喇叭 / 3-bar 声波按钮
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            if (hasVisual && onQuickToggleVisual != null) {
-                WordHasVisualBadge(
-                    goldColor = palette.gold,
-                    goldTint = palette.goldTint,
-                    goldBorder = palette.goldBorder,
-                    onClick = onQuickToggleVisual
-                )
-            }
             Row(
                 horizontalArrangement = Arrangement.spacedBy(3.5.dp),
                 verticalAlignment = Alignment.CenterVertically
