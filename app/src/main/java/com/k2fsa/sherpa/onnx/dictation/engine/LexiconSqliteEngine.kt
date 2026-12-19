@@ -344,7 +344,6 @@ object LexiconSqliteEngine {
                     mean_cnt INTEGER DEFAULT -1,
                     blank_cnt INTEGER DEFAULT -1,
                     tail_err_rate REAL DEFAULT -1.0,
-                    calib_note TEXT DEFAULT '-',
                     ordered_words_json TEXT DEFAULT '[]',
                     is_graded INTEGER DEFAULT 0,
                     is_completed INTEGER DEFAULT 0

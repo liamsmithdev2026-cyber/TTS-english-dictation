@@ -3,15 +3,14 @@ package com.k2fsa.sherpa.onnx.dictation.engine
 import android.content.Context
 import com.k2fsa.sherpa.onnx.dictation.model.WordItem
 import com.k2fsa.sherpa.onnx.dictation.repository.DailyStudyLogRepository
-import com.k2fsa.sherpa.onnx.dictation.repository.ErrorEventEntity
 import com.k2fsa.sherpa.onnx.dictation.repository.ReadingMistakeRepository
-import com.k2fsa.sherpa.onnx.dictation.repository.StudySessionEntity
 import com.k2fsa.sherpa.onnx.dictation.repository.StudyTelemetryConstants
 import com.k2fsa.sherpa.onnx.dictation.repository.StudyTelemetryRepository
 import com.k2fsa.sherpa.onnx.dictation.repository.WordbookRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -19,6 +18,7 @@ import kotlin.math.roundToInt
 data class StudyReportExportResult(
     val fileName: String,
     val content: String,
+    val selectedDaysCount: Int,
     val sessionCount: Int,
     val errorLogCount: Int,
     val activeDays: Int,
@@ -36,7 +36,8 @@ data class StudyReportExportResult(
 
 /**
  * Antigravity 英语听写 App 学习日志与效率推断导出引擎（v2.0 竖线规范）
- * 严格遵循 UTF-8 无 BOM、\n 换行、半角 '|' 分隔、固定 6 区块列数 2 / 12 / 22 / 12 / 8 / 8、无 null/NaN/Infinity/空列。
+ * 严格遵循 UTF-8 无 BOM、\n 换行、半角 '|' 分隔、固定 6 区块列数 2 / 12 / 22 / 12 / 8 / 8、
+ * 零手动情绪校准、无 null/NaN/Infinity/空列，且 active_days 与 streak_days 严格同源同窗口计算。
  */
 object StudyReportExporter {
 
@@ -77,21 +78,105 @@ object StudyReportExporter {
 
     private fun fmtIntOrDash(v: Int): String = if (v < 0) "-" else v.toString()
 
+    private fun dayIndexUtc8(dateStr: String): Long? {
+        val sdf = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+        val ts = runCatching { sdf.parse(dateStr)?.time }.getOrNull() ?: return null
+        return (ts + 28_800_000L) / 86_400_000L
+    }
+
+    private fun computeMaxConsecutiveDays(sortedActiveDates: Collection<String>): Int {
+        if (sortedActiveDates.isEmpty()) return 0
+        var best = 0
+        var cur = 0
+        var prevDayIndex: Long? = null
+        for (dStr in sortedActiveDates) {
+            val dayIdx = dayIndexUtc8(dStr) ?: continue
+            cur = if (prevDayIndex != null && dayIdx == prevDayIndex + 1L) cur + 1 else 1
+            if (cur > best) best = cur
+            prevDayIndex = dayIdx
+        }
+        return best
+    }
+
+    private fun expandDateRange(startDateStr: String, endDateStr: String): Set<String> {
+        val sdf = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+        val safeStart = if (startDateStr <= endDateStr) startDateStr else endDateStr
+        val safeEnd = if (startDateStr <= endDateStr) endDateStr else startDateStr
+        val startDate = runCatching { sdf.parse(safeStart) }.getOrNull() ?: return setOf(safeStart)
+        val endDate = runCatching { sdf.parse(safeEnd) }.getOrNull() ?: return setOf(safeStart, safeEnd)
+        val cal = Calendar.getInstance()
+        cal.time = startDate
+        val out = LinkedHashSet<String>()
+        var guard = 0
+        while (!cal.time.after(endDate) && guard < 400) {
+            out.add(sdf.format(cal.time))
+            cal.add(Calendar.DAY_OF_YEAR, 1)
+            guard += 1
+        }
+        if (out.isEmpty()) out.add(safeStart)
+        return out
+    }
+
+    private fun unitLabelOf(word: WordItem, chapters: List<com.k2fsa.sherpa.onnx.dictation.model.ChapterInfo>): String {
+        if (chapters.isEmpty()) return "-"
+        val idx = chapters.indexOfFirst {
+            it.id == word.chapterId || (word.chapterName.isNotBlank() && it.name.trim() == word.chapterName.trim())
+        }
+        return if (idx >= 0) WordbookRepository.formatUnitShortLabel(chapters, idx) else "-"
+    }
+
+    /**
+     * 兼容闭区间重载：内部展开为离散日期集合后委托核心生成逻辑
+     */
     suspend fun generateReport(
         context: Context,
         repository: WordbookRepository,
         startDateStr: String,
         endDateStr: String
+    ): StudyReportExportResult {
+        return generateReport(
+            context = context,
+            repository = repository,
+            selectedDates = expandDateRange(startDateStr, endDateStr)
+        )
+    }
+
+    /**
+     * 核心导出方法：支持任意连续或非连续的离散日期集合
+     */
+    suspend fun generateReport(
+        context: Context,
+        repository: WordbookRepository,
+        selectedDates: Set<String>
     ): StudyReportExportResult = withContext(Dispatchers.IO) {
-        val safeStart = if (startDateStr <= endDateStr) startDateStr else endDateStr
-        val safeEnd = if (startDateStr <= endDateStr) endDateStr else startDateStr
-        val fileName = if (safeStart == safeEnd) {
-            "study_report_${safeStart}.txt"
+        val sortedDates = selectedDates
+            .map { it.trim() }
+            .filter { it.length == 10 }
+            .distinct()
+            .sorted()
+            .ifEmpty { listOf(StudyTelemetryRepository.formatDateStr(System.currentTimeMillis())) }
+        val dateSet = sortedDates.toSet()
+        val safeStart = sortedDates.first()
+        val safeEnd = sortedDates.last()
+
+        val startDayIdx = dayIndexUtc8(safeStart)
+        val endDayIdx = dayIndexUtc8(safeEnd)
+        val isContiguousRange = startDayIdx != null && endDayIdx != null &&
+            ((endDayIdx - startDayIdx) + 1L) == sortedDates.size.toLong()
+
+        val fileName = when {
+            sortedDates.size == 1 -> "study_report_${safeStart}.txt"
+            isContiguousRange -> "study_report_${safeStart}_to_${safeEnd}.txt"
+            else -> "study_report_${safeStart}_to_${safeEnd}_${sortedDates.size}d.txt"
+        }
+        val periodValue = if (sortedDates.size == 1 || isContiguousRange) {
+            "$safeStart ~ $safeEnd"
         } else {
-            "study_report_${safeStart}_to_${safeEnd}.txt"
+            sortedDates.joinToString(",")
         }
 
         val currentWb = repository.currentWordbookFlow.value
+        val activeChapters = currentWb?.chapters.orEmpty()
         val bookTitle = sanitize(currentWb?.title ?: "未选择词书")
         val currentWords = if (currentWb != null) repository.getWords(currentWb.id) else emptyList()
         val globalReadingWords = repository.getAllGlobalReadingWords()
@@ -103,27 +188,29 @@ object StudyReportExporter {
             "0/0 (0.0%)"
         }
 
-        val sessions = StudyTelemetryRepository.querySessionsInRange(context, safeStart, safeEnd)
-        val errorEvents = StudyTelemetryRepository.queryRecentErrorEvents(context, safeStart, safeEnd, limit = 200)
+        val sessions = StudyTelemetryRepository.querySessionsForDates(context, dateSet)
+        val errorEvents = StudyTelemetryRepository.queryRecentErrorEventsForDates(context, dateSet, limit = 200)
         val wordTelemetry = StudyTelemetryRepository.queryAllWordTelemetry(context)
         val backlogSnapshots = StudyTelemetryRepository.queryBacklogSnapshots(context, safeStart, safeEnd)
+            .filterKeys { it in dateSet }
         val dailyLogs = DailyStudyLogRepository.getLogsForDateRange(context, safeStart, safeEnd)
-        val streakDays = DailyStudyLogRepository.getConsecutiveStreakDays(context)
+            .filterKeys { it in dateSet }
         val (pendingWNow, pendingRNow) = StudyTelemetryRepository.queryPendingBacklog(
             context = context,
             repository = repository,
             updateSnapshot = true
         )
 
-        // 活跃日集合：来自会话或 daily_study_logs 中有时长/词数的自然日
+        // 活跃日集合与连学天数严格基于同一已选日期窗口 dateSet 和同一数据源（study_sessions ∪ daily_study_logs）
         val activeDateSet = sortedSetOf<String>()
-        sessions.forEach { activeDateSet.add(it.dateStr) }
+        sessions.forEach { if (it.dateStr in dateSet) activeDateSet.add(it.dateStr) }
         dailyLogs.forEach { (dStr, log) ->
-            if (log.totalCount > 0 || log.studySeconds > 0) {
+            if (dStr in dateSet && (log.totalCount > 0 || log.studySeconds > 0)) {
                 activeDateSet.add(dStr)
             }
         }
         val activeDays = activeDateSet.size
+        val streakDays = computeMaxConsecutiveDays(activeDateSet)
 
         // 总学习时长：按自然日取 max(daily_study_logs, 当日会话时长之和)
         val sessionMinutesByDate = sessions.groupBy { it.dateStr }.mapValues { (_, list) ->
@@ -164,12 +251,13 @@ object StudyReportExporter {
         sb.append("// ========================================================\n")
         sb.append("// STUDY_REPORT v2.0 | Antigravity 英语听写客观行为导出\n")
         sb.append("// 导出时间: ").append(nowExportStr).append('\n')
-        sb.append("// 导出范围: ").append(safeStart).append(" ~ ").append(safeEnd).append('\n')
+        sb.append("// 导出范围: ").append(periodValue).append('\n')
         sb.append("// ========================================================\n")
 
         // 区块 1: REPORT_META (2 列)
         sb.append("// ===== REPORT_META =====\n")
-        sb.append("period|").append(safeStart).append(" ~ ").append(safeEnd).append('\n')
+        sb.append("// 键|值\n")
+        sb.append("period|").append(periodValue).append('\n')
         sb.append("book|").append(bookTitle).append('\n')
         sb.append("active_days|").append(activeDays).append('\n')
         sb.append("streak_days|").append(streakDays).append('\n')
@@ -185,7 +273,9 @@ object StudyReportExporter {
 
         // 区块 2: DAILY_SUMMARY (12 列)
         sb.append("// ===== DAILY_SUMMARY =====\n")
+        sb.append("// 日期|总时长min|W完成组数|W通过率|W终检通过率|R完成组数|R通过率|当日打回W|当日打回R|积压待终检W|积压R|当日新标熟总数\n")
         val sessionsByDate = sessions.groupBy { it.dateStr }
+        val todayDateStr = StudyTelemetryRepository.formatDateStr(System.currentTimeMillis())
         for (d in activeDateSet) {
             val daySess = sessionsByDate[d].orEmpty()
             val dayW = daySess.filter { it.track == StudyTelemetryConstants.TRACK_W }
@@ -201,8 +291,8 @@ object StudyReportExporter {
             val dayRequeueW = dayWGraded.sumOf { it.requeueCnt.coerceAtLeast(0) }
             val dayRequeueR = dayRGraded.sumOf { it.requeueCnt.coerceAtLeast(0) }
             val snap = backlogSnapshots[d]
-            val dayPendingW = snap?.pendingWCount ?: if (d == StudyTelemetryRepository.formatDateStr(System.currentTimeMillis())) pendingWNow else 0
-            val dayPendingR = snap?.pendingRCount ?: if (d == StudyTelemetryRepository.formatDateStr(System.currentTimeMillis())) pendingRNow else 0
+            val dayPendingW = snap?.pendingWCount ?: if (d == todayDateStr) pendingWNow else 0
+            val dayPendingR = snap?.pendingRCount ?: if (d == todayDateStr) pendingRNow else 0
             val dayNewMastered = daySess.sumOf { it.newlyMasteredCnt.coerceAtLeast(0) }
 
             sb.append(
@@ -223,10 +313,13 @@ object StudyReportExporter {
             ).append('\n')
         }
 
-        // 区块 3: SESSION_LOG (22 列)
+        // 区块 3: SESSION_LOG (严格 22 列，零 ;calib=)
         sb.append("// ===== SESSION_LOG =====\n")
+        sb.append("// 开始时间|结束时间|轨道|路径|阶段|交互模态|单元范围|词数|耗时min|每词秒数|通过数|通过率|打回数|本组平均词长|距上组间隔min|开练前积压数|语速|重播次数|暂停次数|中位RTms|P90RTms|行为指纹\n")
         for (s in sessions) {
             val durMin = fmtDurationMin(s.startTs, s.endTs)
+            val totalSec = if (s.endTs > s.startTs) (s.endTs - s.startTs) / 1000.0 else (durMin * 60.0)
+            val secPerWord = if (s.batchSize > 0) fmtFloat2(totalSec / s.batchSize.toDouble()) else "-"
             val passStr = if (s.isGraded && s.passCnt >= 0) s.passCnt.toString() else "-"
             val reqStr = if (s.isGraded && s.requeueCnt >= 0) s.requeueCnt.toString() else "-"
             val passRateStr = if (s.isGraded && s.passCnt >= 0) {
@@ -241,26 +334,22 @@ object StudyReportExporter {
             } else {
                 "spell=${fmtIntOrDash(s.spellCnt)};pos=${fmtIntOrDash(s.posCnt)};mean=${fmtIntOrDash(s.meanCnt)};blank=${fmtIntOrDash(s.blankCnt)};tail=$tailStr"
             }
-            val extra = if (s.calibNote.isNotBlank() && s.calibNote != "-") {
-                "$extraBase;calib=${sanitize(s.calibNote)}"
-            } else {
-                extraBase
-            }
 
             sb.append(
                 listOf(
                     fmtDateTime(s.startTs),
-                    durMin.toString(),
+                    fmtDateTime(if (s.endTs > 0L) s.endTs else s.startTs + durMin * 60_000L),
                     sanitize(s.track),
                     sanitize(s.route),
                     sanitize(s.stage),
                     sanitize(s.modality),
                     sanitize(s.unitRange),
                     s.batchSize.toString(),
+                    durMin.toString(),
+                    secPerWord,
                     passStr,
-                    reqStr,
                     passRateStr,
-                    s.newlyMasteredCnt.coerceAtLeast(0).toString(),
+                    reqStr,
                     fmtFloat2(s.avgWordLen),
                     fmtIntOrDash(s.gapSinceLastMin),
                     s.pendingBefore.coerceAtLeast(0).toString(),
@@ -269,21 +358,21 @@ object StudyReportExporter {
                     s.pauseCnt.coerceAtLeast(0).toString(),
                     fmtIntOrDash(s.rtMedianMs),
                     fmtIntOrDash(s.rtP90Ms),
-                    sanitize(s.wordbookTitle.ifBlank { bookTitle }),
-                    extra
+                    extraBase
                 ).joinToString("|")
             ).append('\n')
         }
 
-        // 区块 4: TRACK_W_STATS (12 列)
+        // 区块 4: TRACK_W_STATS (严格 12 列)
         sb.append("// ===== TRACK_W_STATS =====\n")
+        sb.append("// 英文|单元|最近路径|作答总次数|通过次数|终检打回数|拼写错|词性错|词义错|留空|最近错误快照|当前状态\n")
         val wWordsForExport = currentWords
             .filter { DualTrackQuizEngine.effectiveTrack(it) == DualTrackQuizEngine.TRACK_WRITE }
             .filter { w ->
                 val wl = w.word.trim().lowercase(Locale.US)
                 val tel = wordTelemetry[wl]
-                val practicedInRange = tel != null && tel.lastActiveDate in safeStart..safeEnd
-                val studiedInRange = w.lastStudiedTime > 0L && StudyTelemetryRepository.formatDateStr(w.lastStudiedTime) in safeStart..safeEnd
+                val practicedInRange = tel != null && tel.lastActiveDate in dateSet
+                val studiedInRange = w.lastStudiedTime > 0L && StudyTelemetryRepository.formatDateStr(w.lastStudiedTime) in dateSet
                 val isRequeueNow = w.studyStatus != 3 && (w.isInFinalCheck || w.hadMistake || w.wordErrorCount > 0 || w.errorCount > 0)
                 practicedInRange || studiedInRange || isRequeueNow
             }
@@ -292,6 +381,7 @@ object StudyReportExporter {
         for (w in wWordsForExport) {
             val wl = w.word.trim().lowercase(Locale.US)
             val tel = wordTelemetry[wl]
+            val unitLabel = sanitize(unitLabelOf(w, activeChapters))
             val statusStr = when {
                 w.studyStatus == 3 -> StudyTelemetryConstants.STATUS_MASTERED
                 w.isInFinalCheck || w.hadMistake || w.wordErrorCount > 0 || w.errorCount > 0 -> StudyTelemetryConstants.STATUS_REQUEUE
@@ -308,16 +398,11 @@ object StudyReportExporter {
             val snapPos = sanitize(w.lastWrongPos)
             val snapMean = sanitize(w.lastWrongMeaning)
             val errSnap = "$snapSpell / $snapPos / $snapMean"
-            val lastDate = when {
-                tel != null && tel.lastActiveDate.isNotBlank() -> tel.lastActiveDate
-                w.lastStudiedTime > 0L -> StudyTelemetryRepository.formatDateStr(w.lastStudiedTime)
-                else -> "-"
-            }
 
             sb.append(
                 listOf(
                     sanitize(w.word),
-                    statusStr,
+                    unitLabel,
                     lastRoute,
                     wTot.toString(),
                     wPass.toString(),
@@ -327,13 +412,14 @@ object StudyReportExporter {
                     w.meaningErrorCount.toString(),
                     wBlank.toString(),
                     errSnap,
-                    lastDate
+                    statusStr
                 ).joinToString("|")
             ).append('\n')
         }
 
-        // 区块 5: TRACK_R_STATS (8 列)
+        // 区块 5: TRACK_R_STATS (严格 8 列)
         sb.append("// ===== TRACK_R_STATS =====\n")
+        sb.append("// 英文|单元|当前天数|总作答次数|答错次数|最常误选干扰项|平均RTms|当前状态\n")
         val distractorFreqByWord = HashMap<String, HashMap<String, Int>>()
         for (ev in errorEvents) {
             if (ev.track == StudyTelemetryConstants.TRACK_R && ev.distractorWord.isNotBlank() && ev.distractorWord != "-") {
@@ -360,8 +446,8 @@ object StudyReportExporter {
             .filter { w ->
                 val wl = w.word.trim().lowercase(Locale.US)
                 val tel = wordTelemetry[wl]
-                val practicedInRange = tel != null && tel.lastActiveDate in safeStart..safeEnd && tel.rTotalAttempts > 0
-                val studiedInRange = w.lastStudiedTime > 0L && StudyTelemetryRepository.formatDateStr(w.lastStudiedTime) in safeStart..safeEnd
+                val practicedInRange = tel != null && tel.lastActiveDate in dateSet && tel.rTotalAttempts > 0
+                val studiedInRange = w.lastStudiedTime > 0L && StudyTelemetryRepository.formatDateStr(w.lastStudiedTime) in dateSet
                 val isDemoted = w.studyStatus != 3 && WordbookRepository.isDemotedUnitId(w.chapterId)
                 practicedInRange || studiedInRange || isDemoted
             }
@@ -370,6 +456,7 @@ object StudyReportExporter {
         for (w in rWordsForExport) {
             val wl = w.word.trim().lowercase(Locale.US)
             val tel = wordTelemetry[wl]
+            val unitLabel = sanitize(unitLabelOf(w, activeChapters))
             val dayStr = when {
                 w.studyStatus == 3 -> "DONE"
                 w.finalStreak >= 1 && w.stage2Done -> StudyTelemetryConstants.STAGE_DAY_3
@@ -388,28 +475,30 @@ object StudyReportExporter {
             } else {
                 "-"
             }
-            val lastDate = when {
-                tel != null && tel.lastActiveDate.isNotBlank() -> tel.lastActiveDate
-                w.lastStudiedTime > 0L -> StudyTelemetryRepository.formatDateStr(w.lastStudiedTime)
-                else -> "-"
+            val statusStr = when {
+                w.studyStatus == 3 -> StudyTelemetryConstants.STATUS_MASTERED
+                WordbookRepository.isDemotedUnitId(w.chapterId) -> StudyTelemetryConstants.STATUS_REQUEUE
+                w.studyStatus >= 1 || rTot > 0 -> StudyTelemetryConstants.STATUS_LEARNING
+                else -> StudyTelemetryConstants.STATUS_NEW
             }
 
             sb.append(
                 listOf(
                     sanitize(w.word),
+                    unitLabel,
                     dayStr,
                     rTot.toString(),
                     rErr.toString(),
                     topDistractor,
                     avgRtStr,
-                    if (w.studyStatus == 3) "MASTERED" else if (WordbookRepository.isDemotedUnitId(w.chapterId)) "REQUEUE" else "ACTIVE",
-                    lastDate
+                    statusStr
                 ).joinToString("|")
             ).append('\n')
         }
 
-        // 区块 6: RECENT_ERROR_LOG (8 列, DESC LIMIT 200)
+        // 区块 6: RECENT_ERROR_LOG (严格 8 列, DESC LIMIT 200)
         sb.append("// ===== RECENT_ERROR_LOG =====\n")
+        sb.append("// 日期时间|轨道|阶段|组内序号/总词数|英文|错因|用户输入或误选|正确参考\n")
         for (ev in errorEvents) {
             val posInBatch = "${ev.itemIndex.coerceAtLeast(1)}/${ev.batchSize.coerceAtLeast(1)}"
             sb.append(
@@ -432,6 +521,7 @@ object StudyReportExporter {
         StudyReportExportResult(
             fileName = fileName,
             content = content,
+            selectedDaysCount = sortedDates.size,
             sessionCount = sessions.size,
             errorLogCount = errorEvents.size,
             activeDays = activeDays,

@@ -94,7 +94,6 @@ data class StudySessionEntity(
     val meanCnt: Int,
     val blankCnt: Int,
     val tailErrRate: Double,
-    val calibNote: String,
     val orderedWordsJson: String,
     val isGraded: Boolean,
     val isCompleted: Boolean
@@ -136,6 +135,13 @@ data class DailyBacklogSnapshot(
     val pendingWCount: Int,
     val pendingRCount: Int,
     val updatedAt: Long
+)
+
+data class CalendarDayStudyStatus(
+    val dateStr: String,
+    val hasStudy: Boolean,
+    val durationMinutes: Int,
+    val sessionCount: Int
 )
 
 data class ChoiceItemTelemetry(
@@ -464,7 +470,6 @@ object StudyTelemetryRepository {
                     put("mean_cnt", -1)
                     put("blank_cnt", -1)
                     put("tail_err_rate", -1.0)
-                    put("calib_note", "-")
                     put("ordered_words_json", orderedJson)
                     put("is_graded", 0)
                     put("is_completed", 0)
@@ -629,7 +634,6 @@ object StudyTelemetryRepository {
                         put("option_chg_cnt", -1)
                         put("r2w_cnt", -1)
                         put("max_wrong_streak", -1)
-                        put("calib_note", "-")
                         put("ordered_words_json", gson.toJson(matchedOrderedWords))
                         put("is_graded", 1)
                         put("is_completed", 1)
@@ -875,7 +879,6 @@ object StudyTelemetryRepository {
                     put("mean_cnt", -1)
                     put("blank_cnt", -1)
                     put("tail_err_rate", tailErrRate)
-                    put("calib_note", "-")
                     put("ordered_words_json", gson.toJson(recs.map { it.word.word.trim() }))
                     put("is_graded", 1)
                     put("is_completed", 1)
@@ -1003,51 +1006,6 @@ object StudyTelemetryRepository {
         )
     }
 
-    suspend fun getLatestSessionCalibNote(context: Context): String = withContext(Dispatchers.IO) {
-        mutex.withLock {
-            val db = getDb(context) ?: return@withLock "-"
-            var note = "-"
-            runCatching {
-                val c = db.rawQuery(
-                    "SELECT calib_note FROM ${LexiconSqliteEngine.TABLE_STUDY_SESSIONS} WHERE is_completed = 1 ORDER BY start_ts DESC LIMIT 1",
-                    null
-                )
-                if (c.moveToFirst()) {
-                    note = c.getString(0)?.ifBlank { "-" } ?: "-"
-                }
-                c.close()
-            }
-            note
-        }
-    }
-
-    suspend fun updateLatestSessionCalibNote(context: Context, calibNote: String): Boolean = withContext(Dispatchers.IO) {
-        val clean = calibNote.trim().replace("|", "/").replace(Regex("[\\r\\n]+"), " ").ifBlank { "-" }
-        mutex.withLock {
-            val db = getDb(context) ?: return@withLock false
-            var targetId: String? = null
-            runCatching {
-                val c = db.rawQuery(
-                    "SELECT session_id FROM ${LexiconSqliteEngine.TABLE_STUDY_SESSIONS} WHERE is_completed = 1 ORDER BY start_ts DESC LIMIT 1",
-                    null
-                )
-                if (c.moveToFirst()) targetId = c.getString(0)
-                c.close()
-                if (targetId != null) {
-                    val cv = ContentValues().apply { put("calib_note", clean) }
-                    db.update(
-                        LexiconSqliteEngine.TABLE_STUDY_SESSIONS,
-                        cv,
-                        "session_id = ?",
-                        arrayOf(targetId)
-                    )
-                    return@withLock true
-                }
-            }
-            false
-        }
-    }
-
     suspend fun querySessionsInRange(
         context: Context,
         startDateStr: String,
@@ -1099,7 +1057,6 @@ object StudyTelemetryRepository {
                             meanCnt = c.getInt(c.getColumnIndexOrThrow("mean_cnt")),
                             blankCnt = c.getInt(c.getColumnIndexOrThrow("blank_cnt")),
                             tailErrRate = c.getDouble(c.getColumnIndexOrThrow("tail_err_rate")),
-                            calibNote = c.getString(c.getColumnIndexOrThrow("calib_note")).orEmpty().ifBlank { "-" },
                             orderedWordsJson = c.getString(c.getColumnIndexOrThrow("ordered_words_json")).orEmpty(),
                             isGraded = c.getInt(c.getColumnIndexOrThrow("is_graded")) == 1,
                             isCompleted = c.getInt(c.getColumnIndexOrThrow("is_completed")) == 1
@@ -1218,6 +1175,75 @@ object StudyTelemetryRepository {
             }
             out
         }
+    }
+
+    /**
+     * 批量查询指定闭区间内每天的真实学习状态（合并 study_sessions 与 daily_study_logs，供日历渲染蓝/红状态与分钟副标）
+     */
+    suspend fun queryCalendarMonthStatus(
+        context: Context,
+        startDateStr: String,
+        endDateStr: String
+    ): Map<String, CalendarDayStudyStatus> = withContext(Dispatchers.IO) {
+        val sessions = querySessionsInRange(context, startDateStr, endDateStr)
+        val dailyLogs = DailyStudyLogRepository.getLogsForDateRange(context, startDateStr, endDateStr)
+
+        val sessionsByDate = sessions.groupBy { it.dateStr }
+        val allDates = linkedSetOf<String>()
+        allDates.addAll(sessionsByDate.keys)
+        allDates.addAll(dailyLogs.keys)
+
+        val result = HashMap<String, CalendarDayStudyStatus>(allDates.size)
+        for (d in allDates) {
+            val daySess = sessionsByDate[d].orEmpty()
+            val sessMin = daySess.sumOf { s ->
+                if (s.startTs > 0L && s.endTs > s.startTs) {
+                    (((s.endTs - s.startTs) + 30_000L) / 60_000L).toInt().coerceAtLeast(1)
+                } else {
+                    1
+                }
+            }
+            val log = dailyLogs[d]
+            val logMin = log?.durationMinutes ?: 0
+            val logCount = log?.totalCount ?: 0
+            val totalMin = maxOf(logMin, sessMin)
+            val hasStudy = daySess.isNotEmpty() || logCount > 0 || (log?.studySeconds ?: 0) > 0
+            result[d] = CalendarDayStudyStatus(
+                dateStr = d,
+                hasStudy = hasStudy,
+                durationMinutes = totalMin,
+                sessionCount = daySess.size
+            )
+        }
+        result
+    }
+
+    /**
+     * 按离散多选日期集合查询已完成会话（支持非连续挑天）
+     */
+    suspend fun querySessionsForDates(
+        context: Context,
+        selectedDates: Set<String>
+    ): List<StudySessionEntity> {
+        if (selectedDates.isEmpty()) return emptyList()
+        val sorted = selectedDates.sorted()
+        return querySessionsInRange(context, sorted.first(), sorted.last())
+            .filter { it.dateStr in selectedDates }
+    }
+
+    /**
+     * 按离散多选日期集合查询最近错题事件（时间倒序，上限 200 条）
+     */
+    suspend fun queryRecentErrorEventsForDates(
+        context: Context,
+        selectedDates: Set<String>,
+        limit: Int = 200
+    ): List<ErrorEventEntity> {
+        if (selectedDates.isEmpty()) return emptyList()
+        val sorted = selectedDates.sorted()
+        return queryRecentErrorEvents(context, sorted.first(), sorted.last(), limit = limit * 4)
+            .filter { it.dateStr in selectedDates }
+            .take(limit)
     }
 
     private fun parseOrderedWords(json: String?): List<String> {
