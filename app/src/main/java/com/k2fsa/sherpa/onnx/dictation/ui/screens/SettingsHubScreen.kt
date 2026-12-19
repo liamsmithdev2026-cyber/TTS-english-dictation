@@ -188,7 +188,8 @@ fun SettingsHubScreen(
                             "• 词书数量：${summary.wordbooksCount} 本\n" +
                             "• 数据文件：${summary.filesCount} 个（含词条、听写历史、封面、已收藏原声）\n" +
                             "• 配置快照：${summary.prefsCount} 项（含熟词表、主题、播控与提示词）\n" +
-                            "• 本地词典库：${if (summary.hasMasterDb) "已包含" else "未包含"}\n\n" +
+                            "• 本地词典库：${if (summary.hasMasterDb) "已包含" else "未包含"}\n" +
+                            "• 视觉图解库：${if (summary.hasVisualDb) "已包含（${summary.visualEntriesCount} 张）" else "暂无图解"}\n\n" +
                             "注：为确保传输轻快，已自动跳过体积庞大的离线语音模型文件。"
                 }.onFailure { err ->
                     Toast.makeText(context, "导出失败: ${err.message}", Toast.LENGTH_LONG).show()
@@ -221,7 +222,8 @@ fun SettingsHubScreen(
                             "• 同步词书：${summary.wordbooksCount} 本\n" +
                             "• 同步文件：${summary.filesCount} 个\n" +
                             "• 同步设置：${summary.prefsCount} 项\n" +
-                            "• 词典数据库：${if (summary.hasMasterDb) "已同步" else "保持本地"}\n\n" +
+                            "• 词典数据库：${if (summary.hasMasterDb) "已同步" else "保持本地"}\n" +
+                            "• 视觉图解库：${if (summary.hasVisualDb) "已同步（${summary.visualEntriesCount} 张）" else "保持本地"}\n\n" +
                             "本机已导入的离线语音模型已完整保留。"
                 }.onFailure { err ->
                     Toast.makeText(context, "导入同步失败: ${err.message}", Toast.LENGTH_LONG).show()

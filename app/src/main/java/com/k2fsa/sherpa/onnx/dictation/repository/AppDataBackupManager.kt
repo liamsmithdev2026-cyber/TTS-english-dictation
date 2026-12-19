@@ -34,13 +34,16 @@ object AppDataBackupManager {
 
     private val gson = Gson()
     private const val STORE_DB_NAME = "lexicon_store.db"
+    private const val VISUAL_DB_NAME = WordVisualRepository.VISUAL_DB_NAME
 
     data class BackupSummary(
         val wordbooksCount: Int,
         val filesCount: Int,
         val prefsCount: Int,
         val hasMasterDb: Boolean,
-        val hasStoreDb: Boolean
+        val hasStoreDb: Boolean,
+        val hasVisualDb: Boolean = false,
+        val visualEntriesCount: Int = 0
     )
 
     suspend fun exportFullBackup(
@@ -57,6 +60,8 @@ object AppDataBackupManager {
             var wordbooksCount = repository.wordbooksFlow.value.size
             var hasMasterDb = false
             var hasStoreDb = false
+            var hasVisualDb = false
+            var visualEntriesCount = 0
 
             ZipOutputStream(BufferedOutputStream(outputStream)).use { zos ->
                 // 1. 导出 filesDir（跳过 models/ 与临时文件）
@@ -105,6 +110,21 @@ object AppDataBackupManager {
                         hasStoreDb = true
                     } finally {
                         LexiconDatabaseRepository.initialize(appCtx)
+                    }
+                }
+
+                // 3.5 导出独立视觉图解数据库 (word_visuals.db)，先 WAL checkpoint 落盘再恢复打开
+                val visualDbFile = appCtx.getDatabasePath(VISUAL_DB_NAME)
+                if (visualDbFile.exists() && visualDbFile.length() > 0L) {
+                    visualEntriesCount = WordVisualRepository.getEntryCount(appCtx)
+                    WordVisualRepository.checkpointAndCloseForBackup()
+                    try {
+                        zos.putNextEntry(ZipEntry("databases/$VISUAL_DB_NAME"))
+                        FileInputStream(visualDbFile).use { input -> input.copyTo(zos) }
+                        zos.closeEntry()
+                        hasVisualDb = true
+                    } finally {
+                        WordVisualRepository.initialize(appCtx)
                     }
                 }
 
@@ -178,6 +198,8 @@ object AppDataBackupManager {
                     addProperty("prefsCount", prefsCount)
                     addProperty("hasMasterDb", hasMasterDb)
                     addProperty("hasStoreDb", hasStoreDb)
+                    addProperty("hasVisualDb", hasVisualDb)
+                    addProperty("visualEntriesCount", visualEntriesCount)
                 }
                 zos.putNextEntry(ZipEntry("manifest.json"))
                 zos.write(gson.toJson(manifest).toByteArray(Charsets.UTF_8))
@@ -189,7 +211,9 @@ object AppDataBackupManager {
                 filesCount = filesCount,
                 prefsCount = prefsCount,
                 hasMasterDb = hasMasterDb,
-                hasStoreDb = hasStoreDb
+                hasStoreDb = hasStoreDb,
+                hasVisualDb = hasVisualDb,
+                visualEntriesCount = visualEntriesCount
             )
         }
     }
@@ -234,10 +258,12 @@ object AppDataBackupManager {
             val filesStagingDir = File(stagingRoot, "files")
             val masterDbStaging = File(stagingRoot, "databases/lexicon_master.db")
             val storeDbStaging = File(stagingRoot, "databases/$STORE_DB_NAME")
+            val visualDbStaging = File(stagingRoot, "databases/$VISUAL_DB_NAME")
             val prefsStagingDir = File(stagingRoot, "prefs")
 
             val hasRecognizedContent = manifestFile.exists() ||
                 masterDbStaging.exists() ||
+                visualDbStaging.exists() ||
                 File(filesStagingDir, "wordbooks_meta.json").exists() ||
                 (filesStagingDir.exists() && filesStagingDir.walkTopDown().any { it.isFile }) ||
                 (prefsStagingDir.exists() && prefsStagingDir.listFiles()?.isNotEmpty() == true)
@@ -307,6 +333,17 @@ object AppDataBackupManager {
                 hasStoreDb = true
             }
 
+            // 3.5 恢复独立视觉图解数据库 word_visuals.db
+            var hasVisualDb = false
+            var visualEntriesCount = 0
+            if (visualDbStaging.exists() && visualDbStaging.length() > 0L) {
+                FileInputStream(visualDbStaging).use { fis ->
+                    WordVisualRepository.replaceDatabaseFile(appCtx, fis)
+                }
+                hasVisualDb = true
+                visualEntriesCount = WordVisualRepository.getEntryCount(appCtx)
+            }
+
             // 4. 恢复 SharedPreferences 强类型快照
             var prefsCount = 0
             if (prefsStagingDir.exists()) {
@@ -363,7 +400,9 @@ object AppDataBackupManager {
                     filesCount = filesCount,
                     prefsCount = prefsCount,
                     hasMasterDb = hasMasterDb,
-                    hasStoreDb = hasStoreDb
+                    hasStoreDb = hasStoreDb,
+                    hasVisualDb = hasVisualDb,
+                    visualEntriesCount = visualEntriesCount
                 )
             )
         } catch (e: Exception) {

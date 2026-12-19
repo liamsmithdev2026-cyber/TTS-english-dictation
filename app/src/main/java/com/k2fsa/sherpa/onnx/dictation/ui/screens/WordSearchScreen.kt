@@ -1,8 +1,15 @@
 package com.k2fsa.sherpa.onnx.dictation.ui.screens
 
+import android.content.ClipboardManager
+import android.content.Context
+import android.graphics.Bitmap
+import android.net.Uri
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -19,6 +26,7 @@ import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -31,6 +39,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -40,11 +50,20 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentPaste
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -68,8 +87,10 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -82,6 +103,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
@@ -91,6 +113,8 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
@@ -101,14 +125,18 @@ import com.k2fsa.sherpa.onnx.dictation.engine.ConfusableWordItem
 import com.k2fsa.sherpa.onnx.dictation.engine.LexiconSqliteEngine
 import com.k2fsa.sherpa.onnx.dictation.engine.SherpaTtsEngineManager
 import com.k2fsa.sherpa.onnx.dictation.engine.SynonymWordItem
+import com.k2fsa.sherpa.onnx.dictation.engine.VisualImageCodec
 import com.k2fsa.sherpa.onnx.dictation.engine.WordDictionaryDetail
 import com.k2fsa.sherpa.onnx.dictation.engine.WordFamilyAndConfusableEngine
 import com.k2fsa.sherpa.onnx.dictation.engine.WordFamilyNode
 import com.k2fsa.sherpa.onnx.dictation.engine.WordFamilyTree
 import com.k2fsa.sherpa.onnx.dictation.engine.WordSearchMatch
 import com.k2fsa.sherpa.onnx.dictation.model.WordItem
+import com.k2fsa.sherpa.onnx.dictation.repository.WordVisualEntry
+import com.k2fsa.sherpa.onnx.dictation.repository.WordVisualRepository
 import com.k2fsa.sherpa.onnx.dictation.repository.WordbookRepository
 import com.k2fsa.sherpa.onnx.dictation.ui.theme.LocalAppColors
+import com.k2fsa.sherpa.onnx.dictation.util.SafePickImageContract
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -225,7 +253,7 @@ fun WordSearchScreen(
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusRequester = remember { FocusRequester() }
-    val detailScrollState = rememberScrollState()
+    val detailPagerState = rememberPagerState(initialPage = 1, pageCount = { 4 })
 
     val currentWordbook by repository.currentWordbookFlow.collectAsState()
 
@@ -253,6 +281,30 @@ fun WordSearchScreen(
 
     var playingWordKey by remember { mutableStateOf<String?>(null) }
     var playJob by remember { mutableStateOf<Job?>(null) }
+
+    val visualVersion by WordVisualRepository.versionFlow.collectAsState()
+    var visualEntry by remember(selectedWord) { mutableStateOf<WordVisualEntry?>(null) }
+    var visualBitmap by remember(selectedWord) { mutableStateOf<Bitmap?>(null) }
+    var showVisualEditorDialog by remember { mutableStateOf(false) }
+    var showDeleteVisualConfirm by remember { mutableStateOf(false) }
+    var showFullScreenVisual by remember { mutableStateOf(false) }
+    var pendingPickedUri by remember { mutableStateOf<Uri?>(null) }
+    var pendingCaptionDraft by remember { mutableStateOf("") }
+    var pendingLinkVariants by remember { mutableStateOf(false) }
+    var isCompressingVisual by remember { mutableStateOf(false) }
+
+    val pickVisualImageLauncher = rememberLauncherForActivityResult(
+        contract = SafePickImageContract()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            pendingPickedUri = uri
+            if (!showVisualEditorDialog) {
+                pendingCaptionDraft = visualEntry?.captionMd.orEmpty()
+                pendingLinkVariants = false
+            }
+            showVisualEditorDialog = true
+        }
+    }
 
     fun handleBack() {
         if (isSuggestionMode) {
@@ -409,7 +461,32 @@ fun WordSearchScreen(
         )
         detail = built
         isLoadingDetail = false
-        runCatching { detailScrollState.scrollTo(0) }
+        runCatching { detailPagerState.scrollToPage(1) }
+    }
+
+    // 加载当前单词的视觉图解（精确匹配 -> 别名匹配 -> 上位词根自动复用）
+    LaunchedEffect(selectedWord, detail?.familyTree?.parentAncestor?.word, visualVersion) {
+        val target = selectedWord?.trim().orEmpty()
+        if (target.isEmpty()) {
+            visualEntry = null
+            visualBitmap = null
+            return@LaunchedEffect
+        }
+        val fallbackRoot = detail?.familyTree?.parentAncestor?.word
+        val loaded = WordVisualRepository.getVisualForWord(
+            context = context,
+            word = target,
+            fallbackRootWord = fallbackRoot
+        )
+        val decoded = if (loaded != null) {
+            withContext(Dispatchers.IO) {
+                VisualImageCodec.decodeVisualBytesToBitmap(loaded.imageBytes)
+            }
+        } else {
+            null
+        }
+        visualEntry = loaded
+        visualBitmap = decoded
     }
 
     Column(
@@ -626,17 +703,17 @@ fun WordSearchScreen(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
-                        .verticalScroll(detailScrollState)
-                        .padding(
+                ) {
+                    // 固定上半区：主词头（Serif 30sp + 发音按钮 + 音标/归属 + 多词性释义 + 深色分割线）
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(7.dp),
+                        modifier = Modifier.padding(
                             start = 18.dp,
                             end = 18.dp,
-                            top = if (isDirectWordInspect) 14.dp else 4.dp,
-                            bottom = 12.dp
-                        ),
-                    verticalArrangement = Arrangement.spacedBy(20.dp)
-                ) {
-                    // 模块 0：主词头（Serif 30sp + 发音按钮 + 音标/归属 + 多词性释义 + 深色分割线）
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            top = if (isDirectWordInspect) 12.dp else 4.dp,
+                            bottom = 0.dp
+                        )
+                    ) {
                         if (isDirectWordInspect && wordBackStack.isNotEmpty()) {
                             Row(
                                 modifier = Modifier
@@ -720,8 +797,8 @@ fun WordSearchScreen(
                         )
 
                         Column(
-                            verticalArrangement = Arrangement.spacedBy(5.dp),
-                            modifier = Modifier.padding(top = 2.dp)
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier.padding(top = 1.dp)
                         ) {
                             if (currentDetail.posSegments.isEmpty()) {
                                 Text(
@@ -749,7 +826,7 @@ fun WordSearchScreen(
                                             text = seg.meaning.ifBlank { "—" },
                                             color = palette.inkSec,
                                             fontSize = 14.5.sp,
-                                            lineHeight = 21.sp,
+                                            lineHeight = 20.sp,
                                             modifier = Modifier.weight(1f)
                                         )
                                     }
@@ -757,93 +834,289 @@ fun WordSearchScreen(
                             }
                         }
 
-                        Spacer(modifier = Modifier.height(4.dp))
+                        Spacer(modifier = Modifier.height(5.dp))
                         HorizontalDivider(thickness = 1.5.dp, color = palette.dividerStrong)
                     }
 
-                    // 模块一：WORD FAMILY TREE · 多层家族树（方案 ④ 无限层级递归阶梯进化树）
-                    currentDetail.familyTree?.let { tree ->
-                        WordFamilyTreeSection(
-                            tree = tree,
-                            collapsedNodeIds = collapsedNodeIds,
-                            playingWordKey = playingWordKey,
-                            palette = palette,
-                            onToggleCollapse = { nodeId ->
-                                collapsedNodeIds = if (nodeId in collapsedNodeIds) {
-                                    collapsedNodeIds - nodeId
-                                } else {
-                                    collapsedNodeIds + nodeId
-                                }
-                            },
-                            onSpeakCenter = { speakWord(tree.centerWord) },
-                            onSpeakWord = { speakWord(it) },
-                            onSelectWord = { nextWord ->
-                                selectAndOpenWord(nextWord, autoSpeak = true, recordHistory = true)
-                            }
-                        )
-                    }
+                    // 黑线正下方：4 段瑞士编辑风标签栏（0:图解 | 1:家族树(默认) | 2:常用短语 | 3:形近·同义）
+                    val phraseCount = currentDetail.commonPhrases.size
+                    val relatedCount = currentDetail.confusables.size + currentDetail.synonyms.size
+                    WordDetailPagerTabBar(
+                        currentPage = detailPagerState.currentPage,
+                        hasVisual = visualEntry != null,
+                        phraseCount = phraseCount,
+                        relatedCount = relatedCount,
+                        palette = palette,
+                        onSelectTab = { targetPage ->
+                            scope.launch { detailPagerState.animateScrollToPage(targetPage) }
+                        }
+                    )
 
-                    // 模块二：COMMON PHRASES · 常用短语（暖金编辑风，命中本词加粗高亮，点短语朗读）
-                    if (currentDetail.commonPhrases.isNotEmpty()) {
-                        CommonPhrasesSection(
-                            phrases = currentDetail.commonPhrases,
-                            playingWordKey = playingWordKey,
-                            palette = palette,
-                            onSpeakPhrase = { speakWord(it) },
-                            onInspectPhrase = { nextPhrase ->
-                                selectAndOpenWord(nextPhrase, autoSpeak = true, recordHistory = true)
-                            }
-                        )
-                    }
-
-                    // 模块三：CONFUSABLES · 拼写相近词（蓝字加粗下划线差异 + 速记提示 + 点词发音）
-                    if (currentDetail.confusables.isNotEmpty()) {
-                        ConfusableWordsSection(
-                            items = currentDetail.confusables,
-                            playingWordKey = playingWordKey,
-                            palette = palette,
-                            onSpeakWord = { speakWord(it) },
-                            onInspectWord = { nextWord ->
-                                selectAndOpenWord(nextWord, autoSpeak = true, recordHistory = true)
-                            }
-                        )
-                    }
-
-                    // 模块四：SYNONYMS · 同义词（中文核心义相同、英文异形异根 + 翠绿竖条 + 点词发音）
-                    if (currentDetail.synonyms.isNotEmpty()) {
-                        SynonymWordsSection(
-                            items = currentDetail.synonyms,
-                            playingWordKey = playingWordKey,
-                            palette = palette,
-                            onSpeakWord = { speakWord(it) },
-                            onInspectWord = { nextWord ->
-                                selectAndOpenWord(nextWord, autoSpeak = true, recordHistory = true)
-                            }
-                        )
-                    }
-
-                    if (currentDetail.familyTree == null &&
-                        currentDetail.commonPhrases.isEmpty() &&
-                        currentDetail.confusables.isEmpty() &&
-                        currentDetail.synonyms.isEmpty()
-                    ) {
-                        Box(
+                    // 下半区：4 栏左右滑动容器，默认停在 Page 1（家族树），各页独立滚动
+                    HorizontalPager(
+                        state = detailPagerState,
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                    ) { page ->
+                        val pageScroll = rememberScrollState()
+                        Column(
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(palette.surface)
-                                .border(1.dp, palette.border, RoundedCornerShape(12.dp))
-                                .padding(horizontal = 14.dp, vertical = 14.dp)
+                                .fillMaxSize()
+                                .verticalScroll(pageScroll)
+                                .padding(horizontal = 18.dp, vertical = 14.dp),
+                            verticalArrangement = Arrangement.spacedBy(18.dp)
                         ) {
-                            Text(
-                                text = "离线词库中暂未收录该词的同根派生词、常用短语、形近词或同义词。",
-                                color = palette.inkMuted,
-                                fontSize = 12.5.sp
-                            )
+                            when (page) {
+                                0 -> {
+                                    WordVisualTabPage(
+                                        word = currentDetail.word,
+                                        entry = visualEntry,
+                                        bitmap = visualBitmap,
+                                        palette = palette,
+                                        onPickNewImage = {
+                                            pendingCaptionDraft = ""
+                                            pendingLinkVariants = false
+                                            pickVisualImageLauncher.launch(Unit)
+                                        },
+                                        onEditVisual = {
+                                            pendingPickedUri = null
+                                            pendingCaptionDraft = visualEntry?.captionMd.orEmpty()
+                                            pendingLinkVariants = false
+                                            showVisualEditorDialog = true
+                                        },
+                                        onDeleteVisual = {
+                                            showDeleteVisualConfirm = true
+                                        },
+                                        onPreviewFullScreen = {
+                                            if (visualBitmap != null) showFullScreenVisual = true
+                                        }
+                                    )
+                                }
+
+                                1 -> {
+                                    val tree = currentDetail.familyTree
+                                    if (tree != null) {
+                                        WordFamilyTreeSection(
+                                            tree = tree,
+                                            collapsedNodeIds = collapsedNodeIds,
+                                            playingWordKey = playingWordKey,
+                                            palette = palette,
+                                            onToggleCollapse = { nodeId ->
+                                                collapsedNodeIds = if (nodeId in collapsedNodeIds) {
+                                                    collapsedNodeIds - nodeId
+                                                } else {
+                                                    collapsedNodeIds + nodeId
+                                                }
+                                            },
+                                            onSpeakCenter = { speakWord(tree.centerWord) },
+                                            onSpeakWord = { speakWord(it) },
+                                            onSelectWord = { nextWord ->
+                                                selectAndOpenWord(nextWord, autoSpeak = true, recordHistory = true)
+                                            }
+                                        )
+                                    } else {
+                                        DetailTabEmptyCard(
+                                            text = "该词暂无同根派生家族树，可左滑到「图解」添加场景图，或右滑查看常用短语与形近词。",
+                                            palette = palette
+                                        )
+                                    }
+                                }
+
+                                2 -> {
+                                    if (currentDetail.commonPhrases.isNotEmpty()) {
+                                        CommonPhrasesSection(
+                                            phrases = currentDetail.commonPhrases,
+                                            playingWordKey = playingWordKey,
+                                            palette = palette,
+                                            onSpeakPhrase = { speakWord(it) },
+                                            onInspectPhrase = { nextPhrase ->
+                                                selectAndOpenWord(nextPhrase, autoSpeak = true, recordHistory = true)
+                                            }
+                                        )
+                                    } else {
+                                        DetailTabEmptyCard(
+                                            text = "离线词库中暂未收录该词的高频常用短语。",
+                                            palette = palette
+                                        )
+                                    }
+                                }
+
+                                3 -> {
+                                    if (currentDetail.confusables.isNotEmpty()) {
+                                        ConfusableWordsSection(
+                                            items = currentDetail.confusables,
+                                            playingWordKey = playingWordKey,
+                                            palette = palette,
+                                            onSpeakWord = { speakWord(it) },
+                                            onInspectWord = { nextWord ->
+                                                selectAndOpenWord(nextWord, autoSpeak = true, recordHistory = true)
+                                            }
+                                        )
+                                    }
+                                    if (currentDetail.synonyms.isNotEmpty()) {
+                                        SynonymWordsSection(
+                                            items = currentDetail.synonyms,
+                                            playingWordKey = playingWordKey,
+                                            palette = palette,
+                                            onSpeakWord = { speakWord(it) },
+                                            onInspectWord = { nextWord ->
+                                                selectAndOpenWord(nextWord, autoSpeak = true, recordHistory = true)
+                                            }
+                                        )
+                                    }
+                                    if (currentDetail.confusables.isEmpty() && currentDetail.synonyms.isEmpty()) {
+                                        DetailTabEmptyCard(
+                                            text = "离线词库中暂未收录该词的拼写相近词或同义词。",
+                                            palette = palette
+                                        )
+                                    }
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(20.dp))
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(24.dp))
+                    // 上传 / 编辑视觉图解弹窗
+                    if (showVisualEditorDialog) {
+                        val activeFamilyVariants = remember(currentDetail) {
+                            currentDetail.familyTree?.branches
+                                ?.flatMap { collectFamilyNodeWords(it) }
+                                ?.map { it.trim().lowercase(Locale.US) }
+                                ?.filter { it.isNotEmpty() && !it.equals(currentDetail.word, ignoreCase = true) }
+                                ?.distinct()
+                                .orEmpty()
+                        }
+                        WordVisualEditorDialog(
+                            word = currentDetail.word,
+                            existingEntry = visualEntry,
+                            existingBitmap = visualBitmap,
+                            pickedUri = pendingPickedUri,
+                            captionDraft = pendingCaptionDraft,
+                            onCaptionChange = { pendingCaptionDraft = it },
+                            variantCount = activeFamilyVariants.size,
+                            linkVariants = pendingLinkVariants,
+                            onLinkVariantsChange = { pendingLinkVariants = it },
+                            isSaving = isCompressingVisual,
+                            palette = palette,
+                            onPickImage = { pickVisualImageLauncher.launch(Unit) },
+                            onDismiss = {
+                                if (!isCompressingVisual) {
+                                    showVisualEditorDialog = false
+                                    pendingPickedUri = null
+                                }
+                            },
+                            onSave = {
+                                val uriToEncode = pendingPickedUri
+                                val currentExisting = visualEntry
+                                val aliasesToSave = if (pendingLinkVariants) activeFamilyVariants else emptyList()
+                                if (uriToEncode == null && currentExisting == null) {
+                                    Toast.makeText(context, "请先从相册选择一张图片", Toast.LENGTH_SHORT).show()
+                                    return@WordVisualEditorDialog
+                                }
+                                scope.launch {
+                                    isCompressingVisual = true
+                                    try {
+                                        if (uriToEncode != null) {
+                                            val encodeRes = VisualImageCodec.encodeUriToVisualImage(context, uriToEncode)
+                                            encodeRes.onSuccess { encoded ->
+                                                WordVisualRepository.saveVisual(
+                                                    context = context,
+                                                    word = currentDetail.word,
+                                                    encoded = encoded,
+                                                    captionMd = pendingCaptionDraft,
+                                                    extraAliases = aliasesToSave
+                                                )
+                                                val fmt = encoded.mimeType.substringAfter('/').uppercase(Locale.US)
+                                                val kb = (encoded.bytes.size / 1024f).coerceAtLeast(0.1f)
+                                                Toast.makeText(
+                                                    context,
+                                                    String.format(Locale.US, "已压缩保存 (%s · %.1f KB)", fmt, kb),
+                                                    Toast.LENGTH_SHORT
+                                                ).show()
+                                                showVisualEditorDialog = false
+                                                pendingPickedUri = null
+                                                detailPagerState.animateScrollToPage(0)
+                                            }.onFailure { err ->
+                                                Toast.makeText(
+                                                    context,
+                                                    "图片处理失败：${err.message ?: "请重试"}",
+                                                    Toast.LENGTH_LONG
+                                                ).show()
+                                            }
+                                        } else if (currentExisting != null) {
+                                            WordVisualRepository.updateCaptionOnly(
+                                                context = context,
+                                                visualId = currentExisting.visualId,
+                                                captionMd = pendingCaptionDraft
+                                            )
+                                            Toast.makeText(context, "图解文案已更新", Toast.LENGTH_SHORT).show()
+                                            showVisualEditorDialog = false
+                                        }
+                                    } finally {
+                                        isCompressingVisual = false
+                                    }
+                                }
+                            }
+                        )
+                    }
+
+                    // 删除确认弹窗
+                    val entryForDelete = visualEntry
+                    if (showDeleteVisualConfirm && entryForDelete != null) {
+                        AlertDialog(
+                            onDismissRequest = { showDeleteVisualConfirm = false },
+                            containerColor = palette.surface,
+                            titleContentColor = palette.ink,
+                            textContentColor = palette.inkSec,
+                            title = {
+                                Text(
+                                    text = "删除视觉图解",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 17.sp
+                                )
+                            },
+                            text = {
+                                Text(
+                                    text = if (entryForDelete.isAliasMatch) {
+                                        "当前图解复用自词根「${entryForDelete.visualId}」。确认删除后，主词与所有关联别名将一并清除。"
+                                    } else {
+                                        "确定要删除「${entryForDelete.visualId}」的视觉图解及解释文案吗？"
+                                    },
+                                    fontSize = 13.5.sp,
+                                    lineHeight = 20.sp
+                                )
+                            },
+                            confirmButton = {
+                                TextButton(
+                                    onClick = {
+                                        showDeleteVisualConfirm = false
+                                        scope.launch {
+                                            WordVisualRepository.deleteVisual(context, entryForDelete.visualId)
+                                            Toast.makeText(context, "已删除视觉图解", Toast.LENGTH_SHORT).show()
+                                        }
+                                    }
+                                ) {
+                                    Text("确认删除", color = palette.red, fontWeight = FontWeight.Bold)
+                                }
+                            },
+                            dismissButton = {
+                                TextButton(onClick = { showDeleteVisualConfirm = false }) {
+                                    Text("取消", color = palette.inkSec)
+                                }
+                            }
+                        )
+                    }
+
+                    // 全屏黑底高清预览弹窗
+                    val previewBmp = visualBitmap
+                    if (showFullScreenVisual && previewBmp != null) {
+                        FullScreenVisualPreviewDialog(
+                            bitmap = previewBmp,
+                            word = visualEntry?.visualId ?: currentDetail.word,
+                            onDismiss = { showFullScreenVisual = false }
+                        )
+                    }
                 }
             }
         }
@@ -2032,6 +2305,639 @@ private fun DictionarySpeakerGlyph(
                 strokeWidth = 1.4.dp.toPx(),
                 cap = StrokeCap.Round
             )
+        }
+    }
+}
+
+private fun collectFamilyNodeWords(node: WordFamilyNode): List<String> {
+    val result = mutableListOf(node.word)
+    for (child in node.children) {
+        result.addAll(collectFamilyNodeWords(child))
+    }
+    return result
+}
+
+@Composable
+private fun WordDetailPagerTabBar(
+    currentPage: Int,
+    hasVisual: Boolean,
+    phraseCount: Int,
+    relatedCount: Int,
+    palette: WordSearchPalette,
+    onSelectTab: (Int) -> Unit
+) {
+    val labels = listOf(
+        "图解",
+        "家族树",
+        if (phraseCount > 0) "短语 $phraseCount" else "常用短语",
+        if (relatedCount > 0) "形近·同义 $relatedCount" else "形近·同义"
+    )
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            labels.forEachIndexed { idx, label ->
+                val selected = currentPage == idx
+                Column(
+                    modifier = Modifier
+                        .weight(if (idx == 3) 1.25f else 1f)
+                        .clickable { onSelectTab(idx) }
+                        .padding(top = 9.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        modifier = Modifier.padding(bottom = 8.dp)
+                    ) {
+                        if (idx == 0 && hasVisual) {
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(if (selected) palette.gold else palette.green)
+                            )
+                        }
+                        Text(
+                            text = label,
+                            color = if (selected) palette.ink else palette.inkMuted,
+                            fontSize = 12.5.sp,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 6.dp)
+                            .height(2.dp)
+                            .clip(RoundedCornerShape(1.dp))
+                            .background(if (selected) palette.ink else Color.Transparent)
+                    )
+                }
+            }
+        }
+        HorizontalDivider(thickness = 0.75.dp, color = palette.border)
+    }
+}
+
+@Composable
+private fun DetailTabEmptyCard(
+    text: String,
+    palette: WordSearchPalette
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(palette.surface)
+            .border(1.dp, palette.border, RoundedCornerShape(12.dp))
+            .padding(horizontal = 14.dp, vertical = 16.dp)
+    ) {
+        Text(
+            text = text,
+            color = palette.inkMuted,
+            fontSize = 12.5.sp,
+            lineHeight = 19.sp
+        )
+    }
+}
+
+@Composable
+private fun WordVisualTabPage(
+    word: String,
+    entry: WordVisualEntry?,
+    bitmap: Bitmap?,
+    palette: WordSearchPalette,
+    onPickNewImage: () -> Unit,
+    onEditVisual: () -> Unit,
+    onDeleteVisual: () -> Unit,
+    onPreviewFullScreen: () -> Unit
+) {
+    if (entry == null) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .background(palette.surface)
+                .border(
+                    1.dp,
+                    palette.border,
+                    RoundedCornerShape(14.dp)
+                )
+                .padding(horizontal = 20.dp, vertical = 28.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(palette.goldSoft)
+                    .border(1.dp, palette.goldBorder, RoundedCornerShape(12.dp)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.AddPhotoAlternate,
+                    contentDescription = "上传视觉图解",
+                    tint = palette.gold,
+                    modifier = Modifier.size(24.dp)
+                )
+            }
+            Text(
+                text = "为「$word」添加视觉图解",
+                color = palette.ink,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Bold
+            )
+            Text(
+                text = "适合抽象难词配场景图；保存时自动在手机端压缩为轻量 AVIF 存入独立图解库，并随一键备份跨机同步。",
+                color = palette.inkMuted,
+                fontSize = 12.5.sp,
+                lineHeight = 19.sp,
+                textAlign = TextAlign.Center
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(palette.ink)
+                    .clickable { onPickNewImage() }
+                    .padding(horizontal = 18.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.AddPhotoAlternate,
+                    contentDescription = null,
+                    tint = palette.pageBg,
+                    modifier = Modifier.size(16.dp)
+                )
+                Text(
+                    text = "从相册选择图片上传",
+                    color = palette.pageBg,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        }
+        return
+    }
+
+    val fmtLabel = entry.imageMime.substringAfter('/').uppercase(Locale.US)
+    val kbText = String.format(Locale.US, "%.1f KB", (entry.imageBytes.size / 1024f).coerceAtLeast(0.1f))
+    val ratio = remember(entry.width, entry.height, bitmap) {
+        val w = (bitmap?.width ?: entry.width).coerceAtLeast(1).toFloat()
+        val h = (bitmap?.height ?: entry.height).coerceAtLeast(1).toFloat()
+        (w / h).coerceIn(0.65f, 2.2f)
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        // 顶部元信息与轻量操作栏
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Text(
+                    text = "VISUAL ANCHOR · 视觉图解",
+                    color = palette.inkMuted,
+                    fontSize = 10.5.sp,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "$fmtLabel · $kbText",
+                        color = palette.inkSec,
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace
+                    )
+                    if (entry.isAliasMatch) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(palette.goldSoft)
+                                .border(0.75.dp, palette.goldBorder, RoundedCornerShape(6.dp))
+                                .padding(horizontal = 6.dp, vertical = 1.dp)
+                        ) {
+                            Text(
+                                text = "复用自 ${entry.visualId}",
+                                color = palette.gold,
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(palette.surface)
+                        .border(1.dp, palette.border, RoundedCornerShape(8.dp))
+                        .clickable { onEditVisual() }
+                        .padding(horizontal = 9.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Edit,
+                        contentDescription = "编辑图解",
+                        tint = palette.inkSec,
+                        modifier = Modifier.size(13.dp)
+                    )
+                    Text(
+                        text = "编辑",
+                        color = palette.inkSec,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(palette.redSoft)
+                        .border(1.dp, palette.red.copy(alpha = 0.25f), RoundedCornerShape(8.dp))
+                        .clickable { onDeleteVisual() }
+                        .padding(horizontal = 9.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.DeleteOutline,
+                        contentDescription = "删除图解",
+                        tint = palette.red,
+                        modifier = Modifier.size(13.dp)
+                    )
+                    Text(
+                        text = "删除",
+                        color = palette.red,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            }
+        }
+
+        // 圆角场景图（点图全屏预览）
+        if (bitmap != null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(palette.subtle)
+                    .border(1.dp, palette.border, RoundedCornerShape(14.dp))
+                    .clickable { onPreviewFullScreen() }
+            ) {
+                Image(
+                    bitmap = bitmap.asImageBitmap(),
+                    contentDescription = "$word 视觉图解",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(ratio)
+                )
+            }
+        }
+
+        // 图解说明文字（原生 Markdown-lite：**加粗** 与 ==高亮==）
+        if (entry.captionMd.isNotBlank()) {
+            val annotated = remember(entry.captionMd, palette) {
+                VisualImageCodec.parseCaptionMarkdown(
+                    raw = entry.captionMd,
+                    baseColor = palette.inkSec,
+                    boldColor = palette.ink,
+                    highlightBg = palette.goldSoft,
+                    highlightFg = palette.gold
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(palette.surface)
+                    .border(1.dp, palette.border, RoundedCornerShape(12.dp))
+                    .padding(horizontal = 14.dp, vertical = 12.dp)
+            ) {
+                Text(
+                    text = annotated,
+                    fontSize = 13.5.sp,
+                    lineHeight = 21.sp
+                )
+            }
+        }
+
+        if (entry.isAliasMatch) {
+            Text(
+                text = "当前词「$word」正通过词根别名复用「${entry.visualId}」的图解；点击「编辑」后可更换为本词专属图片。",
+                color = palette.inkMuted,
+                fontSize = 11.5.sp,
+                lineHeight = 17.sp
+            )
+        }
+    }
+}
+
+@Composable
+private fun WordVisualEditorDialog(
+    word: String,
+    existingEntry: WordVisualEntry?,
+    existingBitmap: Bitmap?,
+    pickedUri: Uri?,
+    captionDraft: String,
+    onCaptionChange: (String) -> Unit,
+    variantCount: Int,
+    linkVariants: Boolean,
+    onLinkVariantsChange: (Boolean) -> Unit,
+    isSaving: Boolean,
+    palette: WordSearchPalette,
+    onPickImage: () -> Unit,
+    onDismiss: () -> Unit,
+    onSave: () -> Unit
+) {
+    val context = LocalContext.current
+    var previewBitmap by remember(pickedUri, existingBitmap) { mutableStateOf(existingBitmap) }
+
+    LaunchedEffect(pickedUri) {
+        if (pickedUri != null) {
+            previewBitmap = VisualImageCodec.decodePreviewBitmapFromUri(context, pickedUri)
+        } else {
+            previewBitmap = existingBitmap
+        }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 18.dp)
+                .clip(RoundedCornerShape(16.dp))
+                .background(palette.surface)
+                .border(1.dp, palette.border, RoundedCornerShape(16.dp))
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = if (existingEntry != null && pickedUri == null) "编辑「$word」图解" else "上传「$word」视觉图解",
+                    color = palette.ink,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "更换图片",
+                    color = palette.gold,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable(enabled = !isSaving) { onPickImage() }
+                        .padding(horizontal = 6.dp, vertical = 3.dp)
+                )
+            }
+
+            // 预览图区
+            val bmp = previewBitmap
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(176.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(palette.subtle)
+                    .border(1.dp, palette.border, RoundedCornerShape(12.dp))
+                    .clickable(enabled = !isSaving) { onPickImage() },
+                contentAlignment = Alignment.Center
+            ) {
+                if (bmp != null) {
+                    Image(
+                        bitmap = bmp.asImageBitmap(),
+                        contentDescription = "待上传预览",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    Text(
+                        text = "点击从相册选择图片",
+                        color = palette.inkMuted,
+                        fontSize = 13.sp
+                    )
+                }
+            }
+
+            // 说明输入框 + 一键粘贴
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "场景图解说明（支持 **加粗** / ==高亮==）",
+                    color = palette.inkSec,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Medium
+                )
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(palette.goldSoft)
+                        .border(0.75.dp, palette.goldBorder, RoundedCornerShape(6.dp))
+                        .clickable(enabled = !isSaving) {
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                            val clipText = cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
+                            if (clipText.isNotBlank()) {
+                                onCaptionChange(clipText.trim())
+                                Toast.makeText(context, "已粘贴剪贴板内容", Toast.LENGTH_SHORT).show()
+                            } else {
+                                Toast.makeText(context, "剪贴板为空", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.ContentPaste,
+                        contentDescription = "一键粘贴",
+                        tint = palette.gold,
+                        modifier = Modifier.size(12.dp)
+                    )
+                    Text(
+                        text = "一键粘贴",
+                        color = palette.gold,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+
+            OutlinedTextField(
+                value = captionDraft,
+                onValueChange = onCaptionChange,
+                enabled = !isSaving,
+                placeholder = {
+                    Text(
+                        text = "粘贴或输入场景解释，例如：拳头**紧握** ==clench== 表示用力抓牢...",
+                        fontSize = 12.5.sp,
+                        color = palette.inkMuted
+                    )
+                },
+                minLines = 3,
+                maxLines = 6,
+                textStyle = TextStyle(color = palette.ink, fontSize = 13.5.sp, lineHeight = 20.sp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = palette.gold,
+                    unfocusedBorderColor = palette.border,
+                    focusedContainerColor = palette.pageBg,
+                    unfocusedContainerColor = palette.pageBg
+                ),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            // 仅新上传/替换图片时提供可选关联家族变体
+            if (pickedUri != null && variantCount > 0) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(palette.subtle)
+                        .clickable(enabled = !isSaving) { onLinkVariantsChange(!linkVariants) }
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "同时关联家族树中的 $variantCount 个同根变体",
+                        color = palette.inkSec,
+                        fontSize = 12.sp
+                    )
+                    Box(
+                        modifier = Modifier
+                            .size(16.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(if (linkVariants) palette.ink else Color.Transparent)
+                            .border(1.2.dp, if (linkVariants) palette.ink else palette.inkMuted, RoundedCornerShape(4.dp)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (linkVariants) {
+                            Text("✓", color = palette.pageBg, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TextButton(
+                    onClick = onDismiss,
+                    enabled = !isSaving
+                ) {
+                    Text("取消", color = palette.inkSec)
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (isSaving) palette.inkMuted else palette.ink)
+                        .clickable(enabled = !isSaving) { onSave() }
+                        .padding(horizontal = 16.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (isSaving) {
+                        CircularProgressIndicator(
+                            color = palette.pageBg,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = "压缩保存中...",
+                            color = palette.pageBg,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    } else {
+                        Text(
+                            text = if (pickedUri != null) "压缩并保存" else "保存文案",
+                            color = palette.pageBg,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FullScreenVisualPreviewDialog(
+    bitmap: Bitmap,
+    word: String,
+    onDismiss: () -> Unit
+) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color(0xEB000000))
+                .clickable { onDismiss() },
+            contentAlignment = Alignment.Center
+        ) {
+            Image(
+                bitmap = bitmap.asImageBitmap(),
+                contentDescription = "$word 大图预览",
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 48.dp)
+            )
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .statusBarsPadding()
+                    .padding(16.dp)
+                    .size(36.dp)
+                    .clip(CircleShape)
+                    .background(Color(0x55FFFFFF))
+                    .clickable { onDismiss() },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = "关闭预览",
+                    tint = Color.White,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
         }
     }
 }

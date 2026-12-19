@@ -157,7 +157,7 @@ object AppStorageAnalyzer {
             StorageItemBreakdown(
                 id = CAT_DATABASES,
                 title = "本地离线词典数据库",
-                subtitle = "百万词条本地释义与音标库（lexicon_master.db / lexicon_store.db），不可清理",
+                subtitle = "百万词条本地释义与音标库（lexicon_master.db / lexicon_store.db / word_visuals.db），不可清理",
                 sizeBytes = databasesSize,
                 isCleanable = false
             )

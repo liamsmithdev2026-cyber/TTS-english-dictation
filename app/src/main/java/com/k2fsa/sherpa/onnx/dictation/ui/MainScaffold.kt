@@ -76,6 +76,7 @@ import com.k2fsa.sherpa.onnx.dictation.repository.DictationHistoryRepository
 import com.k2fsa.sherpa.onnx.dictation.repository.LexiconDatabaseRepository
 import com.k2fsa.sherpa.onnx.dictation.repository.NetworkAudioSettingsRepository
 import com.k2fsa.sherpa.onnx.dictation.repository.ReadingMistakeRepository
+import com.k2fsa.sherpa.onnx.dictation.repository.WordVisualRepository
 import com.k2fsa.sherpa.onnx.dictation.repository.WordbookRepository
 import com.k2fsa.sherpa.onnx.dictation.ui.screens.AiErrorImportScreen
 import com.k2fsa.sherpa.onnx.dictation.ui.screens.BasicGrammarScreen
@@ -177,6 +178,7 @@ fun MainScaffold(repository: WordbookRepository) {
         launch(kotlinx.coroutines.Dispatchers.IO) { OfflineDictionaryEngine.init(context) }
         launch(kotlinx.coroutines.Dispatchers.IO) { LexiconDatabaseRepository.initialize(context) }
         launch(kotlinx.coroutines.Dispatchers.IO) { LexiconSqliteEngine.initialize(context) }
+        launch(kotlinx.coroutines.Dispatchers.IO) { WordVisualRepository.initialize(context) }
         launch(kotlinx.coroutines.Dispatchers.IO) {
             com.k2fsa.sherpa.onnx.dictation.engine.TtsPlaybackCoordinator.initialize(context)
             ExternalTtsEngineManager.initEngine(context)
