@@ -2950,45 +2950,46 @@ private fun Step1EnToCnScreen(
     fun flushStep1Telemetry() {
         val recs = telemetry.consumeIfNotFlushed() ?: return
         val endTs = System.currentTimeMillis()
+        val snapStartTs = telemetry.sessionStartTs
+        val snapReplay = telemetry.replayCount
+        val snapPause = telemetry.pauseCount
         val wRecs = recs.filter { DualTrackQuizEngine.effectiveTrack(it.word) == DualTrackQuizEngine.TRACK_WRITE }
         val rRecs = recs.filter { DualTrackQuizEngine.effectiveTrack(it.word) == DualTrackQuizEngine.TRACK_READ }
-        scope.launch {
-            if (wRecs.isNotEmpty() && mode == DrillTrackMode.PROXY_MIXED) {
-                StudyTelemetryRepository.recordChoiceSessionCompleted(
-                    context = context,
-                    repository = repository,
-                    payload = ChoiceSessionPayload(
-                        startTs = telemetry.sessionStartTs,
-                        endTs = endTs,
-                        wordbookId = wordbookId,
-                        track = StudyTelemetryConstants.TRACK_W,
-                        route = StudyTelemetryConstants.ROUTE_READ_PREP,
-                        stage = StudyTelemetryConstants.STAGE_PREP_1,
-                        words = wRecs.map { it.word },
-                        replayCnt = telemetry.replayCount,
-                        pauseCnt = telemetry.pauseCount,
-                        itemRecords = wRecs
-                    )
+        if (wRecs.isNotEmpty() && mode == DrillTrackMode.PROXY_MIXED) {
+            StudyTelemetryRepository.launchRecordChoiceSessionCompleted(
+                context = context,
+                repository = repository,
+                payload = ChoiceSessionPayload(
+                    startTs = snapStartTs,
+                    endTs = endTs,
+                    wordbookId = wordbookId,
+                    track = StudyTelemetryConstants.TRACK_W,
+                    route = StudyTelemetryConstants.ROUTE_READ_PREP,
+                    stage = StudyTelemetryConstants.STAGE_PREP_1,
+                    words = wRecs.map { it.word },
+                    replayCnt = snapReplay,
+                    pauseCnt = snapPause,
+                    itemRecords = wRecs
                 )
-            }
-            if (rRecs.isNotEmpty()) {
-                StudyTelemetryRepository.recordChoiceSessionCompleted(
-                    context = context,
-                    repository = repository,
-                    payload = ChoiceSessionPayload(
-                        startTs = telemetry.sessionStartTs,
-                        endTs = endTs,
-                        wordbookId = wordbookId,
-                        track = StudyTelemetryConstants.TRACK_R,
-                        route = StudyTelemetryConstants.ROUTE_R_3DAY,
-                        stage = StudyTelemetryConstants.STAGE_DAY_1,
-                        words = rRecs.map { it.word },
-                        replayCnt = telemetry.replayCount,
-                        pauseCnt = telemetry.pauseCount,
-                        itemRecords = rRecs
-                    )
+            )
+        }
+        if (rRecs.isNotEmpty()) {
+            StudyTelemetryRepository.launchRecordChoiceSessionCompleted(
+                context = context,
+                repository = repository,
+                payload = ChoiceSessionPayload(
+                    startTs = snapStartTs,
+                    endTs = endTs,
+                    wordbookId = wordbookId,
+                    track = StudyTelemetryConstants.TRACK_R,
+                    route = StudyTelemetryConstants.ROUTE_R_3DAY,
+                    stage = StudyTelemetryConstants.STAGE_DAY_1,
+                    words = rRecs.map { it.word },
+                    replayCnt = snapReplay,
+                    pauseCnt = snapPause,
+                    itemRecords = rRecs
                 )
-            }
+            )
         }
     }
 
@@ -3907,45 +3908,46 @@ private fun Step2CnToEnScreen(
     fun flushStep2Telemetry() {
         val recs = telemetry.consumeIfNotFlushed() ?: return
         val endTs = System.currentTimeMillis()
+        val snapStartTs = telemetry.sessionStartTs
+        val snapReplay = telemetry.replayCount
+        val snapPause = telemetry.pauseCount
         val wRecs = recs.filter { DualTrackQuizEngine.effectiveTrack(it.word) == DualTrackQuizEngine.TRACK_WRITE }
         val rRecs = recs.filter { DualTrackQuizEngine.effectiveTrack(it.word) == DualTrackQuizEngine.TRACK_READ }
-        scope.launch {
-            if (wRecs.isNotEmpty() && mode == DrillTrackMode.PROXY_MIXED) {
-                StudyTelemetryRepository.recordChoiceSessionCompleted(
-                    context = context,
-                    repository = repository,
-                    payload = ChoiceSessionPayload(
-                        startTs = telemetry.sessionStartTs,
-                        endTs = endTs,
-                        wordbookId = wordbookId,
-                        track = StudyTelemetryConstants.TRACK_W,
-                        route = StudyTelemetryConstants.ROUTE_READ_PREP,
-                        stage = StudyTelemetryConstants.STAGE_PREP_2,
-                        words = wRecs.map { it.word },
-                        replayCnt = telemetry.replayCount,
-                        pauseCnt = telemetry.pauseCount,
-                        itemRecords = wRecs
-                    )
+        if (wRecs.isNotEmpty() && mode == DrillTrackMode.PROXY_MIXED) {
+            StudyTelemetryRepository.launchRecordChoiceSessionCompleted(
+                context = context,
+                repository = repository,
+                payload = ChoiceSessionPayload(
+                    startTs = snapStartTs,
+                    endTs = endTs,
+                    wordbookId = wordbookId,
+                    track = StudyTelemetryConstants.TRACK_W,
+                    route = StudyTelemetryConstants.ROUTE_READ_PREP,
+                    stage = StudyTelemetryConstants.STAGE_PREP_2,
+                    words = wRecs.map { it.word },
+                    replayCnt = snapReplay,
+                    pauseCnt = snapPause,
+                    itemRecords = wRecs
                 )
-            }
-            if (rRecs.isNotEmpty()) {
-                StudyTelemetryRepository.recordChoiceSessionCompleted(
-                    context = context,
-                    repository = repository,
-                    payload = ChoiceSessionPayload(
-                        startTs = telemetry.sessionStartTs,
-                        endTs = endTs,
-                        wordbookId = wordbookId,
-                        track = StudyTelemetryConstants.TRACK_R,
-                        route = StudyTelemetryConstants.ROUTE_R_3DAY,
-                        stage = StudyTelemetryConstants.STAGE_DAY_1,
-                        words = rRecs.map { it.word },
-                        replayCnt = telemetry.replayCount,
-                        pauseCnt = telemetry.pauseCount,
-                        itemRecords = rRecs
-                    )
+            )
+        }
+        if (rRecs.isNotEmpty()) {
+            StudyTelemetryRepository.launchRecordChoiceSessionCompleted(
+                context = context,
+                repository = repository,
+                payload = ChoiceSessionPayload(
+                    startTs = snapStartTs,
+                    endTs = endTs,
+                    wordbookId = wordbookId,
+                    track = StudyTelemetryConstants.TRACK_R,
+                    route = StudyTelemetryConstants.ROUTE_R_3DAY,
+                    stage = StudyTelemetryConstants.STAGE_DAY_1,
+                    words = rRecs.map { it.word },
+                    replayCnt = snapReplay,
+                    pauseCnt = snapPause,
+                    itemRecords = rRecs
                 )
-            }
+            )
         }
     }
 
@@ -5005,45 +5007,46 @@ private fun FinalCheckTwoPhaseScreen(
     fun flushFinalTelemetry() {
         val recs = finalTelemetry.consumeIfNotFlushed() ?: return
         val endTs = System.currentTimeMillis()
+        val snapStartTs = finalTelemetry.sessionStartTs
+        val snapReplay = finalTelemetry.replayCount
+        val snapPause = finalTelemetry.pauseCount
         val d2Recs = recs.filter { it.stageOverride != StudyTelemetryConstants.STAGE_DAY_3 }
         val d3Recs = recs.filter { it.stageOverride == StudyTelemetryConstants.STAGE_DAY_3 }
-        scope.launch {
-            if (d2Recs.isNotEmpty()) {
-                StudyTelemetryRepository.recordChoiceSessionCompleted(
-                    context = context,
-                    repository = repository,
-                    payload = ChoiceSessionPayload(
-                        startTs = finalTelemetry.sessionStartTs,
-                        endTs = endTs,
-                        wordbookId = wordbookId,
-                        track = StudyTelemetryConstants.TRACK_R,
-                        route = StudyTelemetryConstants.ROUTE_R_3DAY,
-                        stage = StudyTelemetryConstants.STAGE_DAY_2,
-                        words = d2Recs.map { it.word },
-                        replayCnt = finalTelemetry.replayCount,
-                        pauseCnt = finalTelemetry.pauseCount,
-                        itemRecords = d2Recs
-                    )
+        if (d2Recs.isNotEmpty()) {
+            StudyTelemetryRepository.launchRecordChoiceSessionCompleted(
+                context = context,
+                repository = repository,
+                payload = ChoiceSessionPayload(
+                    startTs = snapStartTs,
+                    endTs = endTs,
+                    wordbookId = wordbookId,
+                    track = StudyTelemetryConstants.TRACK_R,
+                    route = StudyTelemetryConstants.ROUTE_R_3DAY,
+                    stage = StudyTelemetryConstants.STAGE_DAY_2,
+                    words = d2Recs.map { it.word },
+                    replayCnt = snapReplay,
+                    pauseCnt = snapPause,
+                    itemRecords = d2Recs
                 )
-            }
-            if (d3Recs.isNotEmpty()) {
-                StudyTelemetryRepository.recordChoiceSessionCompleted(
-                    context = context,
-                    repository = repository,
-                    payload = ChoiceSessionPayload(
-                        startTs = finalTelemetry.sessionStartTs,
-                        endTs = endTs,
-                        wordbookId = wordbookId,
-                        track = StudyTelemetryConstants.TRACK_R,
-                        route = StudyTelemetryConstants.ROUTE_R_3DAY,
-                        stage = StudyTelemetryConstants.STAGE_DAY_3,
-                        words = d3Recs.map { it.word },
-                        replayCnt = finalTelemetry.replayCount,
-                        pauseCnt = finalTelemetry.pauseCount,
-                        itemRecords = d3Recs
-                    )
+            )
+        }
+        if (d3Recs.isNotEmpty()) {
+            StudyTelemetryRepository.launchRecordChoiceSessionCompleted(
+                context = context,
+                repository = repository,
+                payload = ChoiceSessionPayload(
+                    startTs = snapStartTs,
+                    endTs = endTs,
+                    wordbookId = wordbookId,
+                    track = StudyTelemetryConstants.TRACK_R,
+                    route = StudyTelemetryConstants.ROUTE_R_3DAY,
+                    stage = StudyTelemetryConstants.STAGE_DAY_3,
+                    words = d3Recs.map { it.word },
+                    replayCnt = snapReplay,
+                    pauseCnt = snapPause,
+                    itemRecords = d3Recs
                 )
-            }
+            )
         }
     }
 

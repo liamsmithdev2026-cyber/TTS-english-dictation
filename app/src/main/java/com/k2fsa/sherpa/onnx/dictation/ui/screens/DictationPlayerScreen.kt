@@ -268,16 +268,14 @@ fun DictationPlayerScreen(
             val sid = telemetrySessionId
             val rep = replayClickCount
             val pau = pauseClickCount
-            scope.launch {
-                StudyTelemetryRepository.finishDictationSession(
-                    context = context,
-                    repository = repository,
-                    sessionId = sid,
-                    endTs = System.currentTimeMillis(),
-                    replayCnt = rep,
-                    pauseCnt = pau
-                )
-            }
+            StudyTelemetryRepository.launchFinishDictationSession(
+                context = context,
+                repository = repository,
+                sessionId = sid,
+                endTs = System.currentTimeMillis(),
+                replayCnt = rep,
+                pauseCnt = pau
+            )
         }
         if (sessionMode == AutoFamiliarPromotionEngine.MODE_FINAL_MASTERY_CHECK &&
             wordbookId.isNotBlank() &&
@@ -307,16 +305,14 @@ fun DictationPlayerScreen(
             val sid = telemetrySessionId
             val rep = replayClickCount
             val pau = pauseClickCount
-            scope.launch {
-                StudyTelemetryRepository.finishDictationSession(
-                    context = context,
-                    repository = repository,
-                    sessionId = sid,
-                    endTs = System.currentTimeMillis(),
-                    replayCnt = rep,
-                    pauseCnt = pau
-                )
-            }
+            StudyTelemetryRepository.launchFinishDictationSession(
+                context = context,
+                repository = repository,
+                sessionId = sid,
+                endTs = System.currentTimeMillis(),
+                replayCnt = rep,
+                pauseCnt = pau
+            )
         }
         if (sessionMode == AutoFamiliarPromotionEngine.MODE_FINAL_MASTERY_CHECK &&
             wordbookId.isNotBlank() &&

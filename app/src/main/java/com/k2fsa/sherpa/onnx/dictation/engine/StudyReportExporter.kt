@@ -176,10 +176,14 @@ object StudyReportExporter {
         }
 
         val currentWb = repository.currentWordbookFlow.value
+        val activeWordbookId = currentWb?.id.orEmpty()
         val activeChapters = currentWb?.chapters.orEmpty()
         val bookTitle = sanitize(currentWb?.title ?: "未选择词书")
         val currentWords = if (currentWb != null) repository.getWords(currentWb.id) else emptyList()
-        val globalReadingWords = repository.getAllGlobalReadingWords()
+        val currentBookWordKeys = currentWords
+            .map { it.word.trim().lowercase(Locale.US) }
+            .filter { it.isNotBlank() }
+            .toSet()
         val totalBookWords = currentWords.size
         val masteredBookWords = currentWords.count { it.studyStatus == 3 }
         val bookProgressStr = if (totalBookWords > 0) {
@@ -189,7 +193,13 @@ object StudyReportExporter {
         }
 
         val sessions = StudyTelemetryRepository.querySessionsForDates(context, dateSet)
-        val errorEvents = StudyTelemetryRepository.queryRecentErrorEventsForDates(context, dateSet, limit = 200)
+        val errorEvents = StudyTelemetryRepository.queryRecentErrorEventsForWordbook(
+            context = context,
+            selectedDates = dateSet,
+            wordbookId = activeWordbookId,
+            currentBookWordKeys = currentBookWordKeys,
+            limit = 200
+        )
         val wordTelemetry = StudyTelemetryRepository.queryAllWordTelemetry(context)
         val backlogSnapshots = StudyTelemetryRepository.queryBacklogSnapshots(context, safeStart, safeEnd)
             .filterKeys { it in dateSet }
@@ -256,7 +266,7 @@ object StudyReportExporter {
 
         // 区块 1: REPORT_META (2 列)
         sb.append("// ===== REPORT_META =====\n")
-        sb.append("// 键|值\n")
+        sb.append("// 字段名|字段值\n")
         sb.append("period|").append(periodValue).append('\n')
         sb.append("book|").append(bookTitle).append('\n')
         sb.append("active_days|").append(activeDays).append('\n')
@@ -315,7 +325,7 @@ object StudyReportExporter {
 
         // 区块 3: SESSION_LOG (严格 22 列，零 ;calib=)
         sb.append("// ===== SESSION_LOG =====\n")
-        sb.append("// 开始时间|结束时间|轨道|路径|阶段|交互模态|单元范围|词数|耗时min|每词秒数|通过数|通过率|打回数|本组平均词长|距上组间隔min|开练前积压数|语速|重播次数|暂停次数|中位RTms|P90RTms|行为指纹\n")
+        sb.append("// 开始时间|结束时间|轨道|路径|阶段|交互模态|单元范围|词数|耗时min|每词秒数|通过数|通过率|打回数|本组平均词长|距上组间隔min|开练前积压数|语速|重播次数|暂停次数|中位RTms|P90RTms|行为指纹包\n")
         for (s in sessions) {
             val durMin = fmtDurationMin(s.startTs, s.endTs)
             val totalSec = if (s.endTs > s.startTs) (s.endTs - s.startTs) / 1000.0 else (durMin * 60.0)
@@ -389,11 +399,13 @@ object StudyReportExporter {
                 else -> StudyTelemetryConstants.STATUS_NEW
             }
             val lastRoute = sanitize(tel?.lastRoute ?: StudyTelemetryConstants.ROUTE_DICT_ONLY)
-            val wTot = maxOf(w.dictationTotalCount, tel?.wTotalAttempts ?: 0)
-            val wPass = tel?.wPassCount ?: 0
+            val spellErr = maxOf(w.wordErrorCount, w.errorCount)
+            val maxDimErr = maxOf(spellErr, w.posErrorCount, w.meaningErrorCount)
+            val rawPassFallback = maxOf(w.consecutiveCorrectCount, w.seqCorrectStreak, if (w.studyStatus == 3) 1 else 0)
+            val wTot = maxOf(w.dictationTotalCount, tel?.wTotalAttempts ?: 0, rawPassFallback + maxDimErr)
+            val wPass = maxOf(tel?.wPassCount ?: 0, rawPassFallback).coerceAtMost(wTot)
             val wFinalReq = tel?.wFinalRequeueCount ?: 0
             val wBlank = tel?.wBlankCount ?: 0
-            val spellErr = maxOf(w.wordErrorCount, w.errorCount)
             val snapSpell = sanitize(w.lastWrongSpelling)
             val snapPos = sanitize(w.lastWrongPos)
             val snapMean = sanitize(w.lastWrongMeaning)
@@ -421,16 +433,26 @@ object StudyReportExporter {
         sb.append("// ===== TRACK_R_STATS =====\n")
         sb.append("// 英文|单元|当前天数|总作答次数|答错次数|最常误选干扰项|平均RTms|当前状态\n")
         val distractorFreqByWord = HashMap<String, HashMap<String, Int>>()
+        val mistakeCountByWord = HashMap<String, Int>()
         for (ev in errorEvents) {
-            if (ev.track == StudyTelemetryConstants.TRACK_R && ev.distractorWord.isNotBlank() && ev.distractorWord != "-") {
+            if (ev.track == StudyTelemetryConstants.TRACK_R) {
                 val wl = ev.word.trim().lowercase(Locale.US)
-                val bucket = distractorFreqByWord.getOrPut(wl) { HashMap() }
-                bucket[ev.distractorWord] = (bucket[ev.distractorWord] ?: 0) + 1
+                if (ev.distractorWord.isNotBlank() && ev.distractorWord != "-") {
+                    val bucket = distractorFreqByWord.getOrPut(wl) { HashMap() }
+                    bucket[ev.distractorWord] = (bucket[ev.distractorWord] ?: 0) + 1
+                }
             }
         }
         for (rm in ReadingMistakeRepository.mistakesFlow.value) {
+            val wl = rm.word.trim().lowercase(Locale.US)
+            val matchesBook = when {
+                activeWordbookId.isBlank() -> true
+                rm.wordbookId.isNotBlank() -> rm.wordbookId == activeWordbookId
+                else -> wl in currentBookWordKeys
+            }
+            if (!matchesBook || wl !in currentBookWordKeys) continue
+            mistakeCountByWord[wl] = (mistakeCountByWord[wl] ?: 0) + 1
             if (rm.wrongOptionText.isNotBlank() && !rm.wrongOptionText.contains("不认识")) {
-                val wl = rm.word.trim().lowercase(Locale.US)
                 val bucket = distractorFreqByWord.getOrPut(wl) { HashMap() }
                 val cleanOpt = sanitize(rm.wrongOptionText)
                 if (cleanOpt != "-") {
@@ -439,8 +461,8 @@ object StudyReportExporter {
             }
         }
 
-        val rWordsSource: List<WordItem> = globalReadingWords.ifEmpty {
-            currentWords.filter { DualTrackQuizEngine.effectiveTrack(it) == DualTrackQuizEngine.TRACK_READ }
+        val rWordsSource: List<WordItem> = currentWords.filter {
+            DualTrackQuizEngine.effectiveTrack(it) == DualTrackQuizEngine.TRACK_READ
         }
         val rWordsForExport = rWordsSource
             .filter { w ->
@@ -463,8 +485,16 @@ object StudyReportExporter {
                 w.stage2Done -> StudyTelemetryConstants.STAGE_DAY_2
                 else -> StudyTelemetryConstants.STAGE_DAY_1
             }
-            val rTot = tel?.rTotalAttempts ?: 0
-            val rErr = tel?.rErrorCount ?: 0
+            val histMistakes = mistakeCountByWord[wl] ?: 0
+            val rErr = maxOf(tel?.rErrorCount ?: 0, histMistakes)
+            val stageMinAttempts = when {
+                w.studyStatus == 3 -> 3
+                w.finalStreak >= 1 && w.stage2Done -> 2
+                w.stage2Done -> 2
+                w.stage1Done || w.studyStatus >= 1 -> 1
+                else -> 0
+            }
+            val rTot = maxOf(tel?.rTotalAttempts ?: 0, rErr + stageMinAttempts)
             val topDistractor = distractorFreqByWord[wl]
                 ?.maxByOrNull { it.value }
                 ?.key

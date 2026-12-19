@@ -14,7 +14,10 @@ import com.k2fsa.sherpa.onnx.dictation.engine.LexiconSqliteEngine
 import com.k2fsa.sherpa.onnx.dictation.model.ChapterInfo
 import com.k2fsa.sherpa.onnx.dictation.model.WordItem
 import com.k2fsa.sherpa.onnx.dictation.parser.GradingWordItem
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -295,6 +298,34 @@ object StudyTelemetryRepository {
     private const val TAG = "StudyTelemetryRepo"
     private val mutex = Mutex()
     private val gson = Gson()
+    private val telemetryScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    fun launchFinishDictationSession(
+        context: Context,
+        repository: WordbookRepository,
+        sessionId: String?,
+        endTs: Long,
+        replayCnt: Int,
+        pauseCnt: Int
+    ) {
+        if (sessionId.isNullOrBlank()) return
+        val appCtx = context.applicationContext
+        telemetryScope.launch {
+            finishDictationSession(appCtx, repository, sessionId, endTs, replayCnt, pauseCnt)
+        }
+    }
+
+    fun launchRecordChoiceSessionCompleted(
+        context: Context,
+        repository: WordbookRepository,
+        payload: ChoiceSessionPayload
+    ) {
+        if (payload.itemRecords.isEmpty()) return
+        val appCtx = context.applicationContext
+        telemetryScope.launch {
+            recordChoiceSessionCompleted(appCtx, repository, payload)
+        }
+    }
 
     fun formatDateStr(ts: Long): String {
         return SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(ts))
@@ -765,6 +796,9 @@ object StudyTelemetryRepository {
                 }
 
                 val updateCv = ContentValues().apply {
+                    if (isFinalStage) {
+                        put("stage", StudyTelemetryConstants.STAGE_FINAL_SHUFFLE)
+                    }
                     put("pass_cnt", passCnt)
                     put("requeue_cnt", requeueCnt)
                     put("newly_mastered_cnt", newlyMasteredCount)
@@ -921,8 +955,8 @@ object StudyTelemetryRepository {
                         db = db,
                         word = r.word.word.trim(),
                         lastRoute = if (isW) StudyTelemetryConstants.ROUTE_READ_PREP else null,
-                        wAttemptDelta = 0,
-                        wPassDelta = 0,
+                        wAttemptDelta = if (isW) 1 else 0,
+                        wPassDelta = if (isW && r.isCorrect) 1 else 0,
                         wFinalRequeueDelta = 0,
                         wBlankDelta = 0,
                         rAttemptDelta = if (!isW) 1 else 0,
@@ -1244,6 +1278,74 @@ object StudyTelemetryRepository {
         return queryRecentErrorEvents(context, sorted.first(), sorted.last(), limit = limit * 4)
             .filter { it.dateStr in selectedDates }
             .take(limit)
+    }
+
+    /**
+     * 按离散日期集合 + 当前词书过滤错题事件（优先按关联 session.wordbook_id 精确匹配；
+     * 若历史 session 未记 wordbook_id，则兜底要求 word 属于当前词书词集合）
+     */
+    suspend fun queryRecentErrorEventsForWordbook(
+        context: Context,
+        selectedDates: Set<String>,
+        wordbookId: String,
+        currentBookWordKeys: Set<String>,
+        limit: Int = 200
+    ): List<ErrorEventEntity> = withContext(Dispatchers.IO) {
+        if (selectedDates.isEmpty()) return@withContext emptyList()
+        val sorted = selectedDates.sorted()
+        val startDateStr = sorted.first()
+        val endDateStr = sorted.last()
+        mutex.withLock {
+            val db = getDb(context) ?: return@withLock emptyList()
+            val out = mutableListOf<ErrorEventEntity>()
+            runCatching {
+                val sql = """
+                    SELECT e.id, e.session_id, e.event_ts, e.date_str, e.track, e.stage,
+                           e.item_index, e.batch_size, e.word, e.err_type, e.user_input,
+                           e.correct_ref, e.distractor_word, COALESCE(s.wordbook_id, '') AS sess_wb_id
+                    FROM ${LexiconSqliteEngine.TABLE_ERROR_EVENTS} e
+                    LEFT JOIN ${LexiconSqliteEngine.TABLE_STUDY_SESSIONS} s ON e.session_id = s.session_id
+                    WHERE e.date_str >= ? AND e.date_str <= ?
+                    ORDER BY e.event_ts DESC
+                    LIMIT ?
+                """.trimIndent()
+                val c = db.rawQuery(sql, arrayOf(startDateStr, endDateStr, (limit * 6).toString()))
+                while (c.moveToNext() && out.size < limit) {
+                    val dStr = c.getString(3).orEmpty()
+                    if (dStr !in selectedDates) continue
+                    val wordText = c.getString(8).orEmpty()
+                    val wordKey = wordText.trim().lowercase(Locale.US)
+                    val sessWbId = c.getString(13).orEmpty()
+                    val belongsToBook = when {
+                        wordbookId.isBlank() -> true
+                        sessWbId.isNotBlank() -> sessWbId == wordbookId
+                        else -> wordKey in currentBookWordKeys
+                    }
+                    if (!belongsToBook) continue
+                    out.add(
+                        ErrorEventEntity(
+                            id = c.getString(0),
+                            sessionId = c.getString(1),
+                            eventTs = c.getLong(2),
+                            dateStr = dStr,
+                            track = c.getString(4),
+                            stage = c.getString(5),
+                            itemIndex = c.getInt(6),
+                            batchSize = c.getInt(7),
+                            word = wordText,
+                            errType = c.getString(9),
+                            userInput = c.getString(10).orEmpty().ifBlank { "-" },
+                            correctRef = c.getString(11).orEmpty().ifBlank { "-" },
+                            distractorWord = c.getString(12).orEmpty().ifBlank { "-" }
+                        )
+                    )
+                }
+                c.close()
+            }.onFailure {
+                Log.w(TAG, "queryRecentErrorEventsForWordbook failed: ${it.message}")
+            }
+            out
+        }
     }
 
     private fun parseOrderedWords(json: String?): List<String> {
