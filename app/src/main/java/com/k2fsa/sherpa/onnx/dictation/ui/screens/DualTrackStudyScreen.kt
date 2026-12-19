@@ -86,6 +86,9 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.k2fsa.sherpa.onnx.dictation.engine.DatabasePosNormalizer
 import com.k2fsa.sherpa.onnx.dictation.engine.DualTrackQuestion
 import com.k2fsa.sherpa.onnx.dictation.engine.DualTrackQuizEngine
@@ -98,7 +101,11 @@ import com.k2fsa.sherpa.onnx.dictation.model.DisplaySettingsRepository
 import com.k2fsa.sherpa.onnx.dictation.model.WordItem
 import com.k2fsa.sherpa.onnx.dictation.model.WordListFilterStateStore
 import com.k2fsa.sherpa.onnx.dictation.model.Wordbook
+import com.k2fsa.sherpa.onnx.dictation.repository.ChoiceSessionPayload
+import com.k2fsa.sherpa.onnx.dictation.repository.ChoiceSessionTelemetryTracker
 import com.k2fsa.sherpa.onnx.dictation.repository.ReadingMistakeRepository
+import com.k2fsa.sherpa.onnx.dictation.repository.StudyTelemetryConstants
+import com.k2fsa.sherpa.onnx.dictation.repository.StudyTelemetryRepository
 import com.k2fsa.sherpa.onnx.dictation.repository.WordbookRepository
 import com.k2fsa.sherpa.onnx.dictation.ui.theme.LocalAppColors
 import kotlinx.coroutines.Dispatchers
@@ -2907,6 +2914,8 @@ private fun Step1EnToCnScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val telemetry = remember(sessionKey) { ChoiceSessionTelemetryTracker() }
     val autoAdvanceDelayMs = remember(sessionKey) { DualTrackQuizEngine.getAutoAdvanceDelayMs(context) }
     val autoSpeakEnabled = remember(sessionKey) { DualTrackQuizEngine.isAutoSpeakEnabled(context) }
     val baseTrapProb = remember(sessionKey) { DualTrackQuizEngine.getNoneTrapPercent(context) / 100.0 }
@@ -2933,8 +2942,69 @@ private fun Step1EnToCnScreen(
     var reviewIndex by remember(sessionKey) { mutableStateOf<Int?>(null) }
     var reviewInspectedChoiceIdx by remember(sessionKey, reviewIndex) { mutableStateOf<Int?>(null) }
     val openWordDictSafely: (String) -> Unit = { wordText ->
+        telemetry.pauseTimer(countAsPause = true)
         if (isAnswered) autoAdvancePaused = true
         onOpenWordDictionary(wordText)
+    }
+
+    fun flushStep1Telemetry() {
+        val recs = telemetry.consumeIfNotFlushed() ?: return
+        val endTs = System.currentTimeMillis()
+        val wRecs = recs.filter { DualTrackQuizEngine.effectiveTrack(it.word) == DualTrackQuizEngine.TRACK_WRITE }
+        val rRecs = recs.filter { DualTrackQuizEngine.effectiveTrack(it.word) == DualTrackQuizEngine.TRACK_READ }
+        scope.launch {
+            if (wRecs.isNotEmpty() && mode == DrillTrackMode.PROXY_MIXED) {
+                StudyTelemetryRepository.recordChoiceSessionCompleted(
+                    context = context,
+                    repository = repository,
+                    payload = ChoiceSessionPayload(
+                        startTs = telemetry.sessionStartTs,
+                        endTs = endTs,
+                        wordbookId = wordbookId,
+                        track = StudyTelemetryConstants.TRACK_W,
+                        route = StudyTelemetryConstants.ROUTE_READ_PREP,
+                        stage = StudyTelemetryConstants.STAGE_PREP_1,
+                        words = wRecs.map { it.word },
+                        replayCnt = telemetry.replayCount,
+                        pauseCnt = telemetry.pauseCount,
+                        itemRecords = wRecs
+                    )
+                )
+            }
+            if (rRecs.isNotEmpty()) {
+                StudyTelemetryRepository.recordChoiceSessionCompleted(
+                    context = context,
+                    repository = repository,
+                    payload = ChoiceSessionPayload(
+                        startTs = telemetry.sessionStartTs,
+                        endTs = endTs,
+                        wordbookId = wordbookId,
+                        track = StudyTelemetryConstants.TRACK_R,
+                        route = StudyTelemetryConstants.ROUTE_R_3DAY,
+                        stage = StudyTelemetryConstants.STAGE_DAY_1,
+                        words = rRecs.map { it.word },
+                        replayCnt = telemetry.replayCount,
+                        pauseCnt = telemetry.pauseCount,
+                        itemRecords = rRecs
+                    )
+                )
+            }
+        }
+    }
+
+    DisposableEffect(lifecycleOwner, sessionKey) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_PAUSE -> telemetry.pauseTimer(countAsPause = true)
+                Lifecycle.Event.ON_RESUME -> if (reviewIndex == null && !isAnswered) telemetry.resumeTimer()
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            flushStep1Telemetry()
+        }
     }
 
     LaunchedEffect(allPoolWords) {
@@ -2982,6 +3052,10 @@ private fun Step1EnToCnScreen(
     // 切到新词自动秒发音 + 后台预合成缓冲下 4 词（即使关闭自动发音也预热当前词与后续词，确保手点秒播）
     LaunchedEffect(currentWord?.id, cursor, sessionKey, reviewIndex) {
         if (currentWord != null && reviewIndex == null) {
+            if (!isAnswered) {
+                telemetry.onQuestionShown(currentWord, "${sessionKey}_${cursor}_${currentWord.id}")
+                telemetry.resumeTimer()
+            }
             val upcoming = (1..4).mapNotNull { queue.getOrNull(cursor + it) }
             if (autoSpeakEnabled) {
                 onSpeak(currentWord)
@@ -2989,6 +3063,8 @@ private fun Step1EnToCnScreen(
             } else {
                 onPrebuffer(listOf(currentWord) + upcoming)
             }
+        } else if (reviewIndex != null) {
+            telemetry.pauseTimer(countAsPause = true)
         }
     }
 
@@ -3000,6 +3076,7 @@ private fun Step1EnToCnScreen(
         delay(autoAdvanceDelayMs)
         if (cursor + 1 >= queue.size) {
             pendingPersistJob?.join()
+            flushStep1Telemetry()
             val fresh = repository.getWords(wordbookId)
             val finalList = fresh.ifEmpty { latestSnapshot }
             latestSnapshot = finalList
@@ -3348,6 +3425,7 @@ private fun Step1EnToCnScreen(
                             .background(if (isSpeaking) palette.goldSoft else palette.pageBg)
                             .border(1.dp, if (isSpeaking) palette.gold else palette.border, CircleShape)
                             .clickable {
+                                telemetry.recordReplay()
                                 if (isAnswered) autoAdvancePaused = true
                                 onSpeak(currentWord)
                             },
@@ -3380,6 +3458,15 @@ private fun Step1EnToCnScreen(
                             selectedIdx = idx
                             isAnswered = true
                             isCurrentCorrect = choice.isCorrect
+                            telemetry.finishQuestion(
+                                itemIndex = cursor + 1,
+                                word = currentWord,
+                                isCorrect = choice.isCorrect,
+                                errType = if (choice.isCorrect) "" else StudyTelemetryConstants.ERR_CONFUSE,
+                                userInput = if (choice.isCorrect) "-" else choice.text,
+                                correctRef = DualTrackQuizEngine.formatDisplayMeaning(currentWord),
+                                distractorWord = if (choice.isCorrect) "-" else (choice.wordItem?.word ?: choice.text)
+                            )
                             lastWasNoneTrap = question.isNoneTrap
                             val now = System.currentTimeMillis()
                             val realDisp = DualTrackQuizEngine.formatDisplayMeaning(currentWord)
@@ -3576,6 +3663,15 @@ private fun Step1EnToCnScreen(
                             isAnswered = true
                             isCurrentCorrect = false
                             autoAdvancePaused = true
+                            telemetry.finishQuestion(
+                                itemIndex = cursor + 1,
+                                word = currentWord,
+                                isCorrect = false,
+                                errType = StudyTelemetryConstants.ERR_MEANING,
+                                userInput = "不认识",
+                                correctRef = realDisp,
+                                distractorWord = "-"
+                            )
                             lastWasNoneTrap = question.isNoneTrap
                             wrongCount += 1
                             failedInBatchIds = failedInBatchIds + currentWord.id
@@ -3716,6 +3812,7 @@ private fun Step1EnToCnScreen(
                                     if (isLast) {
                                         scope.launch {
                                             pendingPersistJob?.join()
+                                            flushStep1Telemetry()
                                             val fresh = repository.getWords(wordbookId)
                                             val finalList = fresh.ifEmpty { latestSnapshot }
                                             latestSnapshot = finalList
@@ -3773,6 +3870,8 @@ private fun Step2CnToEnScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val telemetry = remember(sessionKey) { ChoiceSessionTelemetryTracker() }
     val autoAdvanceDelayMs = remember(sessionKey) { DualTrackQuizEngine.getAutoAdvanceDelayMs(context) }
     val autoSpeakEnabled = remember(sessionKey) { DualTrackQuizEngine.isAutoSpeakEnabled(context) }
 
@@ -3800,8 +3899,69 @@ private fun Step2CnToEnScreen(
     var reviewIndex by remember(sessionKey) { mutableStateOf<Int?>(null) }
     var reviewInspectedChoiceIdx by remember(sessionKey, reviewIndex) { mutableStateOf<Int?>(null) }
     val openWordDictSafely: (String) -> Unit = { wordText ->
+        telemetry.pauseTimer(countAsPause = true)
         if (isAnswered) autoAdvancePaused = true
         onOpenWordDictionary(wordText)
+    }
+
+    fun flushStep2Telemetry() {
+        val recs = telemetry.consumeIfNotFlushed() ?: return
+        val endTs = System.currentTimeMillis()
+        val wRecs = recs.filter { DualTrackQuizEngine.effectiveTrack(it.word) == DualTrackQuizEngine.TRACK_WRITE }
+        val rRecs = recs.filter { DualTrackQuizEngine.effectiveTrack(it.word) == DualTrackQuizEngine.TRACK_READ }
+        scope.launch {
+            if (wRecs.isNotEmpty() && mode == DrillTrackMode.PROXY_MIXED) {
+                StudyTelemetryRepository.recordChoiceSessionCompleted(
+                    context = context,
+                    repository = repository,
+                    payload = ChoiceSessionPayload(
+                        startTs = telemetry.sessionStartTs,
+                        endTs = endTs,
+                        wordbookId = wordbookId,
+                        track = StudyTelemetryConstants.TRACK_W,
+                        route = StudyTelemetryConstants.ROUTE_READ_PREP,
+                        stage = StudyTelemetryConstants.STAGE_PREP_2,
+                        words = wRecs.map { it.word },
+                        replayCnt = telemetry.replayCount,
+                        pauseCnt = telemetry.pauseCount,
+                        itemRecords = wRecs
+                    )
+                )
+            }
+            if (rRecs.isNotEmpty()) {
+                StudyTelemetryRepository.recordChoiceSessionCompleted(
+                    context = context,
+                    repository = repository,
+                    payload = ChoiceSessionPayload(
+                        startTs = telemetry.sessionStartTs,
+                        endTs = endTs,
+                        wordbookId = wordbookId,
+                        track = StudyTelemetryConstants.TRACK_R,
+                        route = StudyTelemetryConstants.ROUTE_R_3DAY,
+                        stage = StudyTelemetryConstants.STAGE_DAY_1,
+                        words = rRecs.map { it.word },
+                        replayCnt = telemetry.replayCount,
+                        pauseCnt = telemetry.pauseCount,
+                        itemRecords = rRecs
+                    )
+                )
+            }
+        }
+    }
+
+    DisposableEffect(lifecycleOwner, sessionKey) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_PAUSE -> telemetry.pauseTimer(countAsPause = true)
+                Lifecycle.Event.ON_RESUME -> if (reviewIndex == null && !isAnswered) telemetry.resumeTimer()
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            flushStep2Telemetry()
+        }
     }
 
     LaunchedEffect(allPoolWords) {
@@ -3839,13 +3999,21 @@ private fun Step2CnToEnScreen(
 
     // 预缓冲当前正解 + 4 个英文选项 + 下 2 词（汉译英不出题前自动播答案，保持考记忆）
     LaunchedEffect(currentWord?.id, cursor, sessionKey, reviewIndex) {
-        if (currentWord != null && reviewIndex == null && autoSpeakEnabled) {
-            val targets = buildList {
-                add(currentWord)
-                question?.choices.orEmpty().mapNotNull { it.wordItem }.forEach { add(it) }
-                (1..2).mapNotNull { shuffledQueue.getOrNull(cursor + it) }.forEach { add(it) }
+        if (currentWord != null && reviewIndex == null) {
+            if (!isAnswered) {
+                telemetry.onQuestionShown(currentWord, "${sessionKey}_${cursor}_${currentWord.id}")
+                telemetry.resumeTimer()
             }
-            onPrebuffer(targets)
+            if (autoSpeakEnabled) {
+                val targets = buildList {
+                    add(currentWord)
+                    question?.choices.orEmpty().mapNotNull { it.wordItem }.forEach { add(it) }
+                    (1..2).mapNotNull { shuffledQueue.getOrNull(cursor + it) }.forEach { add(it) }
+                }
+                onPrebuffer(targets)
+            }
+        } else if (reviewIndex != null) {
+            telemetry.pauseTimer(countAsPause = true)
         }
     }
 
@@ -3857,6 +4025,7 @@ private fun Step2CnToEnScreen(
         delay(autoAdvanceDelayMs + 250L)
         if (cursor + 1 >= shuffledQueue.size) {
             pendingPersistJob?.join()
+            flushStep2Telemetry()
             val fresh = repository.getWords(wordbookId)
             val finalList = fresh.ifEmpty { latestSnapshot }
             latestSnapshot = finalList
@@ -4124,6 +4293,7 @@ private fun Step2CnToEnScreen(
                             .background(if (isSpeaking) palette.goldSoft else palette.pageBg)
                             .border(1.dp, if (isSpeaking) palette.gold else palette.border, CircleShape)
                             .clickable {
+                                telemetry.recordReplay()
                                 if (isAnswered) autoAdvancePaused = true
                                 onSpeak(currentWord)
                             },
@@ -4156,6 +4326,15 @@ private fun Step2CnToEnScreen(
                             selectedIdx = idx
                             isAnswered = true
                             isCurrentCorrect = choice.isCorrect
+                            telemetry.finishQuestion(
+                                itemIndex = cursor + 1,
+                                word = currentWord,
+                                isCorrect = choice.isCorrect,
+                                errType = if (choice.isCorrect) "" else StudyTelemetryConstants.ERR_CONFUSE,
+                                userInput = if (choice.isCorrect) "-" else choice.text,
+                                correctRef = currentWord.word,
+                                distractorWord = if (choice.isCorrect) "-" else (choice.wordItem?.word ?: choice.text)
+                            )
                             val now = System.currentTimeMillis()
                             val isReadWord = DualTrackQuizEngine.effectiveTrack(currentWord) == DualTrackQuizEngine.TRACK_READ
                             val useRBehavior = mode == DrillTrackMode.R_TRACK || isReadWord
@@ -4313,6 +4492,15 @@ private fun Step2CnToEnScreen(
                             isAnswered = true
                             isCurrentCorrect = false
                             autoAdvancePaused = true
+                            telemetry.finishQuestion(
+                                itemIndex = cursor + 1,
+                                word = currentWord,
+                                isCorrect = false,
+                                errType = StudyTelemetryConstants.ERR_MEANING,
+                                userInput = "不认识",
+                                correctRef = currentWord.word,
+                                distractorWord = "-"
+                            )
                             failedCount += 1
                             history = history + QuizHistoryItem(
                                 word = currentWord,
@@ -4444,6 +4632,7 @@ private fun Step2CnToEnScreen(
                                     if (isLast) {
                                         scope.launch {
                                             pendingPersistJob?.join()
+                                            flushStep2Telemetry()
                                             val fresh = repository.getWords(wordbookId)
                                             val finalList = fresh.ifEmpty { latestSnapshot }
                                             latestSnapshot = finalList
@@ -4510,6 +4699,8 @@ private fun FinalCheckTwoPhaseScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val finalTelemetry = remember(sessionKey) { ChoiceSessionTelemetryTracker() }
     val scopeKey = dayScope.name
     val scopeLabel = when (dayScope) {
         FinalCheckDayScope.DAY2 -> "第二天"
@@ -4557,6 +4748,7 @@ private fun FinalCheckTwoPhaseScreen(
     var reviewIndex by remember(sessionKey) { mutableStateOf<Int?>(null) }
     var reviewInspectedChoiceIdx by remember(sessionKey, reviewIndex) { mutableStateOf<Int?>(null) }
     val openWordDictSafely: (String) -> Unit = { wordText ->
+        finalTelemetry.pauseTimer(countAsPause = true)
         if (isAnswered) autoAdvancePaused = true
         onOpenWordDictionary(wordText)
     }
@@ -4810,8 +5002,77 @@ private fun FinalCheckTwoPhaseScreen(
         }
     }
 
+    fun flushFinalTelemetry() {
+        val recs = finalTelemetry.consumeIfNotFlushed() ?: return
+        val endTs = System.currentTimeMillis()
+        val d2Recs = recs.filter { it.stageOverride != StudyTelemetryConstants.STAGE_DAY_3 }
+        val d3Recs = recs.filter { it.stageOverride == StudyTelemetryConstants.STAGE_DAY_3 }
+        scope.launch {
+            if (d2Recs.isNotEmpty()) {
+                StudyTelemetryRepository.recordChoiceSessionCompleted(
+                    context = context,
+                    repository = repository,
+                    payload = ChoiceSessionPayload(
+                        startTs = finalTelemetry.sessionStartTs,
+                        endTs = endTs,
+                        wordbookId = wordbookId,
+                        track = StudyTelemetryConstants.TRACK_R,
+                        route = StudyTelemetryConstants.ROUTE_R_3DAY,
+                        stage = StudyTelemetryConstants.STAGE_DAY_2,
+                        words = d2Recs.map { it.word },
+                        replayCnt = finalTelemetry.replayCount,
+                        pauseCnt = finalTelemetry.pauseCount,
+                        itemRecords = d2Recs
+                    )
+                )
+            }
+            if (d3Recs.isNotEmpty()) {
+                StudyTelemetryRepository.recordChoiceSessionCompleted(
+                    context = context,
+                    repository = repository,
+                    payload = ChoiceSessionPayload(
+                        startTs = finalTelemetry.sessionStartTs,
+                        endTs = endTs,
+                        wordbookId = wordbookId,
+                        track = StudyTelemetryConstants.TRACK_R,
+                        route = StudyTelemetryConstants.ROUTE_R_3DAY,
+                        stage = StudyTelemetryConstants.STAGE_DAY_3,
+                        words = d3Recs.map { it.word },
+                        replayCnt = finalTelemetry.replayCount,
+                        pauseCnt = finalTelemetry.pauseCount,
+                        itemRecords = d3Recs
+                    )
+                )
+            }
+        }
+    }
+
+    DisposableEffect(lifecycleOwner, sessionKey) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_PAUSE -> finalTelemetry.pauseTimer(countAsPause = true)
+                Lifecycle.Event.ON_RESUME -> if (inSession && reviewIndex == null && !isAnswered && !showSettings) finalTelemetry.resumeTimer()
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            flushFinalTelemetry()
+        }
+    }
+
     var remainingMs by remember(currentWord?.id, cursor, batchPhase, batchRoundTick, timerSeconds, inSession) {
         mutableLongStateOf(if (timerSeconds > 0) timerSeconds * 1000L else 0L)
+    }
+
+    LaunchedEffect(inSession, currentWord?.id, cursor, batchPhase, batchRoundTick, reviewIndex, showSettings) {
+        if (inSession && currentWord != null && reviewIndex == null && !showSettings && !isAnswered) {
+            finalTelemetry.onQuestionShown(currentWord, "${sessionKey}_${batchRoundTick}_${batchPhase}_${cursor}_${currentWord.id}")
+            finalTelemetry.resumeTimer()
+        } else if (reviewIndex != null || showSettings) {
+            finalTelemetry.pauseTimer(countAsPause = true)
+        }
     }
 
     // 实时同步终检分组断点（按全局作用域与英文词条小写持久化，切书后不断档）
@@ -4894,11 +5155,14 @@ private fun FinalCheckTwoPhaseScreen(
                     val finalList = fresh.ifEmpty { latestSnapshot }
                     latestSnapshot = finalList
                     if (remainingBatches.isEmpty()) {
+                        flushFinalTelemetry()
                         DualTrackQuizEngine.clearFinalCheckCheckpoint(context, globalFinalCpKey, scopeKey)
                         checkpointRefreshTick += 1L
                         cursor += 1
                         onStageFinished(finalList)
                     } else {
+                        flushFinalTelemetry()
+                        finalTelemetry.reset()
                         DualTrackQuizEngine.saveFinalCheckCheckpoint(
                             context = context,
                             wordbookId = globalFinalCpKey,
@@ -4929,11 +5193,14 @@ private fun FinalCheckTwoPhaseScreen(
                     val finalList = fresh.ifEmpty { latestSnapshot }
                     latestSnapshot = finalList
                     if (remainingBatches.isEmpty()) {
+                        flushFinalTelemetry()
                         DualTrackQuizEngine.clearFinalCheckCheckpoint(context, globalFinalCpKey, scopeKey)
                         checkpointRefreshTick += 1L
                         cursor += 1
                         onStageFinished(finalList)
                     } else {
+                        flushFinalTelemetry()
+                        finalTelemetry.reset()
                         DualTrackQuizEngine.saveFinalCheckCheckpoint(
                             context = context,
                             wordbookId = globalFinalCpKey,
@@ -4982,6 +5249,25 @@ private fun FinalCheckTwoPhaseScreen(
         }
         val stageLabel = if (target.finalStreak >= 1) "Day 3 毕业关" else "Day 2 终检"
         val phaseLabel = if (q.stage != 2) "1/2 英译汉" else "2/2 汉译英"
+        finalTelemetry.finishQuestion(
+            itemIndex = cursor + 1,
+            word = target,
+            isCorrect = false,
+            errType = when {
+                timeout -> StudyTelemetryConstants.ERR_TIMEOUT
+                dontKnow -> StudyTelemetryConstants.ERR_MEANING
+                else -> StudyTelemetryConstants.ERR_CONFUSE
+            },
+            userInput = when {
+                timeout -> "超时未答"
+                dontKnow -> "不认识"
+                else -> wrongOption
+            },
+            correctRef = answerText,
+            distractorWord = if (timeout || dontKnow) "-" else wrongOption,
+            newlyMastered = false,
+            stageOverride = if (target.finalStreak >= 1) StudyTelemetryConstants.STAGE_DAY_3 else StudyTelemetryConstants.STAGE_DAY_2
+        )
         val failReason = when {
             timeout -> "已超时"
             dontKnow -> "主动标记不认识"
@@ -6166,6 +6452,7 @@ private fun FinalCheckTwoPhaseScreen(
                             .background(if (isSpeaking) palette.goldSoft else palette.pageBg)
                             .border(1.dp, if (isSpeaking) palette.gold else palette.border, CircleShape)
                             .clickable {
+                                finalTelemetry.recordReplay()
                                 if (isAnswered) autoAdvancePaused = true
                                 onSpeak(currentWord)
                             },
@@ -6207,6 +6494,14 @@ private fun FinalCheckTwoPhaseScreen(
                                 isAnswered = true
                                 isPhaseSuccess = true
                                 isTimeout = false
+                                finalTelemetry.finishQuestion(
+                                    itemIndex = cursor + 1,
+                                    word = currentWord,
+                                    isCorrect = true,
+                                    correctRef = if (isPhase1) DualTrackQuizEngine.formatDisplayMeaning(currentWord) else currentWord.word,
+                                    newlyMastered = !isPhase1 && isDay3,
+                                    stageOverride = if (isDay3) StudyTelemetryConstants.STAGE_DAY_3 else StudyTelemetryConstants.STAGE_DAY_2
+                                )
                                 val stageLabel = if (isDay3) "Day 3 毕业关" else "Day 2 终检"
                                 val phaseLabel = if (isPhase1) "1/2 英译汉" else "2/2 汉译英"
                                 val okFeedback = when {

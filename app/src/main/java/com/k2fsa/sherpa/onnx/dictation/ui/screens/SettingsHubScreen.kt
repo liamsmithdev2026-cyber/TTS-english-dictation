@@ -119,6 +119,7 @@ fun SettingsHubScreen(
     onNavigateToDisplaySettings: () -> Unit,
     onNavigateToGeneralSettings: () -> Unit,
     onNavigateToReadingQuizSettings: () -> Unit,
+    onNavigateToStudyHabitPlan: () -> Unit,
     onNavigateToTemplateManagement: () -> Unit
 ) {
     BackHandler { onBack() }
@@ -394,6 +395,20 @@ fun SettingsHubScreen(
                 iconBorder = EditorialGoldBorder,
                 onClick = onNavigateToReadingQuizSettings,
                 icon = { EditorialSlidersIcon(20) }
+            )
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            SettingsEditorialRow(
+                title = "学习习惯与计划",
+                subtitle = "查看多日客观学习行为 · 一键复制或导出 v2.0 规范 TXT 报告",
+                iconBg = if (isDark) Color(0xFF14241C) else EditorialEmeraldSoft,
+                iconBorder = Color(0x2E15803D),
+                badgeText = "v2.0 导出",
+                badgeBg = if (isDark) Color(0xFF14241C) else EditorialEmeraldSoft,
+                badgeColor = if (isDark) EditorialEmeraldBright else EditorialEmerald,
+                onClick = onNavigateToStudyHabitPlan,
+                icon = { EditorialCalendarIcon(20) }
             )
 
             Spacer(modifier = Modifier.height(10.dp))

@@ -10,6 +10,7 @@ import com.k2fsa.sherpa.onnx.dictation.model.DisplaySettingsRepository
 import com.k2fsa.sherpa.onnx.dictation.model.WordItem
 import com.k2fsa.sherpa.onnx.dictation.repository.DictationHistoryRepository
 import com.k2fsa.sherpa.onnx.dictation.repository.LexiconDatabaseRepository
+import com.k2fsa.sherpa.onnx.dictation.repository.StudyTelemetryRepository
 import com.k2fsa.sherpa.onnx.dictation.repository.WordbookRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -1075,6 +1076,17 @@ object GradingTxtParser {
 
         // 批量持久化到本地词书
         repository.batchUpdateWords(wordbookId, allWords)
+
+        // 自动回填 v2.0 行为埋点与错题事件流（DICTATION 闭环）
+        StudyTelemetryRepository.backfillDictationGrading(
+            context = context,
+            repository = repository,
+            sessionIdHint = sessionId,
+            wordbookId = wordbookId,
+            channelMode = channelMode,
+            gradedItems = updatedItems,
+            newlyMasteredCount = updatedItems.count { it.isNewlyPromotedToFamiliar }
+        )
 
         // 若本轮有新晋升【已标熟】的词，同步推进其他未学词书里的同名空白词条直入【熟词终检】
         val newlyMasteredWords = updatedItems.filter { it.isNewlyPromotedToFamiliar }.map { it.word }.distinct()

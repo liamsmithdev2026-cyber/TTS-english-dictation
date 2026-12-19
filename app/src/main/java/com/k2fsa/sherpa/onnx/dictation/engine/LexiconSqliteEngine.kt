@@ -157,6 +157,11 @@ object LexiconSqliteEngine {
     const val COL_UNLOCK_AT = "unlock_at"
     const val COL_W_PROXY_STAGE1_DONE = "w_proxy_stage1_done"
 
+    const val TABLE_STUDY_SESSIONS = "study_sessions"
+    const val TABLE_ERROR_EVENTS = "error_events"
+    const val TABLE_WORD_TELEMETRY = "word_telemetry_stats"
+    const val TABLE_DAILY_BACKLOG_SNAPSHOTS = "daily_backlog_snapshots"
+
     private var dbHelper: MasterDbHelper? = null
 
     private val _dbStatsFlow = MutableStateFlow(LexiconDbStats())
@@ -301,6 +306,98 @@ object LexiconSqliteEngine {
                 CREATE TABLE IF NOT EXISTS $TABLE_SEARCH_HISTORY (
                     $COL_WORD TEXT PRIMARY KEY COLLATE NOCASE,
                     $COL_SEARCHED_AT INTEGER DEFAULT 0
+                )
+                """.trimIndent()
+            )
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS $TABLE_STUDY_SESSIONS (
+                    session_id TEXT PRIMARY KEY,
+                    wordbook_id TEXT DEFAULT '',
+                    wordbook_title TEXT DEFAULT '',
+                    start_ts INTEGER NOT NULL,
+                    end_ts INTEGER DEFAULT 0,
+                    date_str TEXT NOT NULL,
+                    track TEXT NOT NULL,
+                    route TEXT NOT NULL,
+                    stage TEXT NOT NULL,
+                    modality TEXT NOT NULL,
+                    unit_range TEXT DEFAULT '-',
+                    batch_size INTEGER DEFAULT 0,
+                    pass_cnt INTEGER DEFAULT -1,
+                    requeue_cnt INTEGER DEFAULT -1,
+                    newly_mastered_cnt INTEGER DEFAULT 0,
+                    avg_word_len REAL DEFAULT 0.0,
+                    gap_since_last_min INTEGER DEFAULT -1,
+                    pending_before INTEGER DEFAULT 0,
+                    tts_speed REAL DEFAULT -1.0,
+                    replay_cnt INTEGER DEFAULT 0,
+                    pause_cnt INTEGER DEFAULT 0,
+                    rt_median_ms INTEGER DEFAULT -1,
+                    rt_p90_ms INTEGER DEFAULT -1,
+                    fast_cnt INTEGER DEFAULT -1,
+                    option_chg_cnt INTEGER DEFAULT -1,
+                    r2w_cnt INTEGER DEFAULT -1,
+                    max_wrong_streak INTEGER DEFAULT -1,
+                    spell_cnt INTEGER DEFAULT -1,
+                    pos_cnt INTEGER DEFAULT -1,
+                    mean_cnt INTEGER DEFAULT -1,
+                    blank_cnt INTEGER DEFAULT -1,
+                    tail_err_rate REAL DEFAULT -1.0,
+                    calib_note TEXT DEFAULT '-',
+                    ordered_words_json TEXT DEFAULT '[]',
+                    is_graded INTEGER DEFAULT 0,
+                    is_completed INTEGER DEFAULT 0
+                )
+                """.trimIndent()
+            )
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_study_sessions_date ON $TABLE_STUDY_SESSIONS(date_str, start_ts)")
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS $TABLE_ERROR_EVENTS (
+                    id TEXT PRIMARY KEY,
+                    session_id TEXT NOT NULL,
+                    event_ts INTEGER NOT NULL,
+                    date_str TEXT NOT NULL,
+                    track TEXT NOT NULL,
+                    stage TEXT NOT NULL,
+                    item_index INTEGER DEFAULT 1,
+                    batch_size INTEGER DEFAULT 1,
+                    word TEXT NOT NULL,
+                    err_type TEXT NOT NULL,
+                    user_input TEXT DEFAULT '-',
+                    correct_ref TEXT DEFAULT '-',
+                    distractor_word TEXT DEFAULT '-'
+                )
+                """.trimIndent()
+            )
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_error_events_ts ON $TABLE_ERROR_EVENTS(event_ts DESC)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_error_events_word ON $TABLE_ERROR_EVENTS(word COLLATE NOCASE)")
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS $TABLE_WORD_TELEMETRY (
+                    word TEXT PRIMARY KEY COLLATE NOCASE,
+                    last_route TEXT DEFAULT 'DICT_ONLY',
+                    w_total_attempts INTEGER DEFAULT 0,
+                    w_pass_count INTEGER DEFAULT 0,
+                    w_final_requeue_count INTEGER DEFAULT 0,
+                    w_blank_count INTEGER DEFAULT 0,
+                    r_total_attempts INTEGER DEFAULT 0,
+                    r_error_count INTEGER DEFAULT 0,
+                    r_rt_sum_ms INTEGER DEFAULT 0,
+                    r_rt_count INTEGER DEFAULT 0,
+                    last_active_date TEXT DEFAULT '',
+                    last_active_ts INTEGER DEFAULT 0
+                )
+                """.trimIndent()
+            )
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS $TABLE_DAILY_BACKLOG_SNAPSHOTS (
+                    date_str TEXT PRIMARY KEY,
+                    pending_w_count INTEGER DEFAULT 0,
+                    pending_r_count INTEGER DEFAULT 0,
+                    updated_at INTEGER DEFAULT 0
                 )
                 """.trimIndent()
             )

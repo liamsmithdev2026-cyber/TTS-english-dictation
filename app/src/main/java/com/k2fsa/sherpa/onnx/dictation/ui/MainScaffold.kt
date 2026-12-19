@@ -93,6 +93,7 @@ import com.k2fsa.sherpa.onnx.dictation.ui.screens.WordListScreen
 import com.k2fsa.sherpa.onnx.dictation.ui.screens.WordbookHubScreen
 import com.k2fsa.sherpa.onnx.dictation.ui.screens.WordbookHubSnapshotCache
 import com.k2fsa.sherpa.onnx.dictation.ui.screens.ReadingQuizSettingsScreen
+import com.k2fsa.sherpa.onnx.dictation.ui.screens.StudyHabitPlanScreen
 import com.k2fsa.sherpa.onnx.dictation.ui.screens.WordSearchScreen
 import com.k2fsa.sherpa.onnx.dictation.ui.screens.WordbookTransferScreen
 import com.k2fsa.sherpa.onnx.dictation.ui.theme.AccentOrange
@@ -134,6 +135,7 @@ fun MainScaffold(repository: WordbookRepository) {
     var showDisplaySettingsScreen by remember { mutableStateOf(false) }
     var showGeneralSettingsScreen by remember { mutableStateOf(false) }
     var showReadingQuizSettingsScreen by remember { mutableStateOf(false) }
+    var showStudyHabitPlanScreen by remember { mutableStateOf(false) }
     var showTemplateManagementScreen by remember { mutableStateOf(false) }
     var showImportWordbookScreen by remember { mutableStateOf(false) }
     var showWordbookTransferScreen by remember { mutableStateOf(false) }
@@ -530,6 +532,7 @@ fun MainScaffold(repository: WordbookRepository) {
                 onNavigateToDisplaySettings = { showDisplaySettingsScreen = true },
                 onNavigateToGeneralSettings = { showGeneralSettingsScreen = true },
                 onNavigateToReadingQuizSettings = { showReadingQuizSettingsScreen = true },
+                onNavigateToStudyHabitPlan = { showStudyHabitPlanScreen = true },
                 onNavigateToTemplateManagement = { showTemplateManagementScreen = true }
             )
         }
@@ -593,6 +596,19 @@ fun MainScaffold(repository: WordbookRepository) {
             ReadingQuizSettingsScreen(
                 repository = repository,
                 onBack = { showReadingQuizSettingsScreen = false }
+            )
+        }
+
+        // 1.26 学习习惯与计划页（v2.0 客观行为日志导出与复制）
+        AnimatedVisibility(
+            visible = showStudyHabitPlanScreen,
+            enter = slideInHorizontally(initialOffsetX = { it }) + fadeIn(),
+            exit = slideOutHorizontally(targetOffsetX = { it }) + fadeOut(),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            StudyHabitPlanScreen(
+                repository = repository,
+                onBack = { showStudyHabitPlanScreen = false }
             )
         }
 

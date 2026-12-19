@@ -44,6 +44,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -76,12 +77,14 @@ import com.k2fsa.sherpa.onnx.dictation.engine.FocusLockManager
 import com.k2fsa.sherpa.onnx.dictation.engine.SherpaTtsEngineManager
 import com.k2fsa.sherpa.onnx.dictation.engine.StudyTimeTracker
 import com.k2fsa.sherpa.onnx.dictation.model.DictationConfig
+import com.k2fsa.sherpa.onnx.dictation.model.TtsSettingsRepository
 import com.k2fsa.sherpa.onnx.dictation.model.WordItem
 import com.k2fsa.sherpa.onnx.dictation.model.WordListFilterStateStore
 import com.k2fsa.sherpa.onnx.dictation.parser.PosAndMeaningFormatter
 import com.k2fsa.sherpa.onnx.dictation.repository.DailyStudyLogRepository
 import com.k2fsa.sherpa.onnx.dictation.repository.DictationHistoryRepository
 import com.k2fsa.sherpa.onnx.dictation.repository.FinalCheckActiveBatch
+import com.k2fsa.sherpa.onnx.dictation.repository.StudyTelemetryRepository
 import com.k2fsa.sherpa.onnx.dictation.repository.WordbookRepository
 import com.k2fsa.sherpa.onnx.dictation.ui.components.DictationConfigBottomSheet
 import com.k2fsa.sherpa.onnx.dictation.ui.theme.LocalAppColors
@@ -220,6 +223,10 @@ fun DictationPlayerScreen(
     var hasReachedLastWord by remember(words) {
         mutableStateOf(words.size <= 1 || startIndex >= words.lastIndex)
     }
+    var telemetrySessionId by remember { mutableStateOf<String?>(null) }
+    var replayClickCount by remember { mutableIntStateOf(0) }
+    var pauseClickCount by remember { mutableIntStateOf(0) }
+    var telemetryFinalized by remember { mutableStateOf(false) }
 
     val currentWord = currentWordsList.getOrNull(currentIndex)
 
@@ -256,6 +263,22 @@ fun DictationPlayerScreen(
     }
 
     val onAllFinishedHandler: () -> Unit = {
+        if (!telemetryFinalized && telemetrySessionId != null) {
+            telemetryFinalized = true
+            val sid = telemetrySessionId
+            val rep = replayClickCount
+            val pau = pauseClickCount
+            scope.launch {
+                StudyTelemetryRepository.finishDictationSession(
+                    context = context,
+                    repository = repository,
+                    sessionId = sid,
+                    endTs = System.currentTimeMillis(),
+                    replayCnt = rep,
+                    pauseCnt = pau
+                )
+            }
+        }
         if (sessionMode == AutoFamiliarPromotionEngine.MODE_FINAL_MASTERY_CHECK &&
             wordbookId.isNotBlank() &&
             currentWordsList.isNotEmpty()
@@ -279,6 +302,22 @@ fun DictationPlayerScreen(
 
     val performRealExit: () -> Unit = {
         FocusLockManager.stopLock()
+        if (!telemetryFinalized && telemetrySessionId != null) {
+            telemetryFinalized = true
+            val sid = telemetrySessionId
+            val rep = replayClickCount
+            val pau = pauseClickCount
+            scope.launch {
+                StudyTelemetryRepository.finishDictationSession(
+                    context = context,
+                    repository = repository,
+                    sessionId = sid,
+                    endTs = System.currentTimeMillis(),
+                    replayCnt = rep,
+                    pauseCnt = pau
+                )
+            }
+        }
         if (sessionMode == AutoFamiliarPromotionEngine.MODE_FINAL_MASTERY_CHECK &&
             wordbookId.isNotBlank() &&
             currentWordsList.isNotEmpty()
@@ -344,6 +383,17 @@ fun DictationPlayerScreen(
                     mode = sessionMode
                 )
             }
+            val currentTtsSpeed = runCatching {
+                TtsSettingsRepository.getSettings().advancedParams.speed
+            }.getOrDefault(1.0f)
+            telemetrySessionId = StudyTelemetryRepository.startDictationSession(
+                context = context,
+                repository = repository,
+                wordbookId = wordbookId,
+                words = currentWordsList,
+                sessionMode = sessionMode,
+                ttsSpeed = currentTtsSpeed
+            )
         }
     }
 
@@ -398,6 +448,7 @@ fun DictationPlayerScreen(
                     currentWord = currentWord,
                     palette = palette,
                     onReplayBack = {
+                        replayClickCount += 1
                         queueRunner.replayCurrentWord(
                             words = currentWordsList,
                             configProvider = { currentConfig },
@@ -440,6 +491,7 @@ fun DictationPlayerScreen(
                     )
                 },
                 onTogglePlayPause = {
+                    if (isPlaying) pauseClickCount += 1
                     queueRunner.togglePlayPause(
                         words = currentWordsList,
                         configProvider = { currentConfig },
