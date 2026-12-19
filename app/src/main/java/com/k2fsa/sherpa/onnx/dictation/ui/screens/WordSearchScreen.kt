@@ -4,9 +4,17 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
+import android.text.Editable
+import android.text.TextWatcher
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputConnection
+import android.view.inputmethod.InputMethodManager
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.appcompat.widget.AppCompatEditText
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -62,8 +70,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -72,9 +78,11 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -94,9 +102,14 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.ViewCompat
+import androidx.core.view.inputmethod.EditorInfoCompat
+import androidx.core.view.inputmethod.InputConnectionCompat
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -126,6 +139,7 @@ import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
 import com.k2fsa.sherpa.onnx.dictation.engine.AffixExplanation
 import com.k2fsa.sherpa.onnx.dictation.engine.BuiltinEcDictProvider
+import com.k2fsa.sherpa.onnx.dictation.engine.ClipboardImageReadResult
 import com.k2fsa.sherpa.onnx.dictation.engine.CommonPhraseItem
 import com.k2fsa.sherpa.onnx.dictation.engine.ConfusableWordItem
 import com.k2fsa.sherpa.onnx.dictation.engine.LexiconSqliteEngine
@@ -321,6 +335,7 @@ fun WordSearchScreen(
     var pendingCaptionDraft by remember { mutableStateOf("") }
     var pendingLinkVariants by remember { mutableStateOf(false) }
     var isCompressingVisual by remember { mutableStateOf(false) }
+    var autoFocusImePasteTick by remember { mutableIntStateOf(0) }
 
     val pickVisualImageLauncher = rememberLauncherForActivityResult(
         contract = SafePickImageContract()
@@ -337,21 +352,42 @@ fun WordSearchScreen(
 
     fun pasteImageFromClipboard(openEditorOnSuccess: Boolean) {
         scope.launch {
-            val res = VisualImageCodec.extractClipboardImageToTempUri(context)
-            res.onSuccess { clipUri ->
-                pendingPickedUri = clipUri
-                if (openEditorOnSuccess && !showVisualEditorDialog) {
-                    pendingCaptionDraft = visualEntry?.captionMd.orEmpty()
-                    pendingLinkVariants = false
-                    showVisualEditorDialog = true
+            when (val res = VisualImageCodec.extractClipboardImageSmart(context)) {
+                is ClipboardImageReadResult.Success -> {
+                    pendingPickedUri = res.tempFileUri
+                    if (openEditorOnSuccess && !showVisualEditorDialog) {
+                        pendingCaptionDraft = visualEntry?.captionMd.orEmpty()
+                        pendingLinkVariants = false
+                        showVisualEditorDialog = true
+                    }
+                    Toast.makeText(context, "已读取剪贴板图片", Toast.LENGTH_SHORT).show()
                 }
-                Toast.makeText(context, "已读取剪贴板图片", Toast.LENGTH_SHORT).show()
-            }.onFailure { err ->
-                Toast.makeText(
-                    context,
-                    err.message ?: "剪贴板中未检测到图片",
-                    Toast.LENGTH_SHORT
-                ).show()
+                is ClipboardImageReadResult.RequiresImePaste -> {
+                    // 跨设备复制的图片（小米互联互通等）需走输入法 commitContent 授权：
+                    // 直接打开编辑弹窗并自动弹起输入法，用户点一下输入法栏「关联设备复制的图片」立刻导入
+                    if (!showVisualEditorDialog) {
+                        pendingCaptionDraft = visualEntry?.captionMd.orEmpty()
+                        pendingLinkVariants = false
+                        showVisualEditorDialog = true
+                    }
+                    autoFocusImePasteTick += 1
+                    Toast.makeText(context, res.hint, Toast.LENGTH_LONG).show()
+                }
+                is ClipboardImageReadResult.Empty -> {
+                    // 部分输入法的跨端图片仅驻留在输入法剪贴板栏，不写入系统 primaryClip，
+                    // 依然直接打开弹窗拉起输入法，方便一键直贴
+                    if (!showVisualEditorDialog) {
+                        pendingCaptionDraft = visualEntry?.captionMd.orEmpty()
+                        pendingLinkVariants = false
+                        showVisualEditorDialog = true
+                    }
+                    autoFocusImePasteTick += 1
+                    Toast.makeText(
+                        context,
+                        "请点击输入法上方的「关联设备复制的图片」或剪贴板图片导入",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
             }
         }
     }
@@ -1047,6 +1083,11 @@ fun WordSearchScreen(
                             palette = palette,
                             onPickImage = { pickVisualImageLauncher.launch(Unit) },
                             onPasteImageFromClipboard = { pasteImageFromClipboard(openEditorOnSuccess = false) },
+                            autoFocusImePasteTick = autoFocusImePasteTick,
+                            onReceiveImeImageUri = { uri ->
+                                pendingPickedUri = uri
+                                Toast.makeText(context, "已从输入法接收图片", Toast.LENGTH_SHORT).show()
+                            },
                             onDismiss = {
                                 if (!isCompressingVisual) {
                                     showVisualEditorDialog = false
@@ -2722,6 +2763,8 @@ private fun WordVisualEditorDialog(
     palette: WordSearchPalette,
     onPickImage: () -> Unit,
     onPasteImageFromClipboard: () -> Unit,
+    autoFocusImePasteTick: Int,
+    onReceiveImeImageUri: (Uri) -> Unit,
     onDismiss: () -> Unit,
     onSave: () -> Unit
 ) {
@@ -2818,9 +2861,11 @@ private fun WordVisualEditorDialog(
                     )
                 } else {
                     Text(
-                        text = "点击从相册选择图片",
+                        text = "点击相册选图，或在下方点输入法「复制的图片」直贴",
                         color = palette.inkMuted,
-                        fontSize = 13.sp
+                        fontSize = 12.5.sp,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(horizontal = 16.dp)
                     )
                 }
             }
@@ -2871,27 +2916,13 @@ private fun WordVisualEditorDialog(
                 }
             }
 
-            OutlinedTextField(
+            RichPasteCaptionField(
                 value = captionDraft,
                 onValueChange = onCaptionChange,
                 enabled = !isSaving,
-                placeholder = {
-                    Text(
-                        text = "粘贴或输入场景解释，例如：拳头**紧握** ==clench== 表示用力抓牢...",
-                        fontSize = 12.5.sp,
-                        color = palette.inkMuted
-                    )
-                },
-                minLines = 3,
-                maxLines = 6,
-                textStyle = TextStyle(color = palette.ink, fontSize = 13.5.sp, lineHeight = 20.sp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = palette.gold,
-                    unfocusedBorderColor = palette.border,
-                    focusedContainerColor = palette.pageBg,
-                    unfocusedContainerColor = palette.pageBg
-                ),
-                shape = RoundedCornerShape(10.dp),
+                autoFocusTick = autoFocusImePasteTick,
+                palette = palette,
+                onReceiveImageUri = onReceiveImeImageUri,
                 modifier = Modifier.fillMaxWidth()
             )
 
@@ -3116,5 +3147,146 @@ private fun FullScreenVisualPreviewDialog(
                     .padding(bottom = 22.dp)
             )
         }
+    }
+}
+
+/**
+ * 显式向系统与第三方输入法声明支持图片富媒体输入的原生 EditText：
+ * 唤醒小米/搜狗/百度/Gboard 键盘顶栏的「关联设备复制的图片」与剪贴板图片直贴按钮。
+ */
+private class ImagePasteEditText(context: Context) : AppCompatEditText(context) {
+    override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection? {
+        val baseIc = super.onCreateInputConnection(outAttrs) ?: return null
+        EditorInfoCompat.setContentMimeTypes(
+            outAttrs,
+            arrayOf("image/*", "image/png", "image/jpeg", "image/webp", "image/gif", "image/avif")
+        )
+        return InputConnectionCompat.createWrapper(this, baseIc, outAttrs)
+    }
+}
+
+@Composable
+private fun RichPasteCaptionField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    enabled: Boolean,
+    autoFocusTick: Int,
+    palette: WordSearchPalette,
+    onReceiveImageUri: (Uri) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val latestOnValueChange = rememberUpdatedState(onValueChange)
+    val latestOnReceiveImageUri = rememberUpdatedState(onReceiveImageUri)
+    var editTextRef by remember { mutableStateOf<ImagePasteEditText?>(null) }
+    var isSyncingFromCompose by remember { mutableStateOf(false) }
+
+    LaunchedEffect(autoFocusTick, editTextRef) {
+        if (autoFocusTick > 0) {
+            val et = editTextRef ?: return@LaunchedEffect
+            delay(140L)
+            et.requestFocus()
+            val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+            imm?.showSoftInput(et, InputMethodManager.SHOW_IMPLICIT)
+        }
+    }
+
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(palette.pageBg)
+            .border(1.dp, palette.border, RoundedCornerShape(10.dp))
+            .padding(horizontal = 12.dp, vertical = 10.dp)
+    ) {
+        AndroidView(
+            modifier = Modifier.fillMaxWidth(),
+            factory = { ctx ->
+                ImagePasteEditText(ctx).apply {
+                    background = null
+                    setPadding(0, 0, 0, 0)
+                    gravity = Gravity.TOP or Gravity.START
+                    minLines = 3
+                    maxLines = 6
+                    isVerticalScrollBarEnabled = true
+                    hint = "可点输入法上的「关联设备复制的图片」直贴图片；也可粘贴或输入 **加粗** / ==高亮== 说明..."
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+                    setTextColor(palette.ink.toArgb())
+                    setHintTextColor(palette.inkMuted.toArgb())
+                    setText(value)
+                    setSelection(text?.length ?: 0)
+
+                    addTextChangedListener(object : TextWatcher {
+                        override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+                        override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+                        override fun afterTextChanged(s: Editable?) {
+                            if (!isSyncingFromCompose) {
+                                latestOnValueChange.value(s?.toString().orEmpty())
+                            }
+                        }
+                    })
+
+                    ViewCompat.setOnReceiveContentListener(
+                        this,
+                        arrayOf("image/*", "image/png", "image/jpeg", "image/webp", "image/gif", "image/avif")
+                    ) { _, payload ->
+                        val split = payload.partition { clipItem -> clipItem.uri != null }
+                        val uriPayload = split.first
+                        val remainingText = split.second
+
+                        if (uriPayload != null && uriPayload.clip.itemCount > 0) {
+                            var imgUri: Uri? = null
+                            for (idx in 0 until uriPayload.clip.itemCount) {
+                                val candidate = uriPayload.clip.getItemAt(idx)?.uri
+                                if (candidate != null) {
+                                    imgUri = candidate
+                                    break
+                                }
+                            }
+                            if (imgUri != null) {
+                                // 关键：在回调返回前同步锁住输入法授予的临时流句柄，防止异步前权限被系统回收
+                                val desc = uriPayload.clip.description
+                                val mimes = buildList {
+                                    if (desc != null) {
+                                        for (k in 0 until desc.mimeTypeCount) {
+                                            val m = desc.getMimeType(k)
+                                            if (m.startsWith("image/", ignoreCase = true)) add(m)
+                                        }
+                                    }
+                                }
+                                val lockedStream = VisualImageCodec.openImageStreamBestEffort(ctx, imgUri, mimes)
+                                if (lockedStream != null) {
+                                    scope.launch {
+                                        val savedUri = VisualImageCodec.copyStreamToVerifiedTempUri(ctx, lockedStream)
+                                        if (savedUri != null) {
+                                            latestOnReceiveImageUri.value(savedUri)
+                                        } else {
+                                            Toast.makeText(ctx, "图片解码失败，请重试", Toast.LENGTH_SHORT).show()
+                                        }
+                                    }
+                                } else {
+                                    Toast.makeText(ctx, "无法读取该图片流，请重试", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        }
+                        remainingText
+                    }
+
+                    editTextRef = this
+                }
+            },
+            update = { et ->
+                et.isEnabled = enabled
+                et.setTextColor(palette.ink.toArgb())
+                et.setHintTextColor(palette.inkMuted.toArgb())
+                if (et.text?.toString() != value) {
+                    isSyncingFromCompose = true
+                    et.setText(value)
+                    et.setSelection(value.length)
+                    isSyncingFromCompose = false
+                }
+                editTextRef = et
+            }
+        )
     }
 }

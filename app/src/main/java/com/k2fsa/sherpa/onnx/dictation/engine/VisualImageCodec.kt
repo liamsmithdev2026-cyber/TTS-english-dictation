@@ -1,5 +1,6 @@
 package com.k2fsa.sherpa.onnx.dictation.engine
 
+import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Bitmap
@@ -7,6 +8,7 @@ import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
 import android.net.Uri
 import android.os.Build
+import android.os.ParcelFileDescriptor
 import android.util.Base64
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.AnnotatedString
@@ -19,6 +21,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.InputStream
 import java.nio.ByteBuffer
 import kotlin.math.roundToInt
 
@@ -44,6 +47,13 @@ data class EncodedVisualImage(
         result = 31 * result + height
         return result
     }
+}
+
+sealed interface ClipboardImageReadResult {
+    data class Success(val tempFileUri: Uri) : ClipboardImageReadResult
+    /** 剪贴板里确实有图片（如小米「关联设备复制的图片」），但系统拦截了后台直读，需通过输入法 commitContent 接收 */
+    data class RequiresImePaste(val hint: String) : ClipboardImageReadResult
+    data class Empty(val message: String) : ClipboardImageReadResult
 }
 
 object VisualImageCodec {
@@ -112,75 +122,154 @@ object VisualImageCodec {
     }
 
     /**
-     * 从系统剪贴板读取图片并立即落盘到应用私有 cacheDir 临时文件（防止 content:// 临时读权限在保存前过期）。
-     * 兼容相册/截图/浏览器/AI 应用复制的图片 URI、虚拟图片流及 data:image Base64 文本。
+     * 在主线程读取 ClipData 后，于 IO 线程尝试直接提取剪贴板图片。
+     * 若遇到 HyperOS 跨设备剪贴板或第三方 App 严格 URI 隔离，返回 RequiresImePaste 引导走输入法富媒体直贴。
      */
-    suspend fun extractClipboardImageToTempUri(context: Context): Result<Uri> = withContext(Dispatchers.IO) {
-        runCatching {
-            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                ?: throw IllegalStateException("无法访问系统剪贴板")
-            val clip = cm.primaryClip
-                ?: throw IllegalStateException("剪贴板为空，请先复制图片")
-            val desc = clip.description
-            val clipHasImageMime = desc != null && (
-                desc.hasMimeType("image/*") ||
-                    (0 until desc.mimeTypeCount).any { desc.getMimeType(it).startsWith("image/", ignoreCase = true) }
-                )
-
-            // 1. 优先尝试读取剪贴板中的图片 URI（兼容普通流与虚拟图片流）
-            for (i in 0 until clip.itemCount) {
-                val uri = clip.getItemAt(i)?.uri ?: continue
-                val resolverMime = runCatching { context.contentResolver.getType(uri) }.getOrNull().orEmpty()
-                val looksLikeImage = clipHasImageMime || resolverMime.startsWith("image/", ignoreCase = true)
-                val tempFile = File(context.cacheDir, "clip_visual_${System.nanoTime()}.img")
-                val copied = runCatching {
-                    val stream = runCatching {
-                        context.contentResolver.openTypedAssetFileDescriptor(uri, "image/*", null)?.createInputStream()
-                    }.getOrNull() ?: context.contentResolver.openInputStream(uri)
-                    if (stream != null) {
-                        stream.use { input ->
-                            tempFile.outputStream().use { out -> input.copyTo(out) }
-                        }
-                        tempFile.exists() && tempFile.length() > 32L
-                    } else {
-                        false
-                    }
-                }.getOrDefault(false)
-
-                if (copied) {
-                    val verified = decodeScaledBitmapFromUri(context, Uri.fromFile(tempFile))
-                    if (verified != null) {
-                        verified.recycle()
-                        return@runCatching Uri.fromFile(tempFile)
-                    }
-                }
-                runCatching { tempFile.delete() }
-                if (looksLikeImage) {
-                    throw IllegalStateException("系统限制了该剪贴板图片的读取权限，请先保存到相册后再选图")
-                }
-            }
-
-            // 2. 兜底支持剪贴板中的 data:image/...;base64,... 文本
-            for (i in 0 until clip.itemCount) {
-                val txt = clip.getItemAt(i)?.text?.toString()?.trim().orEmpty()
-                if (txt.startsWith("data:image/", ignoreCase = true) && txt.contains("base64,")) {
-                    val b64 = txt.substringAfter("base64,").trim()
-                    val rawBytes = runCatching { Base64.decode(b64, Base64.DEFAULT) }.getOrNull()
-                    if (rawBytes != null && rawBytes.size > 32) {
-                        val tempFile = File(context.cacheDir, "clip_visual_${System.nanoTime()}.img")
-                        tempFile.writeBytes(rawBytes)
-                        val verified = decodeScaledBitmapFromUri(context, Uri.fromFile(tempFile))
-                        if (verified != null) {
-                            verified.recycle()
-                            return@runCatching Uri.fromFile(tempFile)
-                        }
-                        runCatching { tempFile.delete() }
-                    }
-                }
-            }
-
-            throw IllegalStateException("剪贴板中没有检测到图片（请先复制图片或从相册选择）")
+    suspend fun extractClipboardImageSmart(context: Context): ClipboardImageReadResult {
+        val clip: ClipData? = withContext(Dispatchers.Main.immediate) {
+            runCatching {
+                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                cm?.primaryClip
+            }.getOrNull()
         }
+        if (clip == null || clip.itemCount <= 0) {
+            return ClipboardImageReadResult.Empty("剪贴板为空，请先复制图片或从相册选择")
+        }
+
+        return withContext(Dispatchers.IO) {
+            val desc = clip.description
+            val imageMimes = buildList {
+                if (desc != null) {
+                    for (idx in 0 until desc.mimeTypeCount) {
+                        val m = desc.getMimeType(idx)
+                        if (m.startsWith("image/", ignoreCase = true)) add(m)
+                    }
+                }
+            }
+            val clipHasImageMime = imageMimes.isNotEmpty() || (desc?.hasMimeType("image/*") == true)
+            var hitPermissionRestrictedImage = false
+
+            // 1. 尝试直读 ClipData 中的图片 URI（逐一尝试具体 MIME / 通配图片流 / 普通流 / ParcelFileDescriptor）
+            for (i in 0 until clip.itemCount) {
+                val item = clip.getItemAt(i) ?: continue
+                val uri = item.uri ?: continue
+                val resolverMime = runCatching { context.contentResolver.getType(uri) }.getOrNull().orEmpty()
+                val looksLikeImage = clipHasImageMime ||
+                    resolverMime.startsWith("image/", ignoreCase = true) ||
+                    uri.toString().contains("image", ignoreCase = true) ||
+                    uri.toString().contains("photo", ignoreCase = true) ||
+                    uri.toString().contains("media", ignoreCase = true) ||
+                    uri.toString().contains("mirror", ignoreCase = true)
+
+                val opened = openImageStreamBestEffort(context, uri, imageMimes + resolverMime)
+                if (opened != null) {
+                    val savedUri = copyStreamToVerifiedTempUri(context, opened)
+                    if (savedUri != null) {
+                        return@withContext ClipboardImageReadResult.Success(savedUri)
+                    }
+                } else if (looksLikeImage) {
+                    hitPermissionRestrictedImage = true
+                }
+            }
+
+            // 2. 兜底解析 HTML 中的 img data:image 或纯文本 data:image Base64
+            for (i in 0 until clip.itemCount) {
+                val item = clip.getItemAt(i) ?: continue
+                val candidates = listOfNotNull(
+                    item.htmlText?.let { extractImgSrcFromHtml(it) },
+                    item.text?.toString()?.trim()
+                )
+                for (raw in candidates) {
+                    if (raw.startsWith("data:image/", ignoreCase = true) && raw.contains("base64,")) {
+                        val b64 = raw.substringAfter("base64,").trim()
+                        val rawBytes = runCatching { Base64.decode(b64, Base64.DEFAULT) }.getOrNull()
+                        if (rawBytes != null && rawBytes.size > 32) {
+                            val savedUri = copyStreamToVerifiedTempUri(context, rawBytes.inputStream())
+                            if (savedUri != null) {
+                                return@withContext ClipboardImageReadResult.Success(savedUri)
+                            }
+                        }
+                    } else if (raw.startsWith("content://", ignoreCase = true) || raw.startsWith("file://", ignoreCase = true)) {
+                        val parsedUri = runCatching { Uri.parse(raw) }.getOrNull()
+                        if (parsedUri != null) {
+                            val opened = openImageStreamBestEffort(context, parsedUri, imageMimes)
+                            if (opened != null) {
+                                val savedUri = copyStreamToVerifiedTempUri(context, opened)
+                                if (savedUri != null) {
+                                    return@withContext ClipboardImageReadResult.Success(savedUri)
+                                }
+                            } else {
+                                hitPermissionRestrictedImage = true
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (hitPermissionRestrictedImage || clipHasImageMime) {
+                ClipboardImageReadResult.RequiresImePaste(
+                    "请点击输入法上方的「关联设备复制的图片」或剪贴板图片直接导入"
+                )
+            } else {
+                ClipboardImageReadResult.Empty("未检测到可直接读取的图片，可点输入法剪贴板或从相册选择")
+            }
+        }
+    }
+
+    /**
+     * 供 OnReceiveContentListener 在主线程回调瞬间同步打开流句柄（锁住 IME 临时 URI 权限），
+     * 随后把流交给 copyStreamToVerifiedTempUri 在 IO 线程安全落盘。
+     */
+    fun openImageStreamBestEffort(
+        context: Context,
+        uri: Uri,
+        preferredMimes: List<String> = emptyList()
+    ): InputStream? {
+        val resolver = context.contentResolver
+        val mimesToTry = (preferredMimes.filter { it.startsWith("image/", ignoreCase = true) } + "image/*").distinct()
+        for (mime in mimesToTry) {
+            val typed = runCatching {
+                resolver.openTypedAssetFileDescriptor(uri, mime, null)?.createInputStream()
+            }.getOrNull()
+            if (typed != null) return typed
+        }
+        val direct = runCatching { resolver.openInputStream(uri) }.getOrNull()
+        if (direct != null) return direct
+        return runCatching {
+            val pfd = resolver.openFileDescriptor(uri, "r") ?: return@runCatching null
+            ParcelFileDescriptor.AutoCloseInputStream(pfd)
+        }.getOrNull()
+    }
+
+    suspend fun copyStreamToVerifiedTempUri(
+        context: Context,
+        inputStream: InputStream
+    ): Uri? = withContext(Dispatchers.IO) {
+        val tempFile = File(context.cacheDir, "clip_visual_${System.nanoTime()}.img")
+        val ok = runCatching {
+            inputStream.use { input ->
+                tempFile.outputStream().use { out -> input.copyTo(out) }
+            }
+            if (!tempFile.exists() || tempFile.length() <= 32L) return@runCatching false
+            val verified = decodeScaledBitmapFromUri(context, Uri.fromFile(tempFile))
+            if (verified != null) {
+                verified.recycle()
+                true
+            } else {
+                false
+            }
+        }.getOrDefault(false)
+        if (ok) {
+            Uri.fromFile(tempFile)
+        } else {
+            runCatching { tempFile.delete() }
+            null
+        }
+    }
+
+    private fun extractImgSrcFromHtml(html: String): String? {
+        val match = Regex("""<img[^>]+src\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE).find(html)
+        return match?.groupValues?.getOrNull(1)?.trim()
     }
 
     /**
