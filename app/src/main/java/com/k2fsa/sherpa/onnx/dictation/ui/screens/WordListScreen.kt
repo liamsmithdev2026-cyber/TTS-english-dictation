@@ -253,6 +253,7 @@ fun WordListScreen(
 
     // 阅读错题数据源与子视图状态（仅纯 R 轨「错误单词」标签使用）
     val allReadingMistakes by ReadingMistakeRepository.mistakesFlow.collectAsState()
+    val globalDemotedWords by repository.globalDemotedWordsFlow.collectAsState()
     val readingErrPalette = remember(palette.isDark) { readingErrorPalette(palette.isDark) }
     var mistakeSubTab by remember { mutableIntStateOf(0) } // 0: 今日错题, 1: 历史累计
     var mistakeStageFilter by remember { mutableStateOf(ReadingErrorFilterType.ALL) }
@@ -374,14 +375,29 @@ fun WordListScreen(
         )
     }
 
+    val isPureReadingWordbook = !isReadingProxyMode && trackFilter == DualTrackQuizEngine.TRACK_READ
+
     fun reloadWords() {
         scope.launch {
             isLoading = true
             val raw = repository.getWords(wordbook.id)
-            allWords = if (trackFilter != null) {
+            val bookFiltered = if (trackFilter != null) {
                 raw.filter { DualTrackQuizEngine.effectiveTrack(it) == trackFilter }
             } else {
                 raw
+            }
+            allWords = if (isPureReadingWordbook || isReadingProxyMode) {
+                val activeDemoted = repository.getGlobalDemotedWords().filter {
+                    it.studyStatus != 3 && !DualTrackQuizEngine.isInReadingDay2OrDay3(it)
+                }
+                if (activeDemoted.isEmpty()) {
+                    bookFiltered
+                } else {
+                    val demotedKeys = activeDemoted.map { it.word.trim().lowercase(Locale.US) }.toSet()
+                    activeDemoted + bookFiltered.filterNot { it.word.trim().lowercase(Locale.US) in demotedKeys }
+                }
+            } else {
+                bookFiltered
             }
             isLoading = false
         }
@@ -401,7 +417,12 @@ fun WordListScreen(
         reloadWords()
     }
 
-    val isPureReadingWordbook = !isReadingProxyMode && trackFilter == DualTrackQuizEngine.TRACK_READ
+    // 全局打回池变动（例如清空某一打回桶）时立即刷新词表与单元列表
+    LaunchedEffect(globalDemotedWords.size, isPureReadingWordbook, isReadingProxyMode) {
+        if ((isPureReadingWordbook || isReadingProxyMode) && !isLoading) {
+            reloadWords()
+        }
+    }
 
     fun isWordDoneForUnitBadge(w: WordItem): Boolean {
         if (w.studyStatus == 3) return true
@@ -471,13 +492,21 @@ fun WordListScreen(
     }
 
     LaunchedEffect(allWords, mergedChapters, isLoading) {
-        if (!isLoading && allWords.isNotEmpty() && selectedChapterIds.isNotEmpty()) {
+        if (!isLoading && selectedChapterIds.isNotEmpty()) {
             val validIds = mergedChapters.map { it.id }.toSet()
-            val hasAnyMatch = allWords.any { w ->
-                selectedChapterIds.contains(w.chapterId) || selectedChapterNames.contains(w.chapterName.trim())
+            // 自动剔除已清空并销毁的打回单元 ID，避免筛选卡空
+            val prunedIds = selectedChapterIds.filter { it in validIds }.toSet()
+            if (prunedIds != selectedChapterIds) {
+                selectedChapterIds = prunedIds
+                return@LaunchedEffect
             }
-            if (validIds.isNotEmpty() && (!selectedChapterIds.any { it in validIds } || !hasAnyMatch)) {
-                selectedChapterIds = emptySet()
+            if (allWords.isNotEmpty()) {
+                val hasAnyMatch = allWords.any { w ->
+                    selectedChapterIds.contains(w.chapterId) || selectedChapterNames.contains(w.chapterName.trim())
+                }
+                if (validIds.isNotEmpty() && (!selectedChapterIds.any { it in validIds } || !hasAnyMatch)) {
+                    selectedChapterIds = emptySet()
+                }
             }
         }
     }

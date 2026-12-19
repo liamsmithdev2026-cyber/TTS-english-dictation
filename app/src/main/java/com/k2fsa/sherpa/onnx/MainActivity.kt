@@ -62,7 +62,15 @@ class MainActivity : ComponentActivity() {
                 WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             controller.hide(WindowInsetsCompat.Type.navigationBars())
         } else {
+            // 必须先还原为 DEFAULT 行为再 show，否则 HyperOS 会继续把三大金刚键当瞬态浮层上报 0px Insets
+            controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_DEFAULT
             controller.show(WindowInsetsCompat.Type.navigationBars())
+            ViewCompat.requestApplyInsets(window.decorView)
+            window.decorView.postDelayed({
+                if (!FocusLockManager.isLocking) {
+                    ViewCompat.requestApplyInsets(window.decorView)
+                }
+            }, 150L)
         }
     }
 

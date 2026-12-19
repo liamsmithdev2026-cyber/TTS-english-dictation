@@ -36,6 +36,7 @@ class WordbookRepository(private val context: Context) {
     private val mutex = Mutex()
 
     private val wordbooksFile = File(context.filesDir, "wordbooks_meta.json")
+    private val globalDemotedFile = File(context.filesDir, "global_demoted_reading_words.json")
     private val coversDir = File(context.filesDir, "covers").apply { mkdirs() }
 
     private val _wordbooksFlow = MutableStateFlow<List<Wordbook>>(emptyList())
@@ -43,6 +44,9 @@ class WordbookRepository(private val context: Context) {
 
     private val _currentWordbookFlow = MutableStateFlow<Wordbook?>(null)
     val currentWordbookFlow: StateFlow<Wordbook?> = _currentWordbookFlow.asStateFlow()
+
+    private val _globalDemotedWordsFlow = MutableStateFlow<List<WordItem>>(emptyList())
+    val globalDemotedWordsFlow: StateFlow<List<WordItem>> = _globalDemotedWordsFlow.asStateFlow()
 
     private val _statsFlow = MutableStateFlow(DashboardStats())
     val statsFlow: StateFlow<DashboardStats> = _statsFlow.asStateFlow()
@@ -83,6 +87,11 @@ class WordbookRepository(private val context: Context) {
                 }
                 _wordbooksFlow.value = quickList
                 _currentWordbookFlow.value = quickList.firstOrNull { it.isCurrent } ?: quickList.first()
+            }
+        }
+        runCatching {
+            _globalDemotedWordsFlow.value = readGlobalDemotedUnsynced().filter {
+                it.studyStatus != 3 && !DualTrackQuizEngine.isInReadingDay2OrDay3(it)
             }
         }
     }
@@ -714,6 +723,27 @@ class WordbookRepository(private val context: Context) {
             val dbItem = dbEntryToReadingWordItem(entry)
             if (DualTrackQuizEngine.effectiveTrack(dbItem) != DualTrackQuizEngine.TRACK_READ) continue
             mergeReadingCandidate(key, dbItem, fromCurrent = false)
+        }
+
+        // 合并全局独立打回池中的待重学词（保持 ch_unit_0/-1/-2 标签，不混入已通关词）
+        val globalDemotedActive = mutex.withLock {
+            readGlobalDemotedUnsynced().filter {
+                it.studyStatus != 3 && !DualTrackQuizEngine.isInReadingDay2OrDay3(it)
+            }
+        }
+        for (dw in globalDemotedActive) {
+            val key = dw.word.trim().lowercase(Locale.US)
+            if (key.isBlank()) continue
+            val existing = mergedMap[key]
+            if (existing == null || (existing.studyStatus != 3 && !DualTrackQuizEngine.isInReadingDay2OrDay3(existing))) {
+                mergedMap[key] = dw.copy(
+                    phonetic = dw.phonetic.ifBlank { existing?.phonetic.orEmpty() },
+                    pos = dw.pos.ifBlank { existing?.pos.orEmpty() },
+                    partOfSpeech = dw.partOfSpeech.ifBlank { existing?.partOfSpeech.orEmpty() },
+                    meaning = dw.meaning.ifBlank { existing?.meaning.orEmpty() },
+                    trackType = DualTrackQuizEngine.TRACK_READ
+                )
+            }
         }
 
         mergedMap.values.toList()
@@ -1555,6 +1585,24 @@ class WordbookRepository(private val context: Context) {
                 _wordbooksFlow.value = books
             }
 
+            // 同步更新全局独立打回池：一旦通关进入 Day 2/3 或已标熟，立刻移出；桶空则该打回单元自动销毁
+            val demotedList = readGlobalDemotedUnsynced()
+            val dIdx = demotedList.indexOfFirst { it.word.trim().lowercase(Locale.US) == targetKey }
+            if (dIdx >= 0) {
+                val updatedDemoted = transform(demotedList[dIdx])
+                val clearedOut = updatedDemoted.studyStatus == 3 || DualTrackQuizEngine.isInReadingDay2OrDay3(updatedDemoted)
+                if (clearedOut) {
+                    demotedList.removeAt(dIdx)
+                } else {
+                    demotedList[dIdx] = updatedDemoted
+                }
+                writeGlobalDemotedUnsynced(demotedList)
+                if (syncedItem == null) {
+                    syncedItem = updatedDemoted
+                    syncedBookTitle = "终检打回全局池"
+                }
+            }
+
             if (activeWordsSnapshot.isEmpty() && activeWordbookId.isNotBlank()) {
                 activeWordsSnapshot = readWordsFromDiskUnsynced(activeWordbookId)
             }
@@ -1574,133 +1622,188 @@ class WordbookRepository(private val context: Context) {
         activeWordsSnapshot
     }
 
-    /**
-     * 持有 mutex 时检查并平滑拆分超标（> 25 词）的终检打回单元：
-     * 按均分桶数拆成 0, -1, -2, -3...（每桶稳居 20~25 词），同步更新章节与已选单元过滤状态。
-     */
-    private fun rebalanceOversizedDemotedUnitsLocked(
-        wordbookId: String,
-        activeWords: MutableList<WordItem>
-    ): Boolean {
-        val demotedByBucket = activeWords
-            .withIndex()
-            .mapNotNull { indexed ->
-                val bIdx = parseDemotedUnitIndex(indexed.value.chapterId) ?: return@mapNotNull null
-                Triple(bIdx, indexed.index, indexed.value)
-            }
-        if (demotedByBucket.isEmpty()) return false
-
-        val counts = demotedByBucket.groupingBy { it.first }.eachCount()
-        if (counts.values.none { it > DEMOTED_UNIT_MAX_SIZE }) return false
-
-        val orderedDemoted = demotedByBucket
-            .sortedWith(compareByDescending<Triple<Int, Int, WordItem>> { it.first }.thenBy { it.second })
-            .map { it.third }
-        val nonDemoted = activeWords.filterNot { isDemotedUnitId(it.chapterId) }
-
-        val total = orderedDemoted.size
-        val bucketCount = ((total + DEMOTED_UNIT_MAX_SIZE - 1) / DEMOTED_UNIT_MAX_SIZE).coerceAtLeast(1)
-        val baseSize = total / bucketCount
-        val remainder = total % bucketCount
-
-        val reassigned = ArrayList<WordItem>(total)
-        val newDemotedIds = LinkedHashSet<String>()
-        var offset = 0
-        for (b in 0 until bucketCount) {
-            val bucketIndex = -b // 0, -1, -2, -3...
-            val targetId = demotedUnitIdFor(bucketIndex)
-            val targetName = demotedUnitNameFor(bucketIndex)
-            newDemotedIds.add(targetId)
-            val size = baseSize + if (b < remainder) 1 else 0
-            for (j in offset until (offset + size)) {
-                reassigned.add(
-                    orderedDemoted[j].copy(
-                        chapterId = targetId,
-                        chapterName = targetName
-                    )
-                )
-            }
-            offset += size
-        }
-
-        activeWords.clear()
-        activeWords.addAll(reassigned)
-        activeWords.addAll(nonDemoted)
-
-        getWordsFile(wordbookId).writeText(gson.toJson(activeWords))
-
-        val freshBooks = _wordbooksFlow.value.toMutableList()
-        val bookIdx = freshBooks.indexOfFirst { it.id == wordbookId }
-        if (bookIdx >= 0) {
-            val oldWb = freshBooks[bookIdx]
-            val demotedChapters = buildSortedDemotedChapters(activeWords)
-            val otherChapters = oldWb.chapters.filterNot { isDemotedUnitId(it.id) }
-            freshBooks[bookIdx] = oldWb.copy(chapters = demotedChapters + otherChapters)
-            persistWordbooksToDisk(freshBooks)
-            _wordbooksFlow.value = freshBooks
-            if (_currentWordbookFlow.value?.id == wordbookId) {
-                _currentWordbookFlow.value = freshBooks[bookIdx]
-            }
-        }
-        updateWordbookProgress(wordbookId, activeWords)
-
-        val filterKey = "${wordbookId}_${DualTrackQuizEngine.TRACK_READ}"
-        val savedFilter = WordListFilterStateStore.getFilterState(context, filterKey)
-        if (savedFilter.selectedChapterIds.isNotEmpty() &&
-            savedFilter.selectedChapterIds.any { isDemotedUnitId(it) }
-        ) {
-            val nextSelected = savedFilter.selectedChapterIds + newDemotedIds
-            if (nextSelected != savedFilter.selectedChapterIds) {
-                WordListFilterStateStore.saveFilterState(
-                    context,
-                    filterKey,
-                    savedFilter.copy(selectedChapterIds = nextSelected)
-                )
-            }
-        }
-        return true
+    private fun readGlobalDemotedUnsynced(): MutableList<WordItem> {
+        if (!globalDemotedFile.exists()) return mutableListOf()
+        return runCatching {
+            val type = object : TypeToken<List<WordItem>>() {}.type
+            gson.fromJson<List<WordItem>>(globalDemotedFile.readText(), type)?.toMutableList() ?: mutableListOf()
+        }.getOrDefault(mutableListOf())
     }
 
-    private fun buildSortedDemotedChapters(activeWords: List<WordItem>): List<ChapterInfo> {
-        return activeWords
+    private fun writeGlobalDemotedUnsynced(list: List<WordItem>) {
+        // 严格只保留尚未清空的待重学词；清空完自动归零，空桶自动销毁
+        val activeOnly = list.filter {
+            it.studyStatus != 3 && !DualTrackQuizEngine.isInReadingDay2OrDay3(it)
+        }
+        globalDemotedFile.writeText(gson.toJson(activeOnly))
+        _globalDemotedWordsFlow.value = activeOnly
+    }
+
+    suspend fun getGlobalDemotedWords(): List<WordItem> = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val list = readGlobalDemotedUnsynced().filter {
+                it.studyStatus != 3 && !DualTrackQuizEngine.isInReadingDay2OrDay3(it)
+            }
+            _globalDemotedWordsFlow.value = list
+            list
+        }
+    }
+
+    fun buildGlobalDemotedChapters(demotedWords: List<WordItem>): List<ChapterInfo> {
+        return demotedWords
+            .filter { it.studyStatus != 3 && !DualTrackQuizEngine.isInReadingDay2OrDay3(it) }
             .groupBy { it.chapterId }
             .mapNotNull { (cid, list) ->
                 val bIdx = parseDemotedUnitIndex(cid) ?: return@mapNotNull null
+                if (list.isEmpty()) return@mapNotNull null
                 bIdx to ChapterInfo(
                     id = cid,
                     name = demotedUnitNameFor(bIdx),
                     wordCount = list.size,
-                    learnedCount = list.count { it.studyStatus >= 1 }
+                    learnedCount = 0
                 )
             }
-            .sortedByDescending { it.first } // 0, -1, -2, -3 依次排列
+            .sortedByDescending { it.first } // 严格按 0, -1, -2, -3 顺序置顶
             .map { it.second }
     }
 
     /**
-     * 启动时自动扫描所有现存词书，若存在超标（> 25 词）的第 0 单元则平滑拆分为 0 / -1 / -2 / -3...
+     * 持有 mutex 时对全局打回池执行严格顺序紧缩重排：
+     * 第 0~24 词 -> 第0单元(满25)，第 25~49 词 -> 第-1单元(满25)，第 50~74 词 -> 第-2单元...
+     */
+    private fun compactGlobalDemotedPoolLocked(rawList: List<WordItem>): List<WordItem> {
+        val activeMap = LinkedHashMap<String, WordItem>()
+        val ordered = rawList
+            .filter { it.studyStatus != 3 && !DualTrackQuizEngine.isInReadingDay2OrDay3(it) }
+            .sortedWith(
+                compareByDescending<WordItem> { parseDemotedUnitIndex(it.chapterId) ?: Int.MIN_VALUE }
+                    .thenBy { it.lastErrorTime }
+            )
+        for (w in ordered) {
+            val key = w.word.trim().lowercase(Locale.US)
+            if (key.isNotBlank() && !activeMap.containsKey(key)) {
+                activeMap[key] = w
+            }
+        }
+        val repacked = activeMap.values.mapIndexed { idx, w ->
+            val bucketIndex = -(idx / DEMOTED_UNIT_MAX_SIZE) // 0, -1, -2...
+            w.copy(
+                chapterId = demotedUnitIdFor(bucketIndex),
+                chapterName = demotedUnitNameFor(bucketIndex),
+                trackType = DualTrackQuizEngine.TRACK_READ
+            )
+        }
+        writeGlobalDemotedUnsynced(repacked)
+        return repacked
+    }
+
+    /**
+     * 启动时一次性迁移旧词书内历史打回脏数据至全局独立打回池，并按 0->-1->-2 严格顺序填满 25 词：
+     * - 仍待处理的旧打回词迁入全局池并从原书打回壳移除；
+     * - 已进入 Day 2/3 或已标熟的旧打回词脱壳还原为常规/归档章节，不再顶着「第-5单元 · 终检打回」；
+     * - 清理所有旧词书中的空打回章节。
      */
     suspend fun rebalanceAllOversizedDemotedUnits() = withContext(Dispatchers.IO) {
         mutex.withLock {
-            val books = _wordbooksFlow.value.ifEmpty { loadWordbooksFromDisk() }
-            for (wb in books) {
-                if (wb.id == LEARNED_ARCHIVE_WORDBOOK_ID) continue
+            val books = _wordbooksFlow.value.ifEmpty { loadWordbooksFromDisk() }.toMutableList()
+            val collectedGlobal = readGlobalDemotedUnsynced()
+            var migratedAny = false
+            var booksDirty = false
+
+            for (bi in books.indices) {
+                val wb = books[bi]
                 val file = getWordsFile(wb.id)
                 if (!file.exists()) continue
-                val words = readWordsFromDiskUnsynced(wb.id).toMutableList()
-                if (words.isNotEmpty()) {
-                    rebalanceOversizedDemotedUnitsLocked(wb.id, words)
+                val words = readWordsFromDiskUnsynced(wb.id)
+                val hasDemotedWord = words.any { isDemotedUnitId(it.chapterId) }
+                val hasDemotedChapter = wb.chapters.any { isDemotedUnitId(it.id) }
+                if (!hasDemotedWord && !hasDemotedChapter) continue
+
+                val normalChapters = wb.chapters.filterNot { isDemotedUnitId(it.id) }
+                val fallbackChapterId = normalChapters.firstOrNull()?.id ?: "ch_arch_global_sync"
+                val fallbackChapterName = normalChapters.firstOrNull()?.name?.ifBlank { "常规章节" } ?: "已学归档"
+
+                val cleanedWords = mutableListOf<WordItem>()
+                var wordsChanged = false
+                for (w in words) {
+                    if (isDemotedUnitId(w.chapterId)) {
+                        wordsChanged = true
+                        val isCleared = w.studyStatus == 3 || DualTrackQuizEngine.isInReadingDay2OrDay3(w)
+                        if (isCleared) {
+                            // 已冻结/已标熟：脱掉打回壳留在原书正常参与 Day 2/3 终检或归档
+                            cleanedWords.add(
+                                w.copy(
+                                    chapterId = fallbackChapterId,
+                                    chapterName = fallbackChapterName
+                                )
+                            )
+                        } else {
+                            // 仍待重学：迁入全局独立打回池
+                            collectedGlobal.add(w)
+                            migratedAny = true
+                        }
+                    } else {
+                        cleanedWords.add(w)
+                    }
                 }
+
+                if (wordsChanged) {
+                    // 清理可能产生的重复词（保留进度最新的副本）
+                    file.writeText(gson.toJson(cleanedWords))
+                }
+                if (hasDemotedChapter || wordsChanged) {
+                    val byId = cleanedWords.groupBy { it.chapterId }
+                    val updatedChapters = normalChapters.map { ch ->
+                        val chWords = byId[ch.id].orEmpty()
+                        ch.copy(
+                            wordCount = if (chWords.isNotEmpty()) chWords.size else ch.wordCount,
+                            learnedCount = chWords.count { it.studyStatus >= 1 }
+                        )
+                    }
+                    books[bi] = wb.copy(
+                        chapters = updatedChapters,
+                        totalWords = cleanedWords.size,
+                        learnedWords = cleanedWords.count { it.studyStatus == 3 }
+                    )
+                    booksDirty = true
+                }
+            }
+
+            if (booksDirty) {
+                persistWordbooksToDisk(books)
+                _wordbooksFlow.value = books
+                val curId = _currentWordbookFlow.value?.id
+                if (curId != null) {
+                    books.firstOrNull { it.id == curId }?.let { _currentWordbookFlow.value = it }
+                }
+            }
+
+            // 检查现有全局池是否存在超标/空洞/已清空词，必要时严格顺序重排 0 -> -1 -> -2...
+            val activeOnly = collectedGlobal.filter {
+                it.studyStatus != 3 && !DualTrackQuizEngine.isInReadingDay2OrDay3(it)
+            }
+            val bucketCounts = activeOnly
+                .mapNotNull { parseDemotedUnitIndex(it.chapterId) }
+                .groupingBy { it }
+                .eachCount()
+            val expectedBuckets = if (activeOnly.isEmpty()) 0 else ((activeOnly.size - 1) / DEMOTED_UNIT_MAX_SIZE) + 1
+            val hasGapOrOverflow = bucketCounts.any { (bIdx, cnt) ->
+                cnt > DEMOTED_UNIT_MAX_SIZE || bIdx <= -expectedBuckets || bIdx > 0
+            }
+            if (migratedAny || activeOnly.size != collectedGlobal.size || hasGapOrOverflow) {
+                compactGlobalDemotedPoolLocked(activeOnly)
+            } else {
+                _globalDemotedWordsFlow.value = activeOnly
             }
         }
     }
 
     /**
-     * 「第二天 / 第三天」失败打回自动分桶归入当前词书「第 0 / -1 / -2 ... 单元 · 终检打回」（每桶上限 25 词）：
-     * 1. 全库清零所有非当前词书（含归档库）中该词的 Day 2/3 待检态，彻底杜绝跨书幽灵残留；
-     * 2. 先自愈拆分超标旧桶，再顺次落户至首个未满 25 词的打回桶（0 -> -1 -> -2 -> -3...）；
-     * 3. 将所有打回桶按 0, -1, -2... 置顶到当前词书 chapters 头部；若用户勾选了局部单元，自动追加目标打回桶；
-     * 4. 同步写入 SQLite 永久库。
+     * 「第二天 / 第三天」失败打回进入跨词书全局独立打回池（严格 0 满 25 -> -1 满 25 -> -2 满 25）：
+     * 1. 全库清零所有词书（含归档库）中该词的 Day 2/3 待检态，彻底杜绝跨书幽灵残留；
+     * 2. 不再把打回词硬塞入某本特定词书，统一写入全局打回池 global_demoted_reading_words.json；
+     * 3. 严格按 bucket = 0, -1, -2... 从头查找首个待处理词数 < 25 的桶，绝不均分留空；
+     * 4. 同步写入 SQLite 永久库，并更新当前激活词书快照返回。
      */
     suspend fun demoteGlobalReadingWordToUnitZero(
         activeWordbookId: String,
@@ -1710,7 +1813,6 @@ class WordbookRepository(private val context: Context) {
         val targetKey = targetWord.word.trim().lowercase(Locale.US)
         if (targetKey.isBlank()) return@withContext emptyList()
         val effectiveActiveId = activeWordbookId.ifBlank { _currentWordbookFlow.value?.id.orEmpty() }
-        if (effectiveActiveId.isBlank()) return@withContext emptyList()
 
         var activeWordsSnapshot: List<WordItem> = emptyList()
         var demotedItem: WordItem? = null
@@ -1718,13 +1820,12 @@ class WordbookRepository(private val context: Context) {
         var landedChapterId = UNIT_ZERO_DEMOTED_ID
 
         mutex.withLock {
-            val books = _wordbooksFlow.value.ifEmpty { loadWordbooksFromDisk() }.toMutableList()
+            val books = _wordbooksFlow.value.ifEmpty { loadWordbooksFromDisk() }
 
-            // 1. 清零其他词书（含归档库）中该词的终检态
+            // 1. 全库清零所有词书中该词的 Day 2/3 待检态（含当前书，防止幽灵残留）
             for (wb in books) {
                 if (wb.id == effectiveActiveId) {
                     activeBookTitle = wb.title
-                    continue
                 }
                 val file = getWordsFile(wb.id)
                 if (!file.exists()) continue
@@ -1740,6 +1841,9 @@ class WordbookRepository(private val context: Context) {
                             unlockAt = 0L,
                             hadMistake = true,
                             studyStatus = if (w.studyStatus == 3) 1 else maxOf(w.studyStatus, 1),
+                            errorCount = maxOf(w.errorCount, targetWord.errorCount) + 1,
+                            wordErrorCount = maxOf(w.wordErrorCount, targetWord.wordErrorCount) + 1,
+                            lastErrorTime = nowMs,
                             lastStudiedTime = nowMs
                         )
                         changed = true
@@ -1749,25 +1853,24 @@ class WordbookRepository(private val context: Context) {
                     file.writeText(gson.toJson(words))
                     updateWordbookProgress(wb.id, words)
                 }
+                if (wb.id == effectiveActiveId) {
+                    activeWordsSnapshot = words
+                }
             }
 
-            // 2. 在当前激活词书中先自愈拆平超标旧桶，再分配至未满 25 词的打回桶（0 -> -1 -> -2...）
-            val activeFile = getWordsFile(effectiveActiveId)
-            val activeWords = if (activeFile.exists()) {
-                readWordsFromDiskUnsynced(effectiveActiveId).toMutableList()
-            } else {
-                mutableListOf()
-            }
-            rebalanceOversizedDemotedUnitsLocked(effectiveActiveId, activeWords)
+            // 2. 写入全局独立打回池：只统计未清空的待重学词，严格从 0 填满 25 再开 -1
+            val globalDemoted = readGlobalDemotedUnsynced()
+                .filter { it.studyStatus != 3 && !DualTrackQuizEngine.isInReadingDay2OrDay3(it) }
+                .toMutableList()
 
-            val countsByBucket = activeWords
+            val existingIdx = globalDemoted.indexOfFirst { it.word.trim().lowercase(Locale.US) == targetKey }
+            val existingWord = if (existingIdx >= 0) globalDemoted[existingIdx] else null
+            val existingBucketIdx = parseDemotedUnitIndex(existingWord?.chapterId)
+
+            val countsByBucket = globalDemoted
                 .mapNotNull { w -> parseDemotedUnitIndex(w.chapterId)?.let { it to w } }
                 .groupBy({ it.first }, { it.second })
                 .mapValues { it.value.size }
-
-            val existingIdx = activeWords.indexOfFirst { it.word.trim().lowercase(Locale.US) == targetKey }
-            val existingWord = if (existingIdx >= 0) activeWords[existingIdx] else null
-            val existingBucketIdx = parseDemotedUnitIndex(existingWord?.chapterId)
 
             val targetBucketIndex: Int = when {
                 existingBucketIdx != null && (countsByBucket[existingBucketIdx] ?: 0) <= DEMOTED_UNIT_MAX_SIZE ->
@@ -1784,8 +1887,8 @@ class WordbookRepository(private val context: Context) {
             val targetChapterName = demotedUnitNameFor(targetBucketIndex)
             landedChapterId = targetChapterId
 
-            val unitZeroWord = if (existingIdx >= 0) {
-                val old = activeWords.removeAt(existingIdx)
+            val demotedRecord = if (existingIdx >= 0) {
+                val old = globalDemoted.removeAt(existingIdx)
                 old.copy(
                     phonetic = old.phonetic.ifBlank { targetWord.phonetic },
                     pos = old.pos.ifBlank { targetWord.pos },
@@ -1799,7 +1902,7 @@ class WordbookRepository(private val context: Context) {
                     finalStreak = 0,
                     unlockAt = 0L,
                     hadMistake = true,
-                    studyStatus = if (old.studyStatus == 3) 1 else maxOf(old.studyStatus, 1),
+                    studyStatus = 1,
                     errorCount = maxOf(old.errorCount, targetWord.errorCount) + 1,
                     wordErrorCount = maxOf(old.wordErrorCount, targetWord.wordErrorCount) + 1,
                     lastErrorTime = nowMs,
@@ -1823,42 +1926,26 @@ class WordbookRepository(private val context: Context) {
                     lastStudiedTime = nowMs
                 )
             }
-            activeWords.add(0, unitZeroWord)
-            demotedItem = unitZeroWord
-            activeFile.writeText(gson.toJson(activeWords))
-
-            // 3. 将全部打回分桶（0, -1, -2, -3...）按降序置顶到当前词书 chapters 头部
-            val freshBooks = _wordbooksFlow.value.toMutableList()
-            val activeBookIdx = freshBooks.indexOfFirst { it.id == effectiveActiveId }
-            if (activeBookIdx >= 0) {
-                val oldWb = freshBooks[activeBookIdx]
-                val demotedChapters = buildSortedDemotedChapters(activeWords)
-                val otherChapters = oldWb.chapters.filterNot { isDemotedUnitId(it.id) }
-                val updatedChapters = demotedChapters + otherChapters
-                freshBooks[activeBookIdx] = oldWb.copy(chapters = updatedChapters)
-                persistWordbooksToDisk(freshBooks)
-                _wordbooksFlow.value = freshBooks
-                if (_currentWordbookFlow.value?.id == effectiveActiveId) {
-                    _currentWordbookFlow.value = freshBooks[activeBookIdx]
-                }
-            }
-            updateWordbookProgress(effectiveActiveId, activeWords)
-            activeWordsSnapshot = activeWords
+            globalDemoted.add(0, demotedRecord)
+            demotedItem = demotedRecord
+            writeGlobalDemotedUnsynced(globalDemoted)
         }
 
-        // 4. 若用户当前在阅读轨勾选了局部单元，自动追加目标打回桶，确保切回在学词书立刻可见
-        val filterKey = "${effectiveActiveId}_${DualTrackQuizEngine.TRACK_READ}"
-        val savedFilter = WordListFilterStateStore.getFilterState(context, filterKey)
-        if (savedFilter.selectedChapterIds.isNotEmpty() && landedChapterId !in savedFilter.selectedChapterIds) {
-            WordListFilterStateStore.saveFilterState(
-                context,
-                filterKey,
-                savedFilter.copy(selectedChapterIds = savedFilter.selectedChapterIds + landedChapterId)
-            )
+        // 3. 若用户当前在阅读轨勾选了局部单元，自动追加目标打回桶，确保切回在学词书立刻可见
+        if (effectiveActiveId.isNotBlank()) {
+            val filterKey = "${effectiveActiveId}_${DualTrackQuizEngine.TRACK_READ}"
+            val savedFilter = WordListFilterStateStore.getFilterState(context, filterKey)
+            if (savedFilter.selectedChapterIds.isNotEmpty() && landedChapterId !in savedFilter.selectedChapterIds) {
+                WordListFilterStateStore.saveFilterState(
+                    context,
+                    filterKey,
+                    savedFilter.copy(selectedChapterIds = savedFilter.selectedChapterIds + landedChapterId)
+                )
+            }
         }
 
         demotedItem?.let {
-            LexiconSqliteEngine.syncWordItemToDb(it, activeBookTitle, allowStatusOverwrite = true)
+            LexiconSqliteEngine.syncWordItemToDb(it, activeBookTitle.ifBlank { "终检打回全局池" }, allowStatusOverwrite = true)
         }
         activeWordsSnapshot
     }

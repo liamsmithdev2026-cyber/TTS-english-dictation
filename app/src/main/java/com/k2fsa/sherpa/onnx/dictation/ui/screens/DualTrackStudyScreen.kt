@@ -366,6 +366,7 @@ fun DualTrackStudyScreen(
     val palette = rememberReadingHubPalette()
 
     val currentWordbook by repository.currentWordbookFlow.collectAsState()
+    val globalDemotedWords by repository.globalDemotedWordsFlow.collectAsState()
     val allMistakes by ReadingMistakeRepository.mistakesFlow.collectAsState()
     val targetConsecutiveCorrect by DisplaySettingsRepository.targetConsecutiveCorrect.collectAsState()
     val effectiveWriteM = targetConsecutiveCorrect.coerceIn(2, 3)
@@ -547,17 +548,33 @@ fun DualTrackStudyScreen(
     }
 
     val wbId = currentWordbook?.id ?: ""
-    val allReadingWords = remember(allWords) {
-        allWords.filter { DualTrackQuizEngine.effectiveTrack(it) == DualTrackQuizEngine.TRACK_READ }
+    val allReadingWords = remember(allWords, globalDemotedWords) {
+        val bookRead = allWords.filter { DualTrackQuizEngine.effectiveTrack(it) == DualTrackQuizEngine.TRACK_READ }
+        val activeDemoted = globalDemotedWords.filter {
+            it.studyStatus != 3 && !DualTrackQuizEngine.isInReadingDay2OrDay3(it)
+        }
+        if (activeDemoted.isEmpty()) {
+            bookRead
+        } else {
+            val demotedKeys = activeDemoted.map { it.word.trim().lowercase(Locale.US) }.toSet()
+            activeDemoted + bookRead.filterNot { it.word.trim().lowercase(Locale.US) in demotedKeys }
+        }
     }
 
-    val readingChapters = remember(currentWordbook?.chapters, allReadingWords) {
+    val readingChapters = remember(currentWordbook?.chapters, allReadingWords, globalDemotedWords) {
         val safeChapters = currentWordbook?.chapters.orEmpty()
         val result = mutableListOf<ChapterInfo>()
         val seenIds = mutableSetOf<String>()
         val seenNames = mutableSetOf<String>()
         val byId = allReadingWords.groupBy { it.chapterId }
         val byName = allReadingWords.groupBy { it.chapterName.trim() }
+
+        for (demCh in repository.buildGlobalDemotedChapters(globalDemotedWords)) {
+            if (seenIds.add(demCh.id)) {
+                seenNames.add(demCh.name.trim())
+                result.add(demCh)
+            }
+        }
 
         for (ch in safeChapters) {
             val cid = ch.id.ifBlank { UUID.randomUUID().toString() }
@@ -1042,10 +1059,11 @@ fun DualTrackStudyScreen(
                 activePage = ReadingTabPage.FINAL_CHECK
             }
             latestFrozen.isNotEmpty() -> {
-                Toast.makeText(context, "今日暂无到期复测词，${latestFrozen.size} 词将于凌晨 4:00 解锁", Toast.LENGTH_SHORT).show()
-                finalCheckAutoStart = false
-                finalCheckSessionKey = System.nanoTime()
-                activePage = ReadingTabPage.FINAL_CHECK
+                Toast.makeText(
+                    context,
+                    "今日待测已清零，${latestFrozen.size} 词将于凌晨 4:00 解锁（点下方「第二天/第三天」可查看明细）",
+                    Toast.LENGTH_SHORT
+                ).show()
             }
             todayCompletedFinalIds.isNotEmpty() -> {
                 Toast.makeText(context, "今日 ${todayCompletedFinalIds.size} 词到期终检已全部完成！", Toast.LENGTH_SHORT).show()
@@ -4719,7 +4737,7 @@ private fun FinalCheckTwoPhaseScreen(
     }
 
     // 分组双阶段状态：每 20 词一组，整组先做完英译汉（batchPhase=1），再把本组通过词打乱做汉译英（batchPhase=2）
-    var inSession by remember(sessionKey) { mutableStateOf(false) }
+    var inSession by remember(sessionKey) { mutableStateOf(autoStart && dueWords.isNotEmpty()) }
     var remainingBatches by remember(sessionKey) { mutableStateOf<List<WordItem>>(emptyList()) }
     var phase1Queue by remember(sessionKey) { mutableStateOf<List<WordItem>>(emptyList()) }
     var phase1PassedWords by remember(sessionKey) { mutableStateOf<List<WordItem>>(emptyList()) }
@@ -6263,6 +6281,9 @@ private fun FinalCheckTwoPhaseScreen(
                     }
                 }
             }
+        } else if (inSession && activeQueue.isEmpty() && autoStart) {
+            // 首帧自动开测队列注入期间保持纯净过渡，绝不闪出概览页或完成页
+            Box(modifier = Modifier.weight(1f).fillMaxWidth())
         } else if (currentWord == null || activeQuestion == null) {
             val hasNextBatch = remainingBatches.isNotEmpty()
             CompletionFlatState(
