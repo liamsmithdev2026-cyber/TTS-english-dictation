@@ -36,17 +36,22 @@ import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.HorizontalPager
@@ -84,6 +89,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -490,9 +496,12 @@ fun WordSearchScreen(
                 if (updated.isNotEmpty()) recentHistory = updated
             }
         } else if (!isDirectWordInspect) {
-            delay(90L)
+            withFrameNanos { }
             if (!isExiting) {
-                runCatching { focusRequester.requestFocus() }
+                runCatching {
+                    focusRequester.requestFocus()
+                    keyboardController?.show()
+                }
             }
         }
     }
@@ -590,7 +599,6 @@ fun WordSearchScreen(
             .fillMaxSize()
             .background(palette.pageBg)
             .statusBarsPadding()
-            .navigationBarsPadding()
     ) {
         // 1. 顶部搜索栏（仅主动搜索态展示；从词表双击单词直达时彻底隐藏，使用系统返回手势/键回词表）
         if (!isDirectWordInspect) {
@@ -707,16 +715,22 @@ fun WordSearchScreen(
             }
         }
 
-        // 2. 联想列表态 vs 瑞士编辑风词典详情态
-        if (isSuggestionMode && searchQuery.isNotBlank()) {
-            if (suggestions.isEmpty()) {
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .padding(24.dp),
-                    contentAlignment = Alignment.TopCenter
-                ) {
+        // 2. 下半区独立合并避让软键盘与底部导航栏，确保顶部搜索栏始终钉死在状态栏正下方 0px 位移
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
+        ) {
+            // 联想列表态 vs 瑞士编辑风词典详情态
+            if (isSuggestionMode && searchQuery.isNotBlank()) {
+                if (suggestions.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(24.dp),
+                        contentAlignment = Alignment.TopCenter
+                    ) {
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -747,9 +761,7 @@ fun WordSearchScreen(
                 }
             } else {
                 LazyColumn(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth(),
+                    modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
@@ -775,17 +787,13 @@ fun WordSearchScreen(
                         recentHistory = emptyList()
                     }
                 },
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
+                modifier = Modifier.fillMaxSize()
             )
         } else {
             val currentDetail = detail
             if (currentDetail == null) {
                 Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth(),
+                    modifier = Modifier.fillMaxSize(),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
@@ -796,9 +804,7 @@ fun WordSearchScreen(
                 }
             } else {
                 Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
+                    modifier = Modifier.fillMaxSize()
                 ) {
                     // 固定上半区：主词头（Serif 30sp + 发音按钮 + 音标/归属 + 多词性释义 + 深色分割线）
                     Column(
@@ -1208,6 +1214,7 @@ fun WordSearchScreen(
                 }
             }
         }
+        }
     }
 }
 
@@ -1322,7 +1329,9 @@ private fun SearchHistoryCapsulesSection(
     modifier: Modifier = Modifier
 ) {
     Column(
-        modifier = modifier.padding(horizontal = 18.dp, vertical = 12.dp),
+        modifier = modifier
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 18.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Row(

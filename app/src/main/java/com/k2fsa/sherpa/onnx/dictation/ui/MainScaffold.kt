@@ -686,11 +686,11 @@ fun MainScaffold(repository: WordbookRepository) {
             )
         }
 
-        // 6. 全屏单词搜索与家族树/形近词词典页（自顶向下平滑呼出，支持空搜与词表双击直达）
+        // 6. 全屏单词搜索与家族树/形近词词典页（零垂直位移纯淡入，避免与软键盘弹起叠加造成下沉上浮）
         AnimatedVisibility(
             visible = showWordSearchScreen,
-            enter = slideInVertically(initialOffsetY = { -it / 3 }) + fadeIn(),
-            exit = slideOutVertically(targetOffsetY = { -it / 3 }) + fadeOut(),
+            enter = fadeIn(animationSpec = tween(durationMillis = 150)),
+            exit = fadeOut(animationSpec = tween(durationMillis = 120)),
             modifier = Modifier.fillMaxSize()
         ) {
             WordSearchScreen(
