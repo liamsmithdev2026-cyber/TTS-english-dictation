@@ -113,8 +113,13 @@ import com.k2fsa.sherpa.onnx.dictation.model.WordListFilterStateStore
 import com.k2fsa.sherpa.onnx.dictation.model.WordSortOrder
 import com.k2fsa.sherpa.onnx.dictation.model.Wordbook
 import com.k2fsa.sherpa.onnx.dictation.parser.ExportFileNameGenerator
+import android.graphics.Bitmap
 import com.k2fsa.sherpa.onnx.dictation.repository.ReadingMistakeRepository
+import com.k2fsa.sherpa.onnx.dictation.repository.WordVisualRepository
 import com.k2fsa.sherpa.onnx.dictation.repository.WordbookRepository
+import com.k2fsa.sherpa.onnx.dictation.ui.components.SharedVisualZoomDialog
+import com.k2fsa.sherpa.onnx.dictation.ui.components.SwipeableWordVisualRow
+import com.k2fsa.sherpa.onnx.dictation.ui.components.WordHasVisualBadge
 import com.k2fsa.sherpa.onnx.dictation.ui.theme.LocalAppColors
 import java.io.BufferedWriter
 import java.io.OutputStreamWriter
@@ -318,8 +323,43 @@ fun WordListScreen(
     // 长按操作菜单
     var activeActionWordItem by remember { mutableStateOf<WordItem?>(null) }
 
+    // 视觉图解全库索引与单行左滑展开状态
+    val visualVersion by WordVisualRepository.versionFlow.collectAsState()
+    var availableVisualKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var expandedVisualWordId by remember { mutableStateOf<String?>(null) }
+    var fullScreenVisualPreview by remember { mutableStateOf<Pair<Bitmap, String>?>(null) }
+
+    LaunchedEffect(visualVersion) {
+        availableVisualKeys = WordVisualRepository.getAllAvailableVisualKeys(context)
+    }
+
+    fun speakWordItem(wordItem: WordItem) {
+        playingWordId = wordItem.id
+        currentPlayJob?.cancel()
+        currentPlayJob = scope.launch(Dispatchers.IO) {
+            try {
+                val wText = wordItem.word.trim()
+                if (wText.contains(" ")) {
+                    SherpaTtsEngineManager.synthesizeAndPlayBlocking(wText)
+                } else {
+                    SherpaTtsEngineManager.speakWithFallback(context, wordItem.word)
+                }
+            } catch (e: Exception) {
+                e.printStackTrace()
+            } finally {
+                withContext(Dispatchers.Main) {
+                    if (playingWordId == wordItem.id) {
+                        playingWordId = null
+                    }
+                }
+            }
+        }
+    }
+
     BackHandler {
         when {
+            fullScreenVisualPreview != null -> fullScreenVisualPreview = null
+            expandedVisualWordId != null -> expandedVisualWordId = null
             openPopover != null -> openPopover = null
             showDictationSheet -> showDictationSheet = false
             showExportSheet -> showExportSheet = false
@@ -1467,92 +1507,100 @@ fun WordListScreen(
                         key = { it.id },
                         contentType = { "dict_row" }
                     ) { wordItem ->
-                        MinimalDictionaryRow(
+                        val wordHasVisual = wordItem.word.trim().lowercase(Locale.US) in availableVisualKeys
+                        val isVisualExpanded = expandedVisualWordId == wordItem.id
+                        SwipeableWordVisualRow(
                             wordItem = wordItem,
-                            palette = palette,
-                            isMeaningVisible = isMeaningVisible,
-                            isPeeked = wordItem.id in peekedWordIds,
-                            hideGradingRecords = hideGradingRecords,
-                            targetStreak = effectiveTargetStreak,
+                            hasVisual = wordHasVisual,
+                            isExpanded = isVisualExpanded,
+                            isDark = palette.isDark,
                             isPlaying = playingWordId == wordItem.id,
-                            isSelectedAnchor = selectedAnchorWordId == wordItem.id,
-                            isFlashingLocate = locateFlashWordId == wordItem.id,
-                            onRowClick = {
-                                selectedAnchorWordId = wordItem.id
-                                if (rememberPosition) {
-                                    WordListFilterStateStore.saveLastSelectedWord(
-                                        context = context,
-                                        wordbookId = filterStateKey,
-                                        wordId = wordItem.id,
-                                        scrollIndex = lazyListState.firstVisibleItemIndex,
-                                        scrollOffset = lazyListState.firstVisibleItemScrollOffset
-                                    )
-                                }
-                                if (!isMeaningVisible && wordItem.id !in peekedWordIds) {
-                                    peekedWordIds = peekedWordIds + wordItem.id
-                                    return@MinimalDictionaryRow
-                                }
-                                playingWordId = wordItem.id
-                                currentPlayJob?.cancel()
-                                currentPlayJob = scope.launch(Dispatchers.IO) {
-                                    try {
-                                        val wText = wordItem.word.trim()
-                                        if (wText.contains(" ")) {
-                                            SherpaTtsEngineManager.synthesizeAndPlayBlocking(wText)
-                                        } else {
-                                            SherpaTtsEngineManager.speakWithFallback(context, wordItem.word)
-                                        }
-                                    } catch (e: Exception) {
-                                        e.printStackTrace()
-                                    } finally {
-                                        withContext(Dispatchers.Main) {
-                                            if (playingWordId == wordItem.id) {
-                                                playingWordId = null
-                                            }
-                                        }
-                                    }
-                                }
-                            },
-                            onTogglePeek = {
-                                peekedWordIds = if (wordItem.id in peekedWordIds) {
-                                    peekedWordIds - wordItem.id
+                            borderColor = palette.border,
+                            goldColor = palette.gold,
+                            onExpandedChange = { open ->
+                                expandedVisualWordId = if (open) {
+                                    wordItem.id
+                                } else if (expandedVisualWordId == wordItem.id) {
+                                    null
                                 } else {
-                                    peekedWordIds + wordItem.id
+                                    expandedVisualWordId
                                 }
                             },
-                            onSpeakerClick = {
+                            onSpeakWord = {
                                 selectedAnchorWordId = wordItem.id
-                                playingWordId = wordItem.id
-                                currentPlayJob?.cancel()
-                                currentPlayJob = scope.launch(Dispatchers.IO) {
-                                    try {
-                                        val wText = wordItem.word.trim()
-                                        if (wText.contains(" ")) {
-                                            SherpaTtsEngineManager.synthesizeAndPlayBlocking(wText)
-                                        } else {
-                                            SherpaTtsEngineManager.speakWithFallback(context, wordItem.word)
-                                        }
-                                    } catch (e: Exception) {
-                                        e.printStackTrace()
-                                    } finally {
-                                        withContext(Dispatchers.Main) {
-                                            if (playingWordId == wordItem.id) {
-                                                playingWordId = null
-                                            }
-                                        }
-                                    }
-                                }
+                                speakWordItem(wordItem)
                             },
-                            onLongClick = { activeActionWordItem = wordItem },
-                            onDoubleClick = onOpenWordDictionary?.let { openDict ->
+                            onPreviewFullScreen = { bmp, titleWord ->
+                                fullScreenVisualPreview = bmp to titleWord
+                            },
+                            onOpenDetail = onOpenWordDictionary?.let { openDict ->
                                 {
+                                    expandedVisualWordId = null
                                     currentPlayJob?.cancel()
                                     SherpaTtsEngineManager.stopPlayback()
                                     playingWordId = null
                                     openDict(wordItem.word.trim())
                                 }
                             }
-                        )
+                        ) {
+                            MinimalDictionaryRow(
+                                wordItem = wordItem,
+                                palette = palette,
+                                isMeaningVisible = isMeaningVisible,
+                                isPeeked = wordItem.id in peekedWordIds,
+                                hideGradingRecords = hideGradingRecords,
+                                targetStreak = effectiveTargetStreak,
+                                isPlaying = playingWordId == wordItem.id,
+                                isSelectedAnchor = selectedAnchorWordId == wordItem.id,
+                                isFlashingLocate = locateFlashWordId == wordItem.id,
+                                onRowClick = {
+                                    selectedAnchorWordId = wordItem.id
+                                    if (rememberPosition) {
+                                        WordListFilterStateStore.saveLastSelectedWord(
+                                            context = context,
+                                            wordbookId = filterStateKey,
+                                            wordId = wordItem.id,
+                                            scrollIndex = lazyListState.firstVisibleItemIndex,
+                                            scrollOffset = lazyListState.firstVisibleItemScrollOffset
+                                        )
+                                    }
+                                    if (!isMeaningVisible && wordItem.id !in peekedWordIds) {
+                                        peekedWordIds = peekedWordIds + wordItem.id
+                                        return@MinimalDictionaryRow
+                                    }
+                                    speakWordItem(wordItem)
+                                },
+                                onTogglePeek = {
+                                    peekedWordIds = if (wordItem.id in peekedWordIds) {
+                                        peekedWordIds - wordItem.id
+                                    } else {
+                                        peekedWordIds + wordItem.id
+                                    }
+                                },
+                                onSpeakerClick = {
+                                    selectedAnchorWordId = wordItem.id
+                                    speakWordItem(wordItem)
+                                },
+                                onLongClick = { activeActionWordItem = wordItem },
+                                onDoubleClick = onOpenWordDictionary?.let { openDict ->
+                                    {
+                                        expandedVisualWordId = null
+                                        currentPlayJob?.cancel()
+                                        SherpaTtsEngineManager.stopPlayback()
+                                        playingWordId = null
+                                        openDict(wordItem.word.trim())
+                                    }
+                                },
+                                hasVisual = wordHasVisual,
+                                onQuickToggleVisual = if (wordHasVisual) {
+                                    {
+                                        expandedVisualWordId = if (expandedVisualWordId == wordItem.id) null else wordItem.id
+                                    }
+                                } else {
+                                    null
+                                }
+                            )
+                        }
                     }
                 }
             }
@@ -2055,6 +2103,15 @@ fun WordListScreen(
                     Text("取消", color = palette.inkSecondary)
                 }
             }
+        )
+    }
+
+    val zoomTarget = fullScreenVisualPreview
+    if (zoomTarget != null) {
+        SharedVisualZoomDialog(
+            bitmap = zoomTarget.first,
+            word = zoomTarget.second,
+            onDismiss = { fullScreenVisualPreview = null }
         )
     }
 
@@ -3025,7 +3082,9 @@ private fun MinimalDictionaryRow(
     onTogglePeek: () -> Unit,
     onSpeakerClick: () -> Unit,
     onLongClick: () -> Unit,
-    onDoubleClick: (() -> Unit)? = null
+    onDoubleClick: (() -> Unit)? = null,
+    hasVisual: Boolean = false,
+    onQuickToggleVisual: (() -> Unit)? = null
 ) {
     val flashBg by animateColorAsState(
         targetValue = if (isFlashingLocate) palette.goldTint else Color.Transparent,
@@ -3229,11 +3288,19 @@ private fun MinimalDictionaryRow(
             }
         }
 
-        // Right Rail: 2 点连对圆点 + 32.dp 喇叭 / 3-bar 声波按钮
+        // Right Rail: 可选「‹ 图」微章 + 2 点连对圆点 + 32.dp 喇叭 / 3-bar 声波按钮
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            if (hasVisual && onQuickToggleVisual != null) {
+                WordHasVisualBadge(
+                    goldColor = palette.gold,
+                    goldTint = palette.goldTint,
+                    goldBorder = palette.goldBorder,
+                    onClick = onQuickToggleVisual
+                )
+            }
             Row(
                 horizontalArrangement = Arrangement.spacedBy(3.5.dp),
                 verticalAlignment = Alignment.CenterVertically

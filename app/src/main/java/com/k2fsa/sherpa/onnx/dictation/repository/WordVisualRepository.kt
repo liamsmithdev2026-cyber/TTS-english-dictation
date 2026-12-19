@@ -4,7 +4,10 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import android.graphics.Bitmap
+import android.util.LruCache
 import com.k2fsa.sherpa.onnx.dictation.engine.EncodedVisualImage
+import com.k2fsa.sherpa.onnx.dictation.engine.VisualImageCodec
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -68,6 +71,16 @@ object WordVisualRepository {
 
     private val _versionFlow = MutableStateFlow(0L)
     val versionFlow: StateFlow<Long> = _versionFlow.asStateFlow()
+
+    private val decodedBitmapCache = object : LruCache<String, Bitmap>(16) {}
+
+    private fun invalidateBitmapCache(visualId: String? = null) {
+        if (visualId.isNullOrBlank()) {
+            decodedBitmapCache.evictAll()
+        } else {
+            decodedBitmapCache.remove(visualId.trim().lowercase(Locale.US))
+        }
+    }
 
     private class VisualDbHelper(context: Context) :
         SQLiteOpenHelper(context, VISUAL_DB_NAME, null, DB_VERSION) {
@@ -215,6 +228,7 @@ object WordVisualRepository {
                 db.endTransaction()
             }
         }
+        invalidateBitmapCache(cleanId)
         _versionFlow.value = _versionFlow.value + 1L
         WordVisualEntry(
             visualId = cleanId,
@@ -264,6 +278,7 @@ object WordVisualRepository {
                 db.endTransaction()
             }
         }
+        invalidateBitmapCache(cleanId)
         _versionFlow.value = _versionFlow.value + 1L
     }
 
@@ -276,6 +291,49 @@ object WordVisualRepository {
                 }
             }.getOrDefault(0)
         }
+    }
+
+    /**
+     * 单条 SQL 极速拉取全库所有已配图单词键（含主词与别名，全小写），供词表零卡顿判断哪些行支持从右往左滑看图。
+     */
+    suspend fun getAllAvailableVisualKeys(context: Context): Set<String> = withContext(Dispatchers.IO) {
+        synchronized(dbLock) {
+            runCatching {
+                val db = ensureDbLocked(context)
+                val keys = HashSet<String>()
+                db.rawQuery(
+                    "SELECT visual_id FROM $TABLE_ENTRIES UNION SELECT word FROM $TABLE_ALIASES",
+                    null
+                ).use { cursor ->
+                    while (cursor.moveToNext()) {
+                        val k = cursor.getString(0)?.trim()?.lowercase(Locale.US).orEmpty()
+                        if (k.isNotEmpty()) keys.add(k)
+                    }
+                }
+                keys
+            }.getOrDefault(emptySet())
+        }
+    }
+
+    /**
+     * 获取并解码词条对应视觉图解（命中内存 LruCache 时 0ms 返回，滑动零卡顿）
+     */
+    suspend fun getVisualWithDecodedBitmap(
+        context: Context,
+        word: String,
+        fallbackRootWord: String? = null
+    ): Pair<WordVisualEntry, Bitmap?>? = withContext(Dispatchers.IO) {
+        val entry = getVisualForWord(context, word, fallbackRootWord) ?: return@withContext null
+        val cacheKey = entry.visualId.trim().lowercase(Locale.US)
+        val cached = decodedBitmapCache.get(cacheKey)?.takeIf { !it.isRecycled }
+        if (cached != null) {
+            return@withContext entry to cached
+        }
+        val decoded = VisualImageCodec.decodeVisualBytesToBitmap(entry.imageBytes)
+        if (decoded != null) {
+            decodedBitmapCache.put(cacheKey, decoded)
+        }
+        entry to decoded
     }
 
     fun checkpointAndCloseForBackup() {
@@ -322,6 +380,7 @@ object WordVisualRepository {
             }
             dbHelper = VisualDbHelper(appCtx)
         }
+        invalidateBitmapCache(null)
         _versionFlow.value = _versionFlow.value + 1L
     }
 
