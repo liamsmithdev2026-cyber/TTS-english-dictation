@@ -16,6 +16,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -69,6 +71,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -82,6 +85,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.SolidColor
@@ -89,8 +93,10 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -143,6 +149,13 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
+
+private enum class WordDetailTabType {
+    VISUAL,
+    FAMILY,
+    PHRASES,
+    RELATED
+}
 
 private data class WordSearchPalette(
     val isDark: Boolean,
@@ -253,7 +266,6 @@ fun WordSearchScreen(
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusRequester = remember { FocusRequester() }
-    val detailPagerState = rememberPagerState(initialPage = 1, pageCount = { 4 })
 
     val currentWordbook by repository.currentWordbookFlow.collectAsState()
 
@@ -279,6 +291,23 @@ fun WordSearchScreen(
     var detail by remember { mutableStateOf<WordDictionaryDetail?>(null) }
     var isLoadingDetail by remember { mutableStateOf(false) }
 
+    // 动态标签页：索引 0 固定保留「图解」，其余栏目有内容才显示，彻底消除空标签与占位废话
+    val visibleTabs = remember(detail) {
+        buildList {
+            add(WordDetailTabType.VISUAL)
+            val d = detail
+            if (d != null) {
+                if (d.familyTree != null) add(WordDetailTabType.FAMILY)
+                if (d.commonPhrases.isNotEmpty()) add(WordDetailTabType.PHRASES)
+                if (d.confusables.isNotEmpty() || d.synonyms.isNotEmpty()) add(WordDetailTabType.RELATED)
+            }
+        }
+    }
+    val detailPagerState = rememberPagerState(
+        initialPage = 0,
+        pageCount = { visibleTabs.size }
+    )
+
     var playingWordKey by remember { mutableStateOf<String?>(null) }
     var playJob by remember { mutableStateOf<Job?>(null) }
 
@@ -303,6 +332,27 @@ fun WordSearchScreen(
                 pendingLinkVariants = false
             }
             showVisualEditorDialog = true
+        }
+    }
+
+    fun pasteImageFromClipboard(openEditorOnSuccess: Boolean) {
+        scope.launch {
+            val res = VisualImageCodec.extractClipboardImageToTempUri(context)
+            res.onSuccess { clipUri ->
+                pendingPickedUri = clipUri
+                if (openEditorOnSuccess && !showVisualEditorDialog) {
+                    pendingCaptionDraft = visualEntry?.captionMd.orEmpty()
+                    pendingLinkVariants = false
+                    showVisualEditorDialog = true
+                }
+                Toast.makeText(context, "已读取剪贴板图片", Toast.LENGTH_SHORT).show()
+            }.onFailure { err ->
+                Toast.makeText(
+                    context,
+                    err.message ?: "剪贴板中未检测到图片",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
         }
     }
 
@@ -461,7 +511,17 @@ fun WordSearchScreen(
         )
         detail = built
         isLoadingDetail = false
-        runCatching { detailPagerState.scrollToPage(1) }
+    }
+
+    // 详情页组合提交且 visibleTabs 更新后再落点：有文本模块则停在首条有效内容页（索引 1），否则停在「图解」（索引 0）
+    LaunchedEffect(detail) {
+        val current = detail ?: return@LaunchedEffect
+        val hasAnyTextSection = current.familyTree != null ||
+            current.commonPhrases.isNotEmpty() ||
+            current.confusables.isNotEmpty() ||
+            current.synonyms.isNotEmpty()
+        val targetDefaultPage = if (hasAnyTextSection) 1 else 0
+        runCatching { detailPagerState.scrollToPage(targetDefaultPage) }
     }
 
     // 加载当前单词的视觉图解（精确匹配 -> 别名匹配 -> 上位词根自动复用）
@@ -838,10 +898,11 @@ fun WordSearchScreen(
                         HorizontalDivider(thickness = 1.5.dp, color = palette.dividerStrong)
                     }
 
-                    // 黑线正下方：4 段瑞士编辑风标签栏（0:图解 | 1:家族树(默认) | 2:常用短语 | 3:形近·同义）
+                    // 黑线正下方：动态瑞士编辑风标签栏（仅显示「图解」及真实有数据的模块，无空白页）
                     val phraseCount = currentDetail.commonPhrases.size
                     val relatedCount = currentDetail.confusables.size + currentDetail.synonyms.size
                     WordDetailPagerTabBar(
+                        tabs = visibleTabs,
                         currentPage = detailPagerState.currentPage,
                         hasVisual = visualEntry != null,
                         phraseCount = phraseCount,
@@ -852,13 +913,14 @@ fun WordSearchScreen(
                         }
                     )
 
-                    // 下半区：4 栏左右滑动容器，默认停在 Page 1（家族树），各页独立滚动
+                    // 下半区：动态多栏左右滑动容器，默认落首条有内容的模块（如无则停在「图解」）
                     HorizontalPager(
                         state = detailPagerState,
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth()
                     ) { page ->
+                        val tabType = visibleTabs.getOrNull(page) ?: WordDetailTabType.VISUAL
                         val pageScroll = rememberScrollState()
                         Column(
                             modifier = Modifier
@@ -867,8 +929,8 @@ fun WordSearchScreen(
                                 .padding(horizontal = 18.dp, vertical = 14.dp),
                             verticalArrangement = Arrangement.spacedBy(18.dp)
                         ) {
-                            when (page) {
-                                0 -> {
+                            when (tabType) {
+                                WordDetailTabType.VISUAL -> {
                                     WordVisualTabPage(
                                         word = currentDetail.word,
                                         entry = visualEntry,
@@ -878,6 +940,9 @@ fun WordSearchScreen(
                                             pendingCaptionDraft = ""
                                             pendingLinkVariants = false
                                             pickVisualImageLauncher.launch(Unit)
+                                        },
+                                        onPasteClipboardImage = {
+                                            pasteImageFromClipboard(openEditorOnSuccess = true)
                                         },
                                         onEditVisual = {
                                             pendingPickedUri = null
@@ -894,9 +959,8 @@ fun WordSearchScreen(
                                     )
                                 }
 
-                                1 -> {
-                                    val tree = currentDetail.familyTree
-                                    if (tree != null) {
+                                WordDetailTabType.FAMILY -> {
+                                    currentDetail.familyTree?.let { tree ->
                                         WordFamilyTreeSection(
                                             tree = tree,
                                             collapsedNodeIds = collapsedNodeIds,
@@ -915,34 +979,22 @@ fun WordSearchScreen(
                                                 selectAndOpenWord(nextWord, autoSpeak = true, recordHistory = true)
                                             }
                                         )
-                                    } else {
-                                        DetailTabEmptyCard(
-                                            text = "该词暂无同根派生家族树，可左滑到「图解」添加场景图，或右滑查看常用短语与形近词。",
-                                            palette = palette
-                                        )
                                     }
                                 }
 
-                                2 -> {
-                                    if (currentDetail.commonPhrases.isNotEmpty()) {
-                                        CommonPhrasesSection(
-                                            phrases = currentDetail.commonPhrases,
-                                            playingWordKey = playingWordKey,
-                                            palette = palette,
-                                            onSpeakPhrase = { speakWord(it) },
-                                            onInspectPhrase = { nextPhrase ->
-                                                selectAndOpenWord(nextPhrase, autoSpeak = true, recordHistory = true)
-                                            }
-                                        )
-                                    } else {
-                                        DetailTabEmptyCard(
-                                            text = "离线词库中暂未收录该词的高频常用短语。",
-                                            palette = palette
-                                        )
-                                    }
+                                WordDetailTabType.PHRASES -> {
+                                    CommonPhrasesSection(
+                                        phrases = currentDetail.commonPhrases,
+                                        playingWordKey = playingWordKey,
+                                        palette = palette,
+                                        onSpeakPhrase = { speakWord(it) },
+                                        onInspectPhrase = { nextPhrase ->
+                                            selectAndOpenWord(nextPhrase, autoSpeak = true, recordHistory = true)
+                                        }
+                                    )
                                 }
 
-                                3 -> {
+                                WordDetailTabType.RELATED -> {
                                     if (currentDetail.confusables.isNotEmpty()) {
                                         ConfusableWordsSection(
                                             items = currentDetail.confusables,
@@ -963,12 +1015,6 @@ fun WordSearchScreen(
                                             onInspectWord = { nextWord ->
                                                 selectAndOpenWord(nextWord, autoSpeak = true, recordHistory = true)
                                             }
-                                        )
-                                    }
-                                    if (currentDetail.confusables.isEmpty() && currentDetail.synonyms.isEmpty()) {
-                                        DetailTabEmptyCard(
-                                            text = "离线词库中暂未收录该词的拼写相近词或同义词。",
-                                            palette = palette
                                         )
                                     }
                                 }
@@ -1000,6 +1046,7 @@ fun WordSearchScreen(
                             isSaving = isCompressingVisual,
                             palette = palette,
                             onPickImage = { pickVisualImageLauncher.launch(Unit) },
+                            onPasteImageFromClipboard = { pasteImageFromClipboard(openEditorOnSuccess = false) },
                             onDismiss = {
                                 if (!isCompressingVisual) {
                                     showVisualEditorDialog = false
@@ -2319,6 +2366,7 @@ private fun collectFamilyNodeWords(node: WordFamilyNode): List<String> {
 
 @Composable
 private fun WordDetailPagerTabBar(
+    tabs: List<WordDetailTabType>,
     currentPage: Int,
     hasVisual: Boolean,
     phraseCount: Int,
@@ -2326,12 +2374,6 @@ private fun WordDetailPagerTabBar(
     palette: WordSearchPalette,
     onSelectTab: (Int) -> Unit
 ) {
-    val labels = listOf(
-        "图解",
-        "家族树",
-        if (phraseCount > 0) "短语 $phraseCount" else "常用短语",
-        if (relatedCount > 0) "形近·同义 $relatedCount" else "形近·同义"
-    )
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
@@ -2339,11 +2381,17 @@ private fun WordDetailPagerTabBar(
                 .padding(horizontal = 14.dp),
             horizontalArrangement = Arrangement.spacedBy(2.dp)
         ) {
-            labels.forEachIndexed { idx, label ->
+            tabs.forEachIndexed { idx, tab ->
                 val selected = currentPage == idx
+                val label = when (tab) {
+                    WordDetailTabType.VISUAL -> "图解"
+                    WordDetailTabType.FAMILY -> "家族树"
+                    WordDetailTabType.PHRASES -> "短语 $phraseCount"
+                    WordDetailTabType.RELATED -> "形近·同义 $relatedCount"
+                }
                 Column(
                     modifier = Modifier
-                        .weight(if (idx == 3) 1.25f else 1f)
+                        .weight(if (tab == WordDetailTabType.RELATED && tabs.size >= 3) 1.2f else 1f)
                         .clickable { onSelectTab(idx) }
                         .padding(top = 9.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
@@ -2353,7 +2401,7 @@ private fun WordDetailPagerTabBar(
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                         modifier = Modifier.padding(bottom = 8.dp)
                     ) {
-                        if (idx == 0 && hasVisual) {
+                        if (tab == WordDetailTabType.VISUAL && hasVisual) {
                             Box(
                                 modifier = Modifier
                                     .size(6.dp)
@@ -2386,34 +2434,13 @@ private fun WordDetailPagerTabBar(
 }
 
 @Composable
-private fun DetailTabEmptyCard(
-    text: String,
-    palette: WordSearchPalette
-) {
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(palette.surface)
-            .border(1.dp, palette.border, RoundedCornerShape(12.dp))
-            .padding(horizontal = 14.dp, vertical = 16.dp)
-    ) {
-        Text(
-            text = text,
-            color = palette.inkMuted,
-            fontSize = 12.5.sp,
-            lineHeight = 19.sp
-        )
-    }
-}
-
-@Composable
 private fun WordVisualTabPage(
     word: String,
     entry: WordVisualEntry?,
     bitmap: Bitmap?,
     palette: WordSearchPalette,
     onPickNewImage: () -> Unit,
+    onPasteClipboardImage: () -> Unit,
     onEditVisual: () -> Unit,
     onDeleteVisual: () -> Unit,
     onPreviewFullScreen: () -> Unit
@@ -2462,27 +2489,55 @@ private fun WordVisualTabPage(
                 textAlign = TextAlign.Center
             )
             Spacer(modifier = Modifier.height(4.dp))
-            Row(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(palette.ink)
-                    .clickable { onPickNewImage() }
-                    .padding(horizontal = 18.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.AddPhotoAlternate,
-                    contentDescription = null,
-                    tint = palette.pageBg,
-                    modifier = Modifier.size(16.dp)
-                )
-                Text(
-                    text = "从相册选择图片上传",
-                    color = palette.pageBg,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(palette.ink)
+                        .clickable { onPickNewImage() }
+                        .padding(horizontal = 18.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.AddPhotoAlternate,
+                        contentDescription = null,
+                        tint = palette.pageBg,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = "从相册选择图片上传",
+                        color = palette.pageBg,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(palette.goldSoft)
+                        .border(1.dp, palette.goldBorder, RoundedCornerShape(10.dp))
+                        .clickable { onPasteClipboardImage() }
+                        .padding(horizontal = 18.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.ContentPaste,
+                        contentDescription = null,
+                        tint = palette.gold,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Text(
+                        text = "从剪贴板粘贴图片",
+                        color = palette.gold,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
             }
         }
         return
@@ -2666,6 +2721,7 @@ private fun WordVisualEditorDialog(
     isSaving: Boolean,
     palette: WordSearchPalette,
     onPickImage: () -> Unit,
+    onPasteImageFromClipboard: () -> Unit,
     onDismiss: () -> Unit,
     onSave: () -> Unit
 ) {
@@ -2704,18 +2760,41 @@ private fun WordVisualEditorDialog(
                     text = if (existingEntry != null && pickedUri == null) "编辑「$word」图解" else "上传「$word」视觉图解",
                     color = palette.ink,
                     fontSize = 16.sp,
-                    fontWeight = FontWeight.Bold
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
                 )
-                Text(
-                    text = "更换图片",
-                    color = palette.gold,
-                    fontSize = 12.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .clickable(enabled = !isSaving) { onPickImage() }
-                        .padding(horizontal = 6.dp, vertical = 3.dp)
-                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "粘贴图片",
+                        color = palette.gold,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(palette.goldSoft)
+                            .border(0.75.dp, palette.goldBorder, RoundedCornerShape(6.dp))
+                            .clickable(enabled = !isSaving) { onPasteImageFromClipboard() }
+                            .padding(horizontal = 7.dp, vertical = 3.dp)
+                    )
+                    Text(
+                        text = "相册选图",
+                        color = palette.inkSec,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(palette.subtle)
+                            .border(0.75.dp, palette.border, RoundedCornerShape(6.dp))
+                            .clickable(enabled = !isSaving) { onPickImage() }
+                            .padding(horizontal = 7.dp, vertical = 3.dp)
+                    )
+                }
             }
 
             // 预览图区
@@ -2901,31 +2980,119 @@ private fun FullScreenVisualPreviewDialog(
     word: String,
     onDismiss: () -> Unit
 ) {
+    var scale by remember(bitmap) { mutableFloatStateOf(1f) }
+    var offset by remember(bitmap) { mutableStateOf(Offset.Zero) }
+    var containerSize by remember { mutableStateOf(IntSize.Zero) }
+
+    fun clampOffset(rawOffset: Offset, targetScale: Float): Offset {
+        if (targetScale <= 1f || containerSize.width <= 0 || containerSize.height <= 0) {
+            return Offset.Zero
+        }
+        val viewW = containerSize.width.toFloat()
+        val viewH = containerSize.height.toFloat()
+        val bmpW = bitmap.width.coerceAtLeast(1).toFloat()
+        val bmpH = bitmap.height.coerceAtLeast(1).toFloat()
+        val fitScale = minOf(viewW / bmpW, viewH / bmpH)
+        val fittedW = bmpW * fitScale
+        val fittedH = bmpH * fitScale
+        val maxX = ((fittedW * targetScale - viewW) / 2f).coerceAtLeast(0f)
+        val maxY = ((fittedH * targetScale - viewH) / 2f).coerceAtLeast(0f)
+        return Offset(
+            x = rawOffset.x.coerceIn(-maxX, maxX),
+            y = rawOffset.y.coerceIn(-maxY, maxY)
+        )
+    }
+
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
     ) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color(0xEB000000))
-                .clickable { onDismiss() },
+                .background(Color(0xF5000000))
+                .onSizeChanged { containerSize = it }
+                .pointerInput(bitmap) {
+                    detectTapGestures(
+                        onTap = {
+                            if (scale <= 1.05f) {
+                                onDismiss()
+                            }
+                        },
+                        onDoubleTap = { tapPos ->
+                            if (scale > 1.15f) {
+                                scale = 1f
+                                offset = Offset.Zero
+                            } else {
+                                val nextScale = 2.5f
+                                val center = Offset(containerSize.width / 2f, containerSize.height / 2f)
+                                val deltaFromCenter = tapPos - center
+                                scale = nextScale
+                                offset = clampOffset(-deltaFromCenter * (nextScale - 1f), nextScale)
+                            }
+                        }
+                    )
+                }
+                .pointerInput(bitmap) {
+                    detectTransformGestures { _, pan, zoom, _ ->
+                        val nextScale = (scale * zoom).coerceIn(1f, 5f)
+                        scale = nextScale
+                        offset = if (nextScale <= 1.01f) {
+                            scale = 1f
+                            Offset.Zero
+                        } else {
+                            clampOffset(offset + pan, nextScale)
+                        }
+                    }
+                },
             contentAlignment = Alignment.Center
         ) {
+            // 关键修复：fillMaxSize() + ContentScale.Fit + FilterQuality.High，首帧铺满全宽清晰等比放大
             Image(
                 bitmap = bitmap.asImageBitmap(),
                 contentDescription = "$word 大图预览",
                 contentScale = ContentScale.Fit,
+                filterQuality = FilterQuality.High,
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 48.dp)
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        scaleX = scale
+                        scaleY = scale
+                        translationX = offset.x
+                        translationY = offset.y
+                    }
             )
+
+            if (scale > 1.05f) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .statusBarsPadding()
+                        .padding(top = 18.dp)
+                        .clip(CircleShape)
+                        .background(Color(0x77000000))
+                        .border(0.75.dp, Color(0x44FFFFFF), CircleShape)
+                        .padding(horizontal = 12.dp, vertical = 5.dp)
+                ) {
+                    Text(
+                        text = String.format(Locale.US, "%.1fx · 双击还原", scale),
+                        color = Color.White,
+                        fontSize = 11.5.sp,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+
             Box(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .statusBarsPadding()
                     .padding(16.dp)
-                    .size(36.dp)
+                    .size(38.dp)
                     .clip(CircleShape)
                     .background(Color(0x55FFFFFF))
                     .clickable { onDismiss() },
@@ -2938,6 +3105,16 @@ private fun FullScreenVisualPreviewDialog(
                     modifier = Modifier.size(20.dp)
                 )
             }
+
+            Text(
+                text = if (scale > 1.05f) "单指拖动查看 · 双击还原" else "双指缩放 · 双击放大 · 轻点退出",
+                color = Color(0x99FFFFFF),
+                fontSize = 11.5.sp,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(bottom = 22.dp)
+            )
         }
     }
 }

@@ -1,11 +1,13 @@
 package com.k2fsa.sherpa.onnx.dictation.engine
 
+import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
 import android.net.Uri
 import android.os.Build
+import android.util.Base64
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
@@ -107,6 +109,78 @@ object VisualImageCodec {
         uri: Uri
     ): Bitmap? = withContext(Dispatchers.IO) {
         decodeScaledBitmapFromUri(context, uri)
+    }
+
+    /**
+     * 从系统剪贴板读取图片并立即落盘到应用私有 cacheDir 临时文件（防止 content:// 临时读权限在保存前过期）。
+     * 兼容相册/截图/浏览器/AI 应用复制的图片 URI、虚拟图片流及 data:image Base64 文本。
+     */
+    suspend fun extractClipboardImageToTempUri(context: Context): Result<Uri> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                ?: throw IllegalStateException("无法访问系统剪贴板")
+            val clip = cm.primaryClip
+                ?: throw IllegalStateException("剪贴板为空，请先复制图片")
+            val desc = clip.description
+            val clipHasImageMime = desc != null && (
+                desc.hasMimeType("image/*") ||
+                    (0 until desc.mimeTypeCount).any { desc.getMimeType(it).startsWith("image/", ignoreCase = true) }
+                )
+
+            // 1. 优先尝试读取剪贴板中的图片 URI（兼容普通流与虚拟图片流）
+            for (i in 0 until clip.itemCount) {
+                val uri = clip.getItemAt(i)?.uri ?: continue
+                val resolverMime = runCatching { context.contentResolver.getType(uri) }.getOrNull().orEmpty()
+                val looksLikeImage = clipHasImageMime || resolverMime.startsWith("image/", ignoreCase = true)
+                val tempFile = File(context.cacheDir, "clip_visual_${System.nanoTime()}.img")
+                val copied = runCatching {
+                    val stream = runCatching {
+                        context.contentResolver.openTypedAssetFileDescriptor(uri, "image/*", null)?.createInputStream()
+                    }.getOrNull() ?: context.contentResolver.openInputStream(uri)
+                    if (stream != null) {
+                        stream.use { input ->
+                            tempFile.outputStream().use { out -> input.copyTo(out) }
+                        }
+                        tempFile.exists() && tempFile.length() > 32L
+                    } else {
+                        false
+                    }
+                }.getOrDefault(false)
+
+                if (copied) {
+                    val verified = decodeScaledBitmapFromUri(context, Uri.fromFile(tempFile))
+                    if (verified != null) {
+                        verified.recycle()
+                        return@runCatching Uri.fromFile(tempFile)
+                    }
+                }
+                runCatching { tempFile.delete() }
+                if (looksLikeImage) {
+                    throw IllegalStateException("系统限制了该剪贴板图片的读取权限，请先保存到相册后再选图")
+                }
+            }
+
+            // 2. 兜底支持剪贴板中的 data:image/...;base64,... 文本
+            for (i in 0 until clip.itemCount) {
+                val txt = clip.getItemAt(i)?.text?.toString()?.trim().orEmpty()
+                if (txt.startsWith("data:image/", ignoreCase = true) && txt.contains("base64,")) {
+                    val b64 = txt.substringAfter("base64,").trim()
+                    val rawBytes = runCatching { Base64.decode(b64, Base64.DEFAULT) }.getOrNull()
+                    if (rawBytes != null && rawBytes.size > 32) {
+                        val tempFile = File(context.cacheDir, "clip_visual_${System.nanoTime()}.img")
+                        tempFile.writeBytes(rawBytes)
+                        val verified = decodeScaledBitmapFromUri(context, Uri.fromFile(tempFile))
+                        if (verified != null) {
+                            verified.recycle()
+                            return@runCatching Uri.fromFile(tempFile)
+                        }
+                        runCatching { tempFile.delete() }
+                    }
+                }
+            }
+
+            throw IllegalStateException("剪贴板中没有检测到图片（请先复制图片或从相册选择）")
+        }
     }
 
     /**
