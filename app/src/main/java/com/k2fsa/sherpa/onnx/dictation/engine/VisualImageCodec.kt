@@ -58,13 +58,13 @@ sealed interface ClipboardImageReadResult {
 
 object VisualImageCodec {
 
-    private const val MAX_LONG_EDGE_PX = 640
-    private const val AVIF_QUALITY = 58
-    private const val WEBP_FALLBACK_QUALITY = 75
+    private const val MAX_LONG_EDGE_PX = 1280
+    private const val AVIF_QUALITY = 78
+    private const val WEBP_FALLBACK_QUALITY = 85
 
     /**
-     * 从相册 Uri 解码、等比缩放至长边 <= 640px（宽高均为偶数防 AV1 编码器对齐报错），
-     * 在 Android 14+ (API 34+) 优先编码为 AVIF，异常或低版本平滑降级为 WEBP_LOSSY。
+     * 从相册/剪贴板 Uri 解码、等比缩放至长边 <= 1280px（16:9 即 1280×720，宽高均为偶数防 AV1 编码器对齐报错），
+     * 在 Android 14+ (API 34+) 优先编码为 AVIF (Q78)，异常或低版本平滑降级为 WEBP_LOSSY (Q85)。
      */
     suspend fun encodeUriToVisualImage(
         context: Context,
@@ -340,7 +340,7 @@ object VisualImageCodec {
             try {
                 writer.start()
                 writer.addBitmap(bitmap)
-                writer.stop(6000L)
+                writer.stop(12000L)
             } finally {
                 runCatching { writer.close() }
             }

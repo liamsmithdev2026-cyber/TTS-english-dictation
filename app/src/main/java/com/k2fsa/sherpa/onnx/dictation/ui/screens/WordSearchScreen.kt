@@ -2614,8 +2614,9 @@ private fun WordVisualTabPage(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
+                    val resText = if (entry.width > 0 && entry.height > 0) "${entry.width}×${entry.height} · " else ""
                     Text(
-                        text = "$fmtLabel · $kbText",
+                        text = "$fmtLabel · $resText$kbText",
                         color = palette.inkSec,
                         fontSize = 11.sp,
                         fontFamily = FontFamily.Monospace
@@ -2703,6 +2704,7 @@ private fun WordVisualTabPage(
                     bitmap = bitmap.asImageBitmap(),
                     contentDescription = "$word 视觉图解",
                     contentScale = ContentScale.Crop,
+                    filterQuality = FilterQuality.High,
                     modifier = Modifier
                         .fillMaxWidth()
                         .aspectRatio(ratio)
@@ -2857,6 +2859,7 @@ private fun WordVisualEditorDialog(
                         bitmap = bmp.asImageBitmap(),
                         contentDescription = "待上传预览",
                         contentScale = ContentScale.Crop,
+                        filterQuality = FilterQuality.High,
                         modifier = Modifier.fillMaxSize()
                     )
                 } else {
