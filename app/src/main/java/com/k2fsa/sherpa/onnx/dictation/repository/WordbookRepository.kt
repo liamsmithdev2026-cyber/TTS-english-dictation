@@ -762,6 +762,39 @@ class WordbookRepository(private val context: Context) {
     }
 
     /**
+     * 刷题第 2 池：聚合除当前词书外的所有其他已导入词书（涵盖 W + R 双轨 + 已学归档库）及 DB 历史已学词，
+     * 按英文小写去重返回，下放给阅读代刷、阅读 Day 1 与 Day 2/3 终检作为零生僻词外部干扰水池。
+     */
+    suspend fun getAllCrossBookDistractorPool(
+        excludeWordbookId: String? = null
+    ): List<WordItem> = withContext(Dispatchers.IO) {
+        val books = getAllWordbooks()
+        val merged = LinkedHashMap<String, WordItem>()
+
+        val otherBookWords = mutex.withLock {
+            books.filter { it.id != excludeWordbookId }
+                .flatMap { wb -> readWordsFromDiskUnsynced(wb.id) }
+        }
+        for (w in otherBookWords) {
+            val key = w.word.trim().lowercase(Locale.US)
+            if (key.isBlank() || w.meaning.isBlank()) continue
+            if (!merged.containsKey(key)) {
+                merged[key] = w
+            }
+        }
+
+        // 补充 DB 历史已学词（含删书沉淀的大纲词汇）
+        val learnedEntries = runCatching { LexiconSqliteEngine.getLearnedEntries(0L) }.getOrDefault(emptyList())
+        for (entry in learnedEntries) {
+            val key = entry.text.trim().lowercase(Locale.US)
+            if (key.isBlank() || entry.meaningZh.isBlank() || merged.containsKey(key)) continue
+            merged[key] = dbEntryToArchivedWordItem(entry)
+        }
+
+        merged.values.toList()
+    }
+
+    /**
      * 启动自愈：将仅存在于 SQLite 永久库、却不在任何词书 JSON 中的 Day 2 / Day 3 待检 R 词补写入归档词库
      */
     private suspend fun recoverOrphanReadingProgressFromDb() {

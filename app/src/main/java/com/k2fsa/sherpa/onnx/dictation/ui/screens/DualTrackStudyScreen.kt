@@ -90,9 +90,11 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.k2fsa.sherpa.onnx.dictation.engine.DatabasePosNormalizer
+import com.k2fsa.sherpa.onnx.dictation.engine.DistractorSessionTracker
 import com.k2fsa.sherpa.onnx.dictation.engine.DualTrackQuestion
 import com.k2fsa.sherpa.onnx.dictation.engine.DualTrackQuizEngine
 import com.k2fsa.sherpa.onnx.dictation.engine.FocusLockManager
+import com.k2fsa.sherpa.onnx.dictation.engine.QuizDistractorPools
 import com.k2fsa.sherpa.onnx.dictation.engine.ReadingProxyCheckpoint
 import com.k2fsa.sherpa.onnx.dictation.engine.SherpaTtsEngineManager
 import com.k2fsa.sherpa.onnx.dictation.model.ChapterInfo
@@ -274,6 +276,7 @@ internal data class DualTrackStudySnapshot(
     val wordbookId: String,
     val allWords: List<WordItem> = emptyList(),
     val globalReadingWords: List<WordItem> = emptyList(),
+    val crossBookWords: List<WordItem> = emptyList(),
     val timestampMs: Long = System.currentTimeMillis()
 )
 
@@ -283,63 +286,81 @@ internal object DualTrackStudySnapshotCache {
     @Volatile
     private var lastGlobalReadingWords: List<WordItem> = emptyList()
 
+    @Volatile
+    private var lastCrossBookWords: List<WordItem> = emptyList()
+
     fun get(wordbookId: String?): DualTrackStudySnapshot? {
         if (!wordbookId.isNullOrBlank()) {
             cachedByBookId[wordbookId]?.let { return it }
         }
         val fallbackGlobal = lastGlobalReadingWords
-        return if (fallbackGlobal.isNotEmpty()) {
+        val fallbackCross = lastCrossBookWords
+        return if (fallbackGlobal.isNotEmpty() || fallbackCross.isNotEmpty()) {
             DualTrackStudySnapshot(
                 wordbookId = wordbookId.orEmpty(),
                 allWords = emptyList(),
-                globalReadingWords = fallbackGlobal
+                globalReadingWords = fallbackGlobal,
+                crossBookWords = fallbackCross
             )
         } else {
             null
         }
     }
 
-    fun update(wordbookId: String, allWords: List<WordItem>, globalReadingWords: List<WordItem>) {
+    fun update(
+        wordbookId: String,
+        allWords: List<WordItem>,
+        globalReadingWords: List<WordItem>,
+        crossBookWords: List<WordItem> = lastCrossBookWords
+    ) {
         val snap = DualTrackStudySnapshot(
             wordbookId = wordbookId,
             allWords = allWords,
             globalReadingWords = globalReadingWords,
+            crossBookWords = crossBookWords,
             timestampMs = System.currentTimeMillis()
         )
         if (wordbookId.isNotBlank()) {
             cachedByBookId[wordbookId] = snap
         }
         lastGlobalReadingWords = globalReadingWords
+        lastCrossBookWords = crossBookWords
     }
 
     fun updateBookWordsOnly(wordbookId: String, allWords: List<WordItem>) {
         if (wordbookId.isBlank()) return
         val existingGlobal = cachedByBookId[wordbookId]?.globalReadingWords ?: lastGlobalReadingWords
-        update(wordbookId, allWords, existingGlobal)
+        val existingCross = cachedByBookId[wordbookId]?.crossBookWords ?: lastCrossBookWords
+        update(wordbookId, allWords, existingGlobal, existingCross)
     }
 
     suspend fun warmUp(repository: WordbookRepository): DualTrackStudySnapshot =
         withContext(Dispatchers.IO) {
             val wbId = repository.currentWordbookFlow.value?.id.orEmpty()
-            val (bookWords, globalR) = coroutineScope {
+            val (bookWords, globalR, crossWords) = coroutineScope {
                 val curDeferred = async {
                     if (wbId.isNotBlank()) repository.getWords(wbId) else emptyList()
                 }
                 val globalDeferred = async {
                     repository.getAllGlobalReadingWords()
                 }
-                curDeferred.await() to globalDeferred.await()
+                val crossDeferred = async {
+                    repository.getAllCrossBookDistractorPool(excludeWordbookId = wbId.ifBlank { null })
+                }
+                Triple(curDeferred.await(), globalDeferred.await(), crossDeferred.await())
             }
             val snap = DualTrackStudySnapshot(
                 wordbookId = wbId,
                 allWords = bookWords,
                 globalReadingWords = globalR,
+                crossBookWords = crossWords,
                 timestampMs = System.currentTimeMillis()
             )
             if (wbId.isNotBlank()) {
                 cachedByBookId[wbId] = snap
             }
             lastGlobalReadingWords = globalR
+            lastCrossBookWords = crossWords
             snap
         }
 }
@@ -377,6 +398,7 @@ fun DualTrackStudyScreen(
     }
     var allWords by remember { mutableStateOf(initialSnapshot?.allWords ?: emptyList()) }
     var globalReadingWords by remember { mutableStateOf(initialSnapshot?.globalReadingWords ?: emptyList()) }
+    var crossBookPoolWords by remember { mutableStateOf(initialSnapshot?.crossBookWords ?: emptyList()) }
     var isLoading by remember { mutableStateOf(initialSnapshot == null) }
     var hasLoadedSnapshot by remember(currentWordbook?.id) {
         mutableStateOf(
@@ -523,6 +545,7 @@ fun DualTrackStudyScreen(
                     ) {
                         allWords = cached.allWords
                         globalReadingWords = cached.globalReadingWords
+                        crossBookPoolWords = cached.crossBookWords
                         loadedWordbookId = wb.id
                         hasLoadedSnapshot = true
                         isLoading = false
@@ -532,26 +555,37 @@ fun DualTrackStudyScreen(
             if (!hasLoadedSnapshot) {
                 isLoading = true
             }
-            // 并发拉取当前词书、全局阅读轨词条与最新全局打回池，全部就绪后再一次性原子提交，彻底消灭“半成品中间帧”
-            val (freshBookWords, freshGlobalWords) = coroutineScope {
+            // 并发拉取当前词书、全局阅读轨词条、跨书干扰水池与最新全局打回池，全部就绪后再一次性原子提交，彻底消灭“半成品中间帧”
+            val (freshBookWords, freshGlobalWords, freshCrossWords) = coroutineScope {
                 val curDeferred = async(Dispatchers.IO) { repository.getWords(wb.id) }
                 val globalDeferred = async(Dispatchers.IO) { repository.getAllGlobalReadingWords() }
+                val crossDeferred = async(Dispatchers.IO) { repository.getAllCrossBookDistractorPool(excludeWordbookId = wb.id) }
                 val demotedDeferred = async(Dispatchers.IO) { repository.getGlobalDemotedWords() }
-                val result = curDeferred.await() to globalDeferred.await()
+                val result = Triple(curDeferred.await(), globalDeferred.await(), crossDeferred.await())
                 demotedDeferred.await()
                 result
             }
             allWords = freshBookWords
             globalReadingWords = freshGlobalWords
+            crossBookPoolWords = freshCrossWords
             loadedWordbookId = wb.id
             nowMs = System.currentTimeMillis()
             hasLoadedSnapshot = true
             isLoading = false
-            DualTrackStudySnapshotCache.update(wb.id, freshBookWords, freshGlobalWords)
+            DualTrackStudySnapshotCache.update(wb.id, freshBookWords, freshGlobalWords, freshCrossWords)
         }
     }
 
     val wbId = currentWordbook?.id ?: ""
+    val distractorPools = remember(allWords, crossBookPoolWords, globalReadingWords) {
+        val mergedTier2 = (crossBookPoolWords + globalReadingWords)
+            .distinctBy { it.word.trim().lowercase(Locale.US) }
+        QuizDistractorPools(
+            primaryBookWords = allWords,
+            crossBookWords = mergedTier2,
+            enableDbTier3 = true
+        )
+    }
     val allReadingWords = remember(allWords, globalDemotedWords) {
         val bookRead = allWords.filter { DualTrackQuizEngine.effectiveTrack(it) == DualTrackQuizEngine.TRACK_READ }
         val activeDemoted = globalDemotedWords.filter {
@@ -1901,6 +1935,7 @@ fun DualTrackStudyScreen(
                     initialWords = activeSpec.words,
                     isMistakeReview = activeSpec.isMistakeReview,
                     allPoolWords = allWords,
+                    distractorPools = distractorPools,
                     confusionHistory = confusionMap,
                     playingWordId = playingWordId,
                     onSpeak = { speakWord(it) },
@@ -2091,6 +2126,7 @@ fun DualTrackStudyScreen(
                 sessionKey = activeStep2.key,
                 initialWords = activeStep2.words,
                 allPoolWords = allWords,
+                distractorPools = distractorPools,
                 confusionHistory = confusionMap,
                 playingWordId = playingWordId,
                 onSpeak = { speakWord(it) },
@@ -2255,6 +2291,7 @@ fun DualTrackStudyScreen(
                 dueWords = scopedDueWords,
                 frozenWords = scopedFrozenWords,
                 allPoolWords = globalDistractorPool,
+                distractorPools = distractorPools,
                 confusionHistory = confusionMap,
                 playingWordId = playingWordId,
                 onSpeak = { speakWord(it) },
@@ -2488,6 +2525,7 @@ fun DualTrackStudyScreen(
                     initialWords = spec.words,
                     isMistakeReview = false,
                     allPoolWords = allWords,
+                    distractorPools = distractorPools,
                     confusionHistory = confusionMap,
                     playingWordId = playingWordId,
                     onSpeak = { speakWord(it) },
@@ -2659,6 +2697,7 @@ fun DualTrackStudyScreen(
                     sessionKey = spec2.key,
                     initialWords = spec2.words,
                     allPoolWords = allWords,
+                    distractorPools = distractorPools,
                     confusionHistory = confusionMap,
                     playingWordId = playingWordId,
                     onSpeak = { speakWord(it) },
@@ -2922,6 +2961,7 @@ private fun Step1EnToCnScreen(
     initialWords: List<WordItem>,
     isMistakeReview: Boolean,
     allPoolWords: List<WordItem>,
+    distractorPools: QuizDistractorPools? = null,
     confusionHistory: Map<String, Set<String>>,
     playingWordId: String?,
     onSpeak: (WordItem) -> Unit,
@@ -2947,6 +2987,7 @@ private fun Step1EnToCnScreen(
     val scope = rememberCoroutineScope()
     val lifecycleOwner = LocalLifecycleOwner.current
     val telemetry = remember(sessionKey) { ChoiceSessionTelemetryTracker() }
+    val distractorTracker = remember(sessionKey) { DistractorSessionTracker(hardSkipWindow = 3) }
     val autoAdvanceDelayMs = remember(sessionKey) { DualTrackQuizEngine.getAutoAdvanceDelayMs(context) }
     val autoSpeakEnabled = remember(sessionKey) { DualTrackQuizEngine.isAutoSpeakEnabled(context) }
     val baseTrapProb = remember(sessionKey) { DualTrackQuizEngine.getNoneTrapPercent(context) / 100.0 }
@@ -3066,7 +3107,9 @@ private fun Step1EnToCnScreen(
                 pool = allPoolWords,
                 lastWasNoneTrap = lastWasNoneTrap,
                 confusionHistory = confusionHistory,
-                baseTrapProbability = baseTrapProb
+                baseTrapProbability = baseTrapProb,
+                pools = distractorPools,
+                sessionTracker = distractorTracker
             )
         }
     }
@@ -3889,6 +3932,7 @@ private fun Step2CnToEnScreen(
     sessionKey: Long,
     initialWords: List<WordItem>,
     allPoolWords: List<WordItem>,
+    distractorPools: QuizDistractorPools? = null,
     confusionHistory: Map<String, Set<String>>,
     playingWordId: String?,
     onSpeak: (WordItem) -> Unit,
@@ -3912,6 +3956,7 @@ private fun Step2CnToEnScreen(
     val scope = rememberCoroutineScope()
     val lifecycleOwner = LocalLifecycleOwner.current
     val telemetry = remember(sessionKey) { ChoiceSessionTelemetryTracker() }
+    val distractorTracker = remember(sessionKey) { DistractorSessionTracker(hardSkipWindow = 3) }
     val autoAdvanceDelayMs = remember(sessionKey) { DualTrackQuizEngine.getAutoAdvanceDelayMs(context) }
     val autoSpeakEnabled = remember(sessionKey) { DualTrackQuizEngine.isAutoSpeakEnabled(context) }
 
@@ -4030,7 +4075,9 @@ private fun Step2CnToEnScreen(
             DualTrackQuizEngine.buildStage2Question(
                 target = it,
                 pool = allPoolWords,
-                confusionHistory = confusionHistory
+                confusionHistory = confusionHistory,
+                pools = distractorPools,
+                sessionTracker = distractorTracker
             )
         }
     }
@@ -4737,6 +4784,7 @@ private fun FinalCheckTwoPhaseScreen(
     dueWords: List<WordItem>,
     frozenWords: List<WordItem>,
     allPoolWords: List<WordItem>,
+    distractorPools: QuizDistractorPools? = null,
     confusionHistory: Map<String, Set<String>>,
     playingWordId: String?,
     onSpeak: (WordItem) -> Unit,
@@ -4753,6 +4801,7 @@ private fun FinalCheckTwoPhaseScreen(
     val scope = rememberCoroutineScope()
     val lifecycleOwner = LocalLifecycleOwner.current
     val finalTelemetry = remember(sessionKey) { ChoiceSessionTelemetryTracker() }
+    val distractorTracker = remember(sessionKey) { DistractorSessionTracker(hardSkipWindow = 3) }
     val scopeKey = dayScope.name
     val scopeLabel = when (dayScope) {
         FinalCheckDayScope.DAY2 -> "第二天"
@@ -5058,13 +5107,17 @@ private fun FinalCheckTwoPhaseScreen(
                     useInflection = useInflection,
                     lastWasNoneTrap = lastWasNoneTrap,
                     confusionHistory = confusionHistory,
-                    baseTrapProbability = finalBaseTrapProb
+                    baseTrapProbability = finalBaseTrapProb,
+                    pools = distractorPools,
+                    sessionTracker = distractorTracker
                 )
             } else {
                 DualTrackQuizEngine.buildStage2Question(
                     target = target,
                     pool = allPoolWords,
-                    confusionHistory = confusionHistory
+                    confusionHistory = confusionHistory,
+                    pools = distractorPools,
+                    sessionTracker = distractorTracker
                 )
             }
         }

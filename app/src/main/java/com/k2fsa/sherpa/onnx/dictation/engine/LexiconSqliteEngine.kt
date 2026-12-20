@@ -469,6 +469,7 @@ object LexiconSqliteEngine {
             runCatching {
                 db.execSQL("CREATE INDEX IF NOT EXISTS idx_words_prefix2_len ON $TABLE_WORDS($COL_PREFIX2, $COL_WORD_LEN)")
                 db.execSQL("CREATE INDEX IF NOT EXISTS idx_words_root_key ON $TABLE_WORDS($COL_ROOT_KEY)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS idx_words_source_len ON $TABLE_WORDS($COL_SOURCE, $COL_WORD_LEN)")
             }
         }
     }
@@ -1925,5 +1926,162 @@ object LexiconSqliteEngine {
             Log.w(TAG, "querySynonymCandidatesByChinese failed for '$excludeWord': ${e.message}")
         }
         out
+    }
+
+    private val PURE_LOWER_COMMON_WORD = Regex("^[a-z]{3,16}$")
+
+    /**
+     * 刷题第 3 池专用：1~4ms 同步极速粗筛「大纲高频常见词子集」进内存供 DualTrackQuizEngine 精排。
+     * 护栏：仅命中内置核心词库 (ecdict_core) 或用户已学/已同步词，并严格过滤纯小写字母 3~16 位单词，
+     * 彻底屏蔽外部词典中的生僻词、人名地名与全大写缩写。
+     */
+    fun queryCommonDistractorsSync(
+        targetWord: String,
+        targetPosBucket: String,
+        forLookalike: Boolean,
+        limit: Int = 36
+    ): List<LexiconSqliteEntry> {
+        val clean = targetWord.trim().lowercase(java.util.Locale.US)
+        if (clean.length < 2 || clean.contains(" ")) return emptyList()
+        val db = dbHelper?.readableDatabase ?: return emptyList()
+
+        val out = mutableListOf<LexiconSqliteEntry>()
+        val seen = HashSet<String>(limit * 2)
+        seen.add(clean)
+
+        val commonSourceClause =
+            "($COL_SOURCE IN ('ecdict_core','wordbook_learned','mastered_sync','ai_grading_learned') OR $COL_STUDY_STATUS > 0)"
+        val posLikeArg: String? = when (targetPosBucket) {
+            "v" -> "%v%"
+            "n" -> "%n.%"
+            "adj" -> "%a%"
+            "adv" -> "%ad%"
+            else -> null
+        }
+
+        fun drainCursor(c: Cursor) {
+            try {
+                while (c.moveToNext() && out.size < limit) {
+                    val entry = readEntryFromCursor(c, TABLE_WORDS)
+                    val raw = entry.text.trim()
+                    if (raw.isEmpty() || raw[0].isUpperCase()) continue
+                    val wl = raw.lowercase(java.util.Locale.US)
+                    if (!PURE_LOWER_COMMON_WORD.matches(wl)) continue
+                    if (entry.meaningZh.isBlank()) continue
+                    if (seen.add(wl)) {
+                        out.add(entry)
+                    }
+                }
+            } finally {
+                c.close()
+            }
+        }
+
+        val minLen = (clean.length - 2).coerceAtLeast(3)
+        val maxLen = (clean.length + 2).coerceAtMost(16)
+
+        runCatching {
+            if (forLookalike) {
+                // 1. 走 idx_words_prefix2_len 联合索引：前 2 字母相同 + 长度差 <= 2（< 1ms）
+                val p2 = clean.take(2)
+                drainCursor(
+                    db.query(
+                        TABLE_WORDS,
+                        null,
+                        "$COL_PREFIX2 = ? AND $COL_WORD_LEN BETWEEN ? AND ? AND $commonSourceClause",
+                        arrayOf(p2, minLen.toString(), maxLen.toString()),
+                        null,
+                        null,
+                        null,
+                        limit.toString()
+                    )
+                )
+
+                // 2. 不足时补首字母相同 + 长度差 <= 1（捕获 adapt/adept、desert/disert）
+                if (out.size < limit) {
+                    val first = clean.take(1)
+                    val upper = prefixRangeUpperBound(first)
+                    drainCursor(
+                        db.query(
+                            TABLE_WORDS,
+                            null,
+                            "$COL_WORD >= ? COLLATE NOCASE AND $COL_WORD < ? COLLATE NOCASE AND $COL_WORD_LEN BETWEEN ? AND ? AND $commonSourceClause",
+                            arrayOf(first, upper, (clean.length - 1).coerceAtLeast(3).toString(), (clean.length + 1).coerceAtMost(16).toString()),
+                            null,
+                            null,
+                            null,
+                            (limit - out.size + 12).toString()
+                        )
+                    )
+                }
+
+                // 3. 仍不足时按常见尾部 3 字母补一批同后缀形近词（走 idx_words_source_len 限长范围）
+                if (out.size < limit && clean.length >= 5) {
+                    val tail3 = clean.takeLast(3)
+                    drainCursor(
+                        db.query(
+                            TABLE_WORDS,
+                            null,
+                            "$COL_SOURCE = 'ecdict_core' AND $COL_WORD_LEN BETWEEN ? AND ? AND $COL_WORD LIKE ? COLLATE NOCASE",
+                            arrayOf(minLen.toString(), maxLen.toString(), "%$tail3"),
+                            null,
+                            null,
+                            null,
+                            (limit - out.size + 8).toString()
+                        )
+                    )
+                }
+            } else {
+                // 英译汉模式：走主键 rowid 随机偏移（杜绝 ORDER BY RANDOM() 全表扫描），按主词性 + 高频护栏抽 36 条
+                var maxRowId = 1L
+                db.rawQuery("SELECT IFNULL(MAX(rowid), 1) FROM $TABLE_WORDS", null).use { rc ->
+                    if (rc.moveToFirst()) maxRowId = rc.getLong(0).coerceAtLeast(1L)
+                }
+                val startRow = if (maxRowId > 60L) kotlin.random.Random.nextLong(1L, maxRowId) else 1L
+
+                val posFilterSql = if (posLikeArg != null) " AND ($COL_POS LIKE ? OR $COL_MEANING_ZH LIKE ?)" else ""
+                val args1 = if (posLikeArg != null) {
+                    arrayOf(startRow.toString(), posLikeArg, posLikeArg)
+                } else {
+                    arrayOf(startRow.toString())
+                }
+                drainCursor(
+                    db.query(
+                        TABLE_WORDS,
+                        null,
+                        "rowid >= ? AND $commonSourceClause AND $COL_WORD_LEN BETWEEN 3 AND 15$posFilterSql",
+                        args1,
+                        null,
+                        null,
+                        null,
+                        (limit * 2).toString()
+                    )
+                )
+
+                // 若随机起点靠近表尾导致条数不足，绕回表头补足（同样走 rowid 范围，1ms 内完成）
+                if (out.size < limit) {
+                    val args2 = if (posLikeArg != null) {
+                        arrayOf(startRow.toString(), posLikeArg, posLikeArg)
+                    } else {
+                        arrayOf(startRow.toString())
+                    }
+                    drainCursor(
+                        db.query(
+                            TABLE_WORDS,
+                            null,
+                            "rowid < ? AND $commonSourceClause AND $COL_WORD_LEN BETWEEN 3 AND 15$posFilterSql",
+                            args2,
+                            null,
+                            null,
+                            null,
+                            ((limit - out.size) * 2).toString()
+                        )
+                    )
+                }
+            }
+        }.onFailure { e ->
+            Log.w(TAG, "queryCommonDistractorsSync failed for '$targetWord': ${e.message}")
+        }
+        return out
     }
 }
