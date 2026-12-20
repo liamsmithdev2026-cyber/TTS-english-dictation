@@ -15,9 +15,18 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.appcompat.widget.AppCompatEditText
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -177,6 +186,26 @@ private enum class WordDetailTabType {
     RELATED
 }
 
+private data class WordDetailPageSnapshot(
+    val entryId: Long,
+    val word: String,
+    val detail: WordDictionaryDetail? = null,
+    val selectedTab: WordDetailTabType? = null,
+    val scrollOffsets: Map<WordDetailTabType, Int> = emptyMap(),
+    val collapsedNodeIds: Set<String> = emptySet(),
+    val visualEntry: WordVisualEntry? = null,
+    val visualBitmap: Bitmap? = null
+)
+
+private fun resolveVisibleTabsFor(detail: WordDictionaryDetail?): List<WordDetailTabType> = buildList {
+    add(WordDetailTabType.VISUAL)
+    if (detail != null) {
+        if (detail.familyTree != null) add(WordDetailTabType.FAMILY)
+        if (detail.commonPhrases.isNotEmpty()) add(WordDetailTabType.PHRASES)
+        if (detail.confusables.isNotEmpty() || detail.synonyms.isNotEmpty()) add(WordDetailTabType.RELATED)
+    }
+}
+
 private data class WordSearchPalette(
     val isDark: Boolean,
     val pageBg: Color,
@@ -304,36 +333,32 @@ fun WordSearchScreen(
     var isSuggestionMode by remember(launchKey) { mutableStateOf(false) }
     var suggestions by remember(launchKey) { mutableStateOf<List<WordSearchMatch>>(emptyList()) }
 
-    var selectedWord by remember(launchKey) { mutableStateOf<String?>(cleanInitial) }
-    var wordBackStack by remember(launchKey) { mutableStateOf<List<String>>(emptyList()) }
-    var collapsedNodeIds by remember(selectedWord) { mutableStateOf<Set<String>>(emptySet()) }
-
-    var detail by remember { mutableStateOf<WordDictionaryDetail?>(null) }
+    var activePage by remember(launchKey) {
+        mutableStateOf(
+            cleanInitial?.let {
+                WordDetailPageSnapshot(entryId = System.nanoTime(), word = it)
+            }
+        )
+    }
+    var wordBackStack by remember(launchKey) { mutableStateOf<List<WordDetailPageSnapshot>>(emptyList()) }
+    var navDirection by remember(launchKey) { mutableIntStateOf(1) } // 1 = 前进钻入, -1 = 后退返回
+    var navLoadJob by remember(launchKey) { mutableStateOf<Job?>(null) }
+    var jumpToVisualTabTick by remember(launchKey) { mutableIntStateOf(0) }
     var isLoadingDetail by remember { mutableStateOf(false) }
 
-    // 动态标签页：索引 0 固定保留「图解」，其余栏目有内容才显示，彻底消除空标签与占位废话
-    val visibleTabs = remember(detail) {
-        buildList {
-            add(WordDetailTabType.VISUAL)
-            val d = detail
-            if (d != null) {
-                if (d.familyTree != null) add(WordDetailTabType.FAMILY)
-                if (d.commonPhrases.isNotEmpty()) add(WordDetailTabType.PHRASES)
-                if (d.confusables.isNotEmpty() || d.synonyms.isNotEmpty()) add(WordDetailTabType.RELATED)
-            }
-        }
-    }
-    val detailPagerState = rememberPagerState(
-        initialPage = 0,
-        pageCount = { visibleTabs.size }
-    )
+    // 实时追踪当前前台页面所在的 Tab 与各 Tab 的 ScrollState（供压栈瞬间精确快照）
+    var liveCurrentTab by remember(launchKey) { mutableStateOf<WordDetailTabType?>(null) }
+    val liveScrollStates = remember(launchKey) { mutableMapOf<WordDetailTabType, ScrollState>() }
+
+    val selectedWord = activePage?.word
+    val detail = activePage?.detail
+    val visualEntry = activePage?.visualEntry
+    val visualBitmap = activePage?.visualBitmap
 
     var playingWordKey by remember { mutableStateOf<String?>(null) }
     var playJob by remember { mutableStateOf<Job?>(null) }
 
     val visualVersion by WordVisualRepository.versionFlow.collectAsState()
-    var visualEntry by remember(selectedWord) { mutableStateOf<WordVisualEntry?>(null) }
-    var visualBitmap by remember(selectedWord) { mutableStateOf<Bitmap?>(null) }
     var showVisualEditorDialog by remember { mutableStateOf(false) }
     var showDeleteVisualConfirm by remember { mutableStateOf(false) }
     var showFullScreenVisual by remember { mutableStateOf(false) }
@@ -398,6 +423,26 @@ fun WordSearchScreen(
         }
     }
 
+    fun captureCurrentSnapshot(): WordDetailPageSnapshot? {
+        val cur = activePage ?: return null
+        val capturedScrolls = cur.scrollOffsets.toMutableMap()
+        liveScrollStates.forEach { (tab, state) ->
+            capturedScrolls[tab] = state.value
+        }
+        return cur.copy(
+            selectedTab = liveCurrentTab ?: cur.selectedTab,
+            scrollOffsets = capturedScrolls
+        )
+    }
+
+    fun exitDirectlyToWordList() {
+        navLoadJob?.cancel()
+        isExiting = true
+        focusManager.clearFocus(force = true)
+        keyboardController?.hide()
+        onBack()
+    }
+
     fun handleBack() {
         if (isSuggestionMode) {
             isSuggestionMode = false
@@ -405,17 +450,18 @@ fun WordSearchScreen(
             keyboardController?.hide()
             return
         }
+        navLoadJob?.cancel()
         if (wordBackStack.isNotEmpty()) {
-            val prev = wordBackStack.last()
+            val prevSnap = wordBackStack.last()
             wordBackStack = wordBackStack.dropLast(1)
-            searchQuery = prev
-            selectedWord = prev
+            navDirection = -1
+            liveScrollStates.clear()
+            liveCurrentTab = prevSnap.selectedTab
+            searchQuery = prevSnap.word
+            activePage = prevSnap
             return
         }
-        isExiting = true
-        focusManager.clearFocus(force = true)
-        keyboardController?.hide()
-        onBack()
+        exitDirectlyToWordList()
     }
 
     BackHandler { handleBack() }
@@ -455,12 +501,13 @@ fun WordSearchScreen(
         keyboardController?.hide()
         isSuggestionMode = false
 
-        val prevWord = selectedWord?.trim()
-        if (pushToStack && !prevWord.isNullOrEmpty() && !prevWord.equals(clean, ignoreCase = true)) {
-            wordBackStack = (wordBackStack + prevWord).takeLast(20)
+        val currentSnap = captureCurrentSnapshot()
+        if (currentSnap != null && currentSnap.word.equals(clean, ignoreCase = true)) {
+            if (autoSpeak) speakWord(clean)
+            return
         }
+
         searchQuery = clean
-        selectedWord = clean
         if (autoSpeak) speakWord(clean)
         if (recordHistory) {
             scope.launch {
@@ -468,6 +515,39 @@ fun WordSearchScreen(
                 val updated = LexiconSqliteEngine.getRecentSearchHistory(12)
                 if (updated.isNotEmpty()) recentHistory = updated
             }
+        }
+
+        navLoadJob?.cancel()
+        navLoadJob = scope.launch {
+            isLoadingDetail = true
+            val builtDetail = WordFamilyAndConfusableEngine.buildDetail(
+                targetWordRaw = clean,
+                activeWordbook = currentWordbook,
+                activeWords = activeWords
+            )
+            val visualPair = WordVisualRepository.getVisualWithDecodedBitmap(
+                context = context,
+                word = clean,
+                fallbackRootWord = builtDetail.familyTree?.parentAncestor?.word
+            )
+            val latestSnapToPush = captureCurrentSnapshot()
+            if (pushToStack && latestSnapToPush != null && !latestSnapToPush.word.equals(clean, ignoreCase = true)) {
+                wordBackStack = (wordBackStack + latestSnapToPush).takeLast(20)
+            }
+            navDirection = 1
+            liveScrollStates.clear()
+            liveCurrentTab = null
+            activePage = WordDetailPageSnapshot(
+                entryId = System.nanoTime(),
+                word = clean,
+                detail = builtDetail,
+                selectedTab = null,
+                scrollOffsets = emptyMap(),
+                collapsedNodeIds = emptySet(),
+                visualEntry = visualPair?.first,
+                visualBitmap = visualPair?.second
+            )
+            isLoadingDetail = false
         }
     }
 
@@ -487,9 +567,31 @@ fun WordSearchScreen(
             focusManager.clearFocus(force = true)
             keyboardController?.hide()
             searchQuery = target
-            selectedWord = target
             isSuggestionMode = false
             wordBackStack = emptyList()
+            navDirection = 1
+            val initEntryId = activePage?.takeIf { it.word.equals(target, ignoreCase = true) }?.entryId ?: System.nanoTime()
+            activePage = WordDetailPageSnapshot(entryId = initEntryId, word = target)
+            isLoadingDetail = true
+            val built = WordFamilyAndConfusableEngine.buildDetail(
+                targetWordRaw = target,
+                activeWordbook = currentWordbook,
+                activeWords = activeWords
+            )
+            val visualPair = WordVisualRepository.getVisualWithDecodedBitmap(
+                context = context,
+                word = target,
+                fallbackRootWord = built.familyTree?.parentAncestor?.word
+            )
+            val cur = activePage
+            if (cur != null && cur.entryId == initEntryId) {
+                activePage = cur.copy(
+                    detail = built,
+                    visualEntry = visualPair?.first,
+                    visualBitmap = visualPair?.second
+                )
+            }
+            isLoadingDetail = false
             scope.launch {
                 LexiconSqliteEngine.recordSearchHistory(target)
                 val updated = LexiconSqliteEngine.getRecentSearchHistory(12)
@@ -541,57 +643,40 @@ fun WordSearchScreen(
         )
     }
 
-    // 构建选中词条的完整词典详情（多词性 + 无限级递归中心家族树 + 常用短语 + 拼写相近词）
-    LaunchedEffect(selectedWord, activeWords) {
-        val target = selectedWord?.trim().orEmpty()
-        if (target.isEmpty()) {
-            detail = null
-            return@LaunchedEffect
-        }
-        isLoadingDetail = true
-        val built = WordFamilyAndConfusableEngine.buildDetail(
+    // 词书词条异步就绪后，原地静默刷新当前词条详情（保持 entryId、Tab 与滚动位置不跳变）
+    LaunchedEffect(activeWords) {
+        val cur = activePage ?: return@LaunchedEffect
+        val target = cur.word.trim()
+        if (target.isEmpty() || activeWords.isEmpty()) return@LaunchedEffect
+        val refreshed = WordFamilyAndConfusableEngine.buildDetail(
             targetWordRaw = target,
             activeWordbook = currentWordbook,
             activeWords = activeWords
         )
-        detail = built
-        isLoadingDetail = false
-    }
-
-    // 详情页组合提交且 visibleTabs 更新后再落点：有文本模块则停在首条有效内容页（索引 1），否则停在「图解」（索引 0）
-    LaunchedEffect(detail) {
-        val current = detail ?: return@LaunchedEffect
-        val hasAnyTextSection = current.familyTree != null ||
-            current.commonPhrases.isNotEmpty() ||
-            current.confusables.isNotEmpty() ||
-            current.synonyms.isNotEmpty()
-        val targetDefaultPage = if (hasAnyTextSection) 1 else 0
-        runCatching { detailPagerState.scrollToPage(targetDefaultPage) }
-    }
-
-    // 加载当前单词的视觉图解（精确匹配 -> 别名匹配 -> 上位词根自动复用）
-    LaunchedEffect(selectedWord, detail?.familyTree?.parentAncestor?.word, visualVersion) {
-        val target = selectedWord?.trim().orEmpty()
-        if (target.isEmpty()) {
-            visualEntry = null
-            visualBitmap = null
-            return@LaunchedEffect
+        val latest = activePage
+        if (latest != null && latest.entryId == cur.entryId) {
+            activePage = latest.copy(detail = refreshed)
         }
-        val fallbackRoot = detail?.familyTree?.parentAncestor?.word
-        val loaded = WordVisualRepository.getVisualForWord(
+    }
+
+    // 视觉图解上传/编辑/删除后，原地静默刷新当前页面的图解内容
+    LaunchedEffect(visualVersion, activePage?.entryId) {
+        val cur = activePage ?: return@LaunchedEffect
+        val target = cur.word.trim()
+        if (target.isEmpty()) return@LaunchedEffect
+        val fallbackRoot = cur.detail?.familyTree?.parentAncestor?.word
+        val pair = WordVisualRepository.getVisualWithDecodedBitmap(
             context = context,
             word = target,
             fallbackRootWord = fallbackRoot
         )
-        val decoded = if (loaded != null) {
-            withContext(Dispatchers.IO) {
-                VisualImageCodec.decodeVisualBytesToBitmap(loaded.imageBytes)
-            }
-        } else {
-            null
+        val latest = activePage
+        if (latest != null && latest.entryId == cur.entryId) {
+            activePage = latest.copy(
+                visualEntry = pair?.first,
+                visualBitmap = pair?.second
+            )
         }
-        visualEntry = loaded
-        visualBitmap = decoded
     }
 
     Column(
@@ -661,7 +746,10 @@ fun WordSearchScreen(
                                 if (next.isBlank()) {
                                     isSuggestionMode = false
                                     suggestions = emptyList()
-                                    selectedWord = null
+                                    navLoadJob?.cancel()
+                                    liveScrollStates.clear()
+                                    liveCurrentTab = null
+                                    activePage = null
                                 } else {
                                     isSuggestionMode = true
                                 }
@@ -697,7 +785,10 @@ fun WordSearchScreen(
                                     searchQuery = ""
                                     isSuggestionMode = false
                                     suggestions = emptyList()
-                                    selectedWord = null
+                                    navLoadJob?.cancel()
+                                    liveScrollStates.clear()
+                                    liveCurrentTab = null
+                                    activePage = null
                                     wordBackStack = emptyList()
                                     runCatching { focusRequester.requestFocus() }
                                 },
@@ -774,7 +865,7 @@ fun WordSearchScreen(
                     }
                 }
             }
-        } else if (selectedWord == null) {
+        } else if (activePage == null) {
             SearchHistoryCapsulesSection(
                 recentHistory = recentHistory,
                 palette = palette,
@@ -790,293 +881,425 @@ fun WordSearchScreen(
                 modifier = Modifier.fillMaxSize()
             )
         } else {
-            val currentDetail = detail
-            if (currentDetail == null) {
-                Box(
-                    modifier = Modifier.fillMaxSize(),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = if (isLoadingDetail) "正在检索离线词典..." else "输入任意英文或中文开始查词",
-                        color = palette.inkMuted,
-                        fontSize = 13.5.sp
-                    )
-                }
-            } else {
-                Column(
-                    modifier = Modifier.fillMaxSize()
-                ) {
-                    // 固定上半区：主词头（Serif 30sp + 发音按钮 + 音标/归属 + 多词性释义 + 深色分割线）
-                    Column(
-                        verticalArrangement = Arrangement.spacedBy(7.dp),
-                        modifier = Modifier.padding(
-                            start = 18.dp,
-                            end = 18.dp,
-                            top = if (isDirectWordInspect) 12.dp else 4.dp,
-                            bottom = 0.dp
-                        )
+            Column(modifier = Modifier.fillMaxSize()) {
+                // 恒定 40.dp 极简无框瑞士导航条（消除旧灰底圆角胶囊导致的大标题跳动）
+                if (isDirectWordInspect) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(40.dp)
+                            .padding(horizontal = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        if (isDirectWordInspect && wordBackStack.isNotEmpty()) {
-                            Row(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(999.dp))
-                                    .background(palette.subtle)
-                                    .border(1.dp, palette.border, RoundedCornerShape(999.dp))
-                                    .clickable { handleBack() }
-                                    .padding(horizontal = 10.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Text(
-                                    text = "‹ 返回 ${wordBackStack.last()}",
-                                    color = palette.inkSec,
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    fontFamily = FontFamily.Monospace
-                                )
-                            }
-                        }
+                        val prevWordName = wordBackStack.lastOrNull()?.word
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { handleBack() }
+                                .padding(horizontal = 6.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
-                            Text(
-                                text = currentDetail.word,
-                                color = palette.ink,
-                                fontSize = 30.sp,
-                                lineHeight = 36.sp,
-                                fontFamily = FontFamily.Serif,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.weight(1f)
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                contentDescription = "返回",
+                                tint = if (prevWordName != null) palette.ink else palette.inkMuted,
+                                modifier = Modifier.size(18.dp)
                             )
-                            Spacer(modifier = Modifier.width(10.dp))
-                            val isHeadSpeaking = playingWordKey == currentDetail.word.lowercase(Locale.US)
-                            Row(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(if (isHeadSpeaking) palette.goldSoft else palette.surface)
-                                    .border(
-                                        1.dp,
-                                        if (isHeadSpeaking) palette.gold else palette.border,
-                                        RoundedCornerShape(10.dp)
+                            if (prevWordName != null) {
+                                if (wordBackStack.size >= 2) {
+                                    Text(
+                                        text = "… /",
+                                        color = palette.inkMuted,
+                                        fontSize = 12.sp,
+                                        fontFamily = FontFamily.Monospace
                                     )
-                                    .clickable { speakWord(currentDetail.word) }
-                                    .padding(horizontal = 12.dp, vertical = 7.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                DictionarySpeakerGlyph(
-                                    color = if (isHeadSpeaking) palette.gold else palette.ink,
-                                    active = isHeadSpeaking
-                                )
-                                Text(
-                                    text = if (isHeadSpeaking) "播音中" else "发音",
-                                    color = if (isHeadSpeaking) palette.gold else palette.ink,
-                                    fontSize = 12.5.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                            }
-                        }
-
-                        val metaLine = buildString {
-                            if (currentDetail.phonetic.isNotBlank()) append(currentDetail.phonetic)
-                            val loc = buildString {
-                                if (currentDetail.unitCode.isNotBlank()) append(currentDetail.unitCode)
-                                if (currentDetail.wordbookTitle.isNotBlank()) {
-                                    if (isNotEmpty()) append(" · ")
-                                    append(currentDetail.wordbookTitle)
                                 }
-                            }.ifBlank { "离线总库" }
-                            if (isNotEmpty()) append(" · ")
-                            append(loc)
-                        }
-                        Text(
-                            text = metaLine,
-                            color = palette.inkMuted,
-                            fontSize = 12.5.sp,
-                            fontFamily = FontFamily.Monospace
-                        )
-
-                        Column(
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                            modifier = Modifier.padding(top = 1.dp)
-                        ) {
-                            if (currentDetail.posSegments.isEmpty()) {
                                 Text(
-                                    text = "暂无中文释义（可点右上角发音）",
-                                    color = palette.inkMuted,
-                                    fontSize = 14.sp
+                                    text = prevWordName,
+                                    color = palette.inkSec,
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontFamily = FontFamily.Monospace,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             } else {
-                                currentDetail.posSegments.forEach { seg ->
+                                Text(
+                                    text = "词表",
+                                    color = palette.inkMuted,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+                        }
+
+                        if (wordBackStack.isNotEmpty()) {
+                            Box(
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .clip(CircleShape)
+                                    .clickable { exitDirectlyToWordList() },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "直接返回词表",
+                                    tint = palette.inkMuted,
+                                    modifier = Modifier.size(17.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // 方向感知丝滑页面推拉过渡动画（按 entryId 隔离各页 Pager 与 ScrollState，返回首帧零跳变）
+                AnimatedContent(
+                    targetState = activePage,
+                    contentKey = { it?.entryId ?: 0L },
+                    transitionSpec = {
+                        if (navDirection >= 0) {
+                            (slideInHorizontally(
+                                animationSpec = tween(240, easing = FastOutSlowInEasing),
+                                initialOffsetX = { fullWidth -> (fullWidth * 0.22f).toInt() }
+                            ) + fadeIn(tween(220, easing = FastOutSlowInEasing))) togetherWith
+                                (slideOutHorizontally(
+                                    animationSpec = tween(190, easing = FastOutSlowInEasing),
+                                    targetOffsetX = { fullWidth -> -(fullWidth * 0.12f).toInt() }
+                                ) + fadeOut(tween(150)))
+                        } else {
+                            (slideInHorizontally(
+                                animationSpec = tween(240, easing = FastOutSlowInEasing),
+                                initialOffsetX = { fullWidth -> -(fullWidth * 0.15f).toInt() }
+                            ) + fadeIn(tween(220, easing = FastOutSlowInEasing))) togetherWith
+                                (slideOutHorizontally(
+                                    animationSpec = tween(200, easing = FastOutSlowInEasing),
+                                    targetOffsetX = { fullWidth -> (fullWidth * 0.28f).toInt() }
+                                ) + fadeOut(tween(160)))
+                        }
+                    },
+                    label = "wordDetailNavTransition",
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                ) { pageSnap ->
+                    val currentDetail = pageSnap?.detail
+                    if (pageSnap == null || currentDetail == null) {
+                        Box(
+                            modifier = Modifier.fillMaxSize(),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = if (isLoadingDetail) "正在检索离线词典..." else "输入任意英文或中文开始查词",
+                                color = palette.inkMuted,
+                                fontSize = 13.5.sp
+                            )
+                        }
+                    } else {
+                        val pageVisibleTabs = remember(currentDetail) { resolveVisibleTabsFor(currentDetail) }
+                        val resolvedInitialPage = remember(pageSnap.entryId, pageVisibleTabs) {
+                            val savedIdx = pageSnap.selectedTab?.let { pageVisibleTabs.indexOf(it) } ?: -1
+                            when {
+                                savedIdx >= 0 -> savedIdx
+                                pageVisibleTabs.size > 1 -> 1
+                                else -> 0
+                            }
+                        }
+                        val pagePagerState = rememberPagerState(
+                            initialPage = resolvedInitialPage,
+                            pageCount = { pageVisibleTabs.size }
+                        )
+
+                        // 仅对当前前台页面同步实时 Tab 位置
+                        LaunchedEffect(pagePagerState.currentPage, pageVisibleTabs, pageSnap.entryId, activePage?.entryId) {
+                            if (pageSnap.entryId == activePage?.entryId) {
+                                liveCurrentTab = pageVisibleTabs.getOrNull(pagePagerState.currentPage)
+                            }
+                        }
+                        // 上传/保存图解后平滑切回「图解」页
+                        LaunchedEffect(jumpToVisualTabTick) {
+                            if (jumpToVisualTabTick > 0 && pageSnap.entryId == activePage?.entryId) {
+                                runCatching { pagePagerState.animateScrollToPage(0) }
+                            }
+                        }
+
+                        Column(modifier = Modifier.fillMaxSize()) {
+                            // 固定上半区：主词头（Serif 30sp + 发音按钮 + 音标/归属 + 多词性释义 + 深色分割线）
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(7.dp),
+                                modifier = Modifier.padding(
+                                    start = 18.dp,
+                                    end = 18.dp,
+                                    top = if (isDirectWordInspect) 2.dp else 4.dp,
+                                    bottom = 0.dp
+                                )
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = currentDetail.word,
+                                        color = palette.ink,
+                                        fontSize = 30.sp,
+                                        lineHeight = 36.sp,
+                                        fontFamily = FontFamily.Serif,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Spacer(modifier = Modifier.width(10.dp))
+                                    val isHeadSpeaking = playingWordKey == currentDetail.word.lowercase(Locale.US)
                                     Row(
-                                        verticalAlignment = Alignment.Top,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(if (isHeadSpeaking) palette.goldSoft else palette.surface)
+                                            .border(
+                                                1.dp,
+                                                if (isHeadSpeaking) palette.gold else palette.border,
+                                                RoundedCornerShape(10.dp)
+                                            )
+                                            .clickable { speakWord(currentDetail.word) }
+                                            .padding(horizontal = 12.dp, vertical = 7.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
-                                        if (seg.pos.isNotBlank()) {
-                                            Text(
-                                                text = seg.pos,
-                                                color = palette.ink,
-                                                fontSize = 14.5.sp,
-                                                fontStyle = FontStyle.Italic,
-                                                fontWeight = FontWeight.Bold,
-                                                fontFamily = FontFamily.Serif
+                                        DictionarySpeakerGlyph(
+                                            color = if (isHeadSpeaking) palette.gold else palette.ink,
+                                            active = isHeadSpeaking
+                                        )
+                                        Text(
+                                            text = if (isHeadSpeaking) "播音中" else "发音",
+                                            color = if (isHeadSpeaking) palette.gold else palette.ink,
+                                            fontSize = 12.5.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                }
+
+                                val metaLine = buildString {
+                                    if (currentDetail.phonetic.isNotBlank()) append(currentDetail.phonetic)
+                                    val loc = buildString {
+                                        if (currentDetail.unitCode.isNotBlank()) append(currentDetail.unitCode)
+                                        if (currentDetail.wordbookTitle.isNotBlank()) {
+                                            if (isNotEmpty()) append(" · ")
+                                            append(currentDetail.wordbookTitle)
+                                        }
+                                    }.ifBlank { "离线总库" }
+                                    if (isNotEmpty()) append(" · ")
+                                    append(loc)
+                                }
+                                Text(
+                                    text = metaLine,
+                                    color = palette.inkMuted,
+                                    fontSize = 12.5.sp,
+                                    fontFamily = FontFamily.Monospace
+                                )
+
+                                Column(
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    modifier = Modifier.padding(top = 1.dp)
+                                ) {
+                                    if (currentDetail.posSegments.isEmpty()) {
+                                        Text(
+                                            text = "暂无中文释义（可点右上角发音）",
+                                            color = palette.inkMuted,
+                                            fontSize = 14.sp
+                                        )
+                                    } else {
+                                        currentDetail.posSegments.forEach { seg ->
+                                            Row(
+                                                verticalAlignment = Alignment.Top,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                if (seg.pos.isNotBlank()) {
+                                                    Text(
+                                                        text = seg.pos,
+                                                        color = palette.ink,
+                                                        fontSize = 14.5.sp,
+                                                        fontStyle = FontStyle.Italic,
+                                                        fontWeight = FontWeight.Bold,
+                                                        fontFamily = FontFamily.Serif
+                                                    )
+                                                }
+                                                Text(
+                                                    text = seg.meaning.ifBlank { "—" },
+                                                    color = palette.inkSec,
+                                                    fontSize = 14.5.sp,
+                                                    lineHeight = 20.sp,
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
+                                Spacer(modifier = Modifier.height(5.dp))
+                                HorizontalDivider(thickness = 1.5.dp, color = palette.dividerStrong)
+                            }
+
+                            // 黑线正下方：本页独立绑定的动态瑞士编辑风标签栏
+                            WordDetailPagerTabBar(
+                                tabs = pageVisibleTabs,
+                                currentPage = pagePagerState.currentPage,
+                                hasVisual = pageSnap.visualEntry != null,
+                                phraseCount = currentDetail.commonPhrases.size,
+                                relatedCount = currentDetail.confusables.size + currentDetail.synonyms.size,
+                                palette = palette,
+                                onSelectTab = { targetPage ->
+                                    scope.launch { pagePagerState.animateScrollToPage(targetPage) }
+                                }
+                            )
+
+                            // 下半区：每个 Tab 使用自身快照中的 scrollOffsets 初始化，返回首帧纹丝不动
+                            HorizontalPager(
+                                state = pagePagerState,
+                                key = { idx -> pageVisibleTabs.getOrNull(idx)?.name ?: idx.toString() },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxWidth()
+                            ) { page ->
+                                val tabType = pageVisibleTabs.getOrNull(page) ?: WordDetailTabType.VISUAL
+                                val initialOffset = remember(pageSnap.entryId, tabType) {
+                                    pageSnap.scrollOffsets[tabType] ?: 0
+                                }
+                                val pageScroll = rememberScrollState(initial = initialOffset)
+
+                                DisposableEffect(pageSnap.entryId, activePage?.entryId, tabType, pageScroll) {
+                                    if (pageSnap.entryId == activePage?.entryId) {
+                                        liveScrollStates[tabType] = pageScroll
+                                    }
+                                    onDispose {
+                                        if (liveScrollStates[tabType] === pageScroll) {
+                                            liveScrollStates.remove(tabType)
+                                        }
+                                    }
+                                }
+
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .verticalScroll(pageScroll)
+                                        .padding(horizontal = 18.dp, vertical = 14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(18.dp)
+                                ) {
+                                    when (tabType) {
+                                        WordDetailTabType.VISUAL -> {
+                                            WordVisualTabPage(
+                                                word = currentDetail.word,
+                                                entry = pageSnap.visualEntry,
+                                                bitmap = pageSnap.visualBitmap,
+                                                palette = palette,
+                                                onPickNewImage = {
+                                                    pendingCaptionDraft = ""
+                                                    pendingLinkVariants = false
+                                                    pickVisualImageLauncher.launch(Unit)
+                                                },
+                                                onPasteClipboardImage = {
+                                                    pasteImageFromClipboard(openEditorOnSuccess = true)
+                                                },
+                                                onEditVisual = {
+                                                    pendingPickedUri = null
+                                                    pendingCaptionDraft = pageSnap.visualEntry?.captionMd.orEmpty()
+                                                    pendingLinkVariants = false
+                                                    showVisualEditorDialog = true
+                                                },
+                                                onDeleteVisual = {
+                                                    showDeleteVisualConfirm = true
+                                                },
+                                                onPreviewFullScreen = {
+                                                    if (pageSnap.visualBitmap != null) showFullScreenVisual = true
+                                                }
                                             )
                                         }
-                                        Text(
-                                            text = seg.meaning.ifBlank { "—" },
-                                            color = palette.inkSec,
-                                            fontSize = 14.5.sp,
-                                            lineHeight = 20.sp,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                    }
-                                }
-                            }
-                        }
 
-                        Spacer(modifier = Modifier.height(5.dp))
-                        HorizontalDivider(thickness = 1.5.dp, color = palette.dividerStrong)
-                    }
-
-                    // 黑线正下方：动态瑞士编辑风标签栏（仅显示「图解」及真实有数据的模块，无空白页）
-                    val phraseCount = currentDetail.commonPhrases.size
-                    val relatedCount = currentDetail.confusables.size + currentDetail.synonyms.size
-                    WordDetailPagerTabBar(
-                        tabs = visibleTabs,
-                        currentPage = detailPagerState.currentPage,
-                        hasVisual = visualEntry != null,
-                        phraseCount = phraseCount,
-                        relatedCount = relatedCount,
-                        palette = palette,
-                        onSelectTab = { targetPage ->
-                            scope.launch { detailPagerState.animateScrollToPage(targetPage) }
-                        }
-                    )
-
-                    // 下半区：动态多栏左右滑动容器，默认落首条有内容的模块（如无则停在「图解」）
-                    HorizontalPager(
-                        state = detailPagerState,
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth()
-                    ) { page ->
-                        val tabType = visibleTabs.getOrNull(page) ?: WordDetailTabType.VISUAL
-                        val pageScroll = rememberScrollState()
-                        Column(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .verticalScroll(pageScroll)
-                                .padding(horizontal = 18.dp, vertical = 14.dp),
-                            verticalArrangement = Arrangement.spacedBy(18.dp)
-                        ) {
-                            when (tabType) {
-                                WordDetailTabType.VISUAL -> {
-                                    WordVisualTabPage(
-                                        word = currentDetail.word,
-                                        entry = visualEntry,
-                                        bitmap = visualBitmap,
-                                        palette = palette,
-                                        onPickNewImage = {
-                                            pendingCaptionDraft = ""
-                                            pendingLinkVariants = false
-                                            pickVisualImageLauncher.launch(Unit)
-                                        },
-                                        onPasteClipboardImage = {
-                                            pasteImageFromClipboard(openEditorOnSuccess = true)
-                                        },
-                                        onEditVisual = {
-                                            pendingPickedUri = null
-                                            pendingCaptionDraft = visualEntry?.captionMd.orEmpty()
-                                            pendingLinkVariants = false
-                                            showVisualEditorDialog = true
-                                        },
-                                        onDeleteVisual = {
-                                            showDeleteVisualConfirm = true
-                                        },
-                                        onPreviewFullScreen = {
-                                            if (visualBitmap != null) showFullScreenVisual = true
+                                        WordDetailTabType.FAMILY -> {
+                                            currentDetail.familyTree?.let { tree ->
+                                                WordFamilyTreeSection(
+                                                    tree = tree,
+                                                    collapsedNodeIds = pageSnap.collapsedNodeIds,
+                                                    playingWordKey = playingWordKey,
+                                                    palette = palette,
+                                                    onToggleCollapse = { nodeId ->
+                                                        val curPage = activePage
+                                                        if (curPage != null && curPage.entryId == pageSnap.entryId) {
+                                                            val nextCollapsed = if (nodeId in curPage.collapsedNodeIds) {
+                                                                curPage.collapsedNodeIds - nodeId
+                                                            } else {
+                                                                curPage.collapsedNodeIds + nodeId
+                                                            }
+                                                            activePage = curPage.copy(collapsedNodeIds = nextCollapsed)
+                                                        }
+                                                    },
+                                                    onSpeakCenter = { speakWord(tree.centerWord) },
+                                                    onSpeakWord = { speakWord(it) },
+                                                    onSelectWord = { nextWord ->
+                                                        selectAndOpenWord(nextWord, autoSpeak = true, recordHistory = true)
+                                                    }
+                                                )
+                                            }
                                         }
-                                    )
-                                }
 
-                                WordDetailTabType.FAMILY -> {
-                                    currentDetail.familyTree?.let { tree ->
-                                        WordFamilyTreeSection(
-                                            tree = tree,
-                                            collapsedNodeIds = collapsedNodeIds,
-                                            playingWordKey = playingWordKey,
-                                            palette = palette,
-                                            onToggleCollapse = { nodeId ->
-                                                collapsedNodeIds = if (nodeId in collapsedNodeIds) {
-                                                    collapsedNodeIds - nodeId
-                                                } else {
-                                                    collapsedNodeIds + nodeId
+                                        WordDetailTabType.PHRASES -> {
+                                            CommonPhrasesSection(
+                                                phrases = currentDetail.commonPhrases,
+                                                playingWordKey = playingWordKey,
+                                                palette = palette,
+                                                onSpeakPhrase = { speakWord(it) },
+                                                onInspectPhrase = { nextPhrase ->
+                                                    selectAndOpenWord(nextPhrase, autoSpeak = true, recordHistory = true)
                                                 }
-                                            },
-                                            onSpeakCenter = { speakWord(tree.centerWord) },
-                                            onSpeakWord = { speakWord(it) },
-                                            onSelectWord = { nextWord ->
-                                                selectAndOpenWord(nextWord, autoSpeak = true, recordHistory = true)
-                                            }
-                                        )
-                                    }
-                                }
-
-                                WordDetailTabType.PHRASES -> {
-                                    CommonPhrasesSection(
-                                        phrases = currentDetail.commonPhrases,
-                                        playingWordKey = playingWordKey,
-                                        palette = palette,
-                                        onSpeakPhrase = { speakWord(it) },
-                                        onInspectPhrase = { nextPhrase ->
-                                            selectAndOpenWord(nextPhrase, autoSpeak = true, recordHistory = true)
+                                            )
                                         }
-                                    )
-                                }
 
-                                WordDetailTabType.RELATED -> {
-                                    if (currentDetail.confusables.isNotEmpty()) {
-                                        ConfusableWordsSection(
-                                            items = currentDetail.confusables,
-                                            playingWordKey = playingWordKey,
-                                            palette = palette,
-                                            onSpeakWord = { speakWord(it) },
-                                            onInspectWord = { nextWord ->
-                                                selectAndOpenWord(nextWord, autoSpeak = true, recordHistory = true)
+                                        WordDetailTabType.RELATED -> {
+                                            if (currentDetail.confusables.isNotEmpty()) {
+                                                ConfusableWordsSection(
+                                                    items = currentDetail.confusables,
+                                                    playingWordKey = playingWordKey,
+                                                    palette = palette,
+                                                    onSpeakWord = { speakWord(it) },
+                                                    onInspectWord = { nextWord ->
+                                                        selectAndOpenWord(nextWord, autoSpeak = true, recordHistory = true)
+                                                    }
+                                                )
                                             }
-                                        )
-                                    }
-                                    if (currentDetail.synonyms.isNotEmpty()) {
-                                        SynonymWordsSection(
-                                            items = currentDetail.synonyms,
-                                            playingWordKey = playingWordKey,
-                                            palette = palette,
-                                            onSpeakWord = { speakWord(it) },
-                                            onInspectWord = { nextWord ->
-                                                selectAndOpenWord(nextWord, autoSpeak = true, recordHistory = true)
+                                            if (currentDetail.synonyms.isNotEmpty()) {
+                                                SynonymWordsSection(
+                                                    items = currentDetail.synonyms,
+                                                    playingWordKey = playingWordKey,
+                                                    palette = palette,
+                                                    onSpeakWord = { speakWord(it) },
+                                                    onInspectWord = { nextWord ->
+                                                        selectAndOpenWord(nextWord, autoSpeak = true, recordHistory = true)
+                                                    }
+                                                )
                                             }
-                                        )
+                                        }
                                     }
+                                    Spacer(modifier = Modifier.height(20.dp))
                                 }
                             }
-                            Spacer(modifier = Modifier.height(20.dp))
                         }
                     }
+                }
 
+                // 弹窗挂载在 AnimatedContent 外部，避免受页面切换滑入滑出影响
+                val dialogDetail = detail
+                if (dialogDetail != null) {
                     // 上传 / 编辑视觉图解弹窗
                     if (showVisualEditorDialog) {
-                        val activeFamilyVariants = remember(currentDetail) {
-                            currentDetail.familyTree?.branches
+                        val activeFamilyVariants = remember(dialogDetail) {
+                            dialogDetail.familyTree?.branches
                                 ?.flatMap { collectFamilyNodeWords(it) }
                                 ?.map { it.trim().lowercase(Locale.US) }
-                                ?.filter { it.isNotEmpty() && !it.equals(currentDetail.word, ignoreCase = true) }
+                                ?.filter { it.isNotEmpty() && !it.equals(dialogDetail.word, ignoreCase = true) }
                                 ?.distinct()
                                 .orEmpty()
                         }
                         WordVisualEditorDialog(
-                            word = currentDetail.word,
+                            word = dialogDetail.word,
                             existingEntry = visualEntry,
                             existingBitmap = visualBitmap,
                             pickedUri = pendingPickedUri,
@@ -1116,7 +1339,7 @@ fun WordSearchScreen(
                                             encodeRes.onSuccess { encoded ->
                                                 WordVisualRepository.saveVisual(
                                                     context = context,
-                                                    word = currentDetail.word,
+                                                    word = dialogDetail.word,
                                                     encoded = encoded,
                                                     captionMd = pendingCaptionDraft,
                                                     extraAliases = aliasesToSave
@@ -1130,7 +1353,7 @@ fun WordSearchScreen(
                                                 ).show()
                                                 showVisualEditorDialog = false
                                                 pendingPickedUri = null
-                                                detailPagerState.animateScrollToPage(0)
+                                                jumpToVisualTabTick += 1
                                             }.onFailure { err ->
                                                 Toast.makeText(
                                                     context,
@@ -1207,7 +1430,7 @@ fun WordSearchScreen(
                     if (showFullScreenVisual && previewBmp != null) {
                         FullScreenVisualPreviewDialog(
                             bitmap = previewBmp,
-                            word = visualEntry?.visualId ?: currentDetail.word,
+                            word = visualEntry?.visualId ?: dialogDetail.word,
                             onDismiss = { showFullScreenVisual = false }
                         )
                     }
