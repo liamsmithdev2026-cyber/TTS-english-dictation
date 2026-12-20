@@ -95,15 +95,36 @@ class DistractorSessionTracker(
 }
 
 /**
+ * 预解析干扰项轻量索引（后台 Dispatchers.Default 一次性构建）：
+ * 出题热路径直接比对内存 Set<String>/Set<Char>，0 次 DatabasePosNormalizer、0 次 Regex 编译。
+ */
+data class PreparedDistractorEntry(
+    val item: WordItem,
+    val wordLower: String,
+    val isPhrase: Boolean,
+    val compactDisp: String,
+    val fullQuiz: String,
+    val rawCleanForCjk: String,
+    val posBucket: String,
+    val primaryPosTag: String,
+    val coreSenses: Set<String>,
+    val cjkChars: Set<Char>
+)
+
+/**
  * 配额制三级水池封装：
  * - primaryBookWords：第 1 池（当前词书）
  * - crossBookWords：第 2 池（其他已导入词书 + 历史已学词）
  * - enableDbTier3：是否允许在池量 < 150 或缺强形近词/配额时走 DB 高频大纲子集补刀
+ * - prepared*：可选的后台预解析缓存，避免主线程/出题热路径重复解析几千词
  */
 data class QuizDistractorPools(
     val primaryBookWords: List<WordItem>,
     val crossBookWords: List<WordItem> = emptyList(),
-    val enableDbTier3: Boolean = true
+    val enableDbTier3: Boolean = true,
+    val preparedPrimary: List<PreparedDistractorEntry>? = null,
+    val preparedCross: List<PreparedDistractorEntry>? = null,
+    val preparedCrossByPos: Map<String, List<PreparedDistractorEntry>>? = null
 )
 
 /**
@@ -719,6 +740,10 @@ object DualTrackQuizEngine {
         "(?<![A-Za-z])$POS_TOKEN(?:\\s*[/&,]\\s*$POS_TOKEN)*\\s*",
         RegexOption.IGNORE_CASE
     )
+    private val SPLIT_SEMICOLON_REGEX = Regex("[；;]")
+    private val SPLIT_COMMA_REGEX = Regex("[，,]")
+    private val SPLIT_COMPACT_SENSE_REGEX = Regex("[；;，,、]")
+    private val WHITESPACE_COLLAPSE_REGEX = Regex("\\s+")
 
     /**
      * 去掉释义中的全部词性标记（vt./v./n./adj. 等）并合并重复义项，防止「看词性秒选」
@@ -726,8 +751,8 @@ object DualTrackQuizEngine {
     fun stripPosLabels(raw: String): String {
         val noPos = raw.replace(POS_ANYWHERE_REGEX, "")
         val seenItems = LinkedHashSet<String>()
-        val segs = noPos.split(Regex("[；;]")).mapNotNull { seg ->
-            val items = seg.split(Regex("[，,]"))
+        val segs = noPos.split(SPLIT_SEMICOLON_REGEX).mapNotNull { seg ->
+            val items = seg.split(SPLIT_COMMA_REGEX)
                 .map { it.trim().trim('/', ':', '：', '.', ' ', '　') }
                 .filter { it.isNotBlank() }
             val fresh = items.filter { seenItems.add(it) }
@@ -756,7 +781,7 @@ object DualTrackQuizEngine {
         if (stripped.isBlank()) return rawCleanMeaning.trim()
 
         val parts = LinkedHashSet<String>()
-        stripped.split(Regex("[；;，,、]")).forEach { seg ->
+        stripped.split(SPLIT_COMPACT_SENSE_REGEX).forEach { seg ->
             val t = seg.trim().trim('.', '。', '：', ':', '/', ' ')
             if (t.isNotBlank()) parts.add(t)
         }
@@ -772,6 +797,193 @@ object DualTrackQuizEngine {
             totalLen = nextLen
         }
         return if (picked.isNotEmpty()) picked.joinToString("，") else parts.first().take(maxChars)
+    }
+
+    private fun prepareEntry(item: WordItem): PreparedDistractorEntry? {
+        val wl = item.word.trim().lowercase(Locale.US)
+        if (wl.isEmpty()) return null
+        val isPhrase = wl.contains(" ")
+        val norm = DatabasePosNormalizer.extractAndNormalize(
+            word = item.word,
+            rawPos = item.pos.ifBlank { item.partOfSpeech },
+            rawMeaning = item.meaning,
+            allowDbLookup = false
+        )
+        val primaryPosTag = norm.pos.trim()
+        val rawClean = norm.cleanMeaning.ifBlank { item.meaning }
+        val fullQuiz = stripPosLabels(rawClean).ifBlank { item.word }
+        if (fullQuiz.isBlank()) return null
+        val compactDisp = formatCompactQuizMeaning(fullQuiz)
+        if (compactDisp.isBlank()) return null
+        val fullDisp = if (primaryPosTag.isNotBlank() && rawClean.isNotBlank()) "$primaryPosTag $rawClean" else rawClean
+        val posBucket = extractPosBucket(fullDisp, item.word)
+        val rawCleanForCjk = fullQuiz.replace(BRACKET_CONTENT_REGEX, "")
+        val coreSenses = extractCoreChineseSensesFromText(rawClean)
+        val cjkChars = extractCjkChars(rawCleanForCjk)
+        return PreparedDistractorEntry(
+            item = item,
+            wordLower = wl,
+            isPhrase = isPhrase,
+            compactDisp = compactDisp,
+            fullQuiz = fullQuiz,
+            rawCleanForCjk = rawCleanForCjk,
+            posBucket = posBucket,
+            primaryPosTag = primaryPosTag,
+            coreSenses = coreSenses,
+            cjkChars = cjkChars
+        )
+    }
+
+    /**
+     * 后台线程一次性构建三级干扰水池预解析索引（供 DualTrackStudySnapshotCache 与页面缓存复用）。
+     */
+    fun prepareDistractorPools(
+        primaryBookWords: List<WordItem>,
+        crossBookWords: List<WordItem>,
+        enableDbTier3: Boolean = true
+    ): QuizDistractorPools {
+        val primaryMap = LinkedHashMap<String, PreparedDistractorEntry>(primaryBookWords.size)
+        for (w in primaryBookWords) {
+            val e = prepareEntry(w) ?: continue
+            if (!primaryMap.containsKey(e.wordLower)) {
+                primaryMap[e.wordLower] = e
+            }
+        }
+        val crossMap = LinkedHashMap<String, PreparedDistractorEntry>(crossBookWords.size)
+        val crossByPos = HashMap<String, MutableList<PreparedDistractorEntry>>()
+        for (w in crossBookWords) {
+            val wl = w.word.trim().lowercase(Locale.US)
+            if (wl.isEmpty() || primaryMap.containsKey(wl) || crossMap.containsKey(wl)) continue
+            val e = prepareEntry(w) ?: continue
+            crossMap[wl] = e
+            if (!e.isPhrase && e.posBucket.isNotEmpty()) {
+                crossByPos.getOrPut(e.posBucket) { mutableListOf() }.add(e)
+            }
+        }
+        return QuizDistractorPools(
+            primaryBookWords = primaryBookWords,
+            crossBookWords = crossBookWords,
+            enableDbTier3 = enableDbTier3,
+            preparedPrimary = primaryMap.values.toList(),
+            preparedCross = crossMap.values.toList(),
+            preparedCrossByPos = crossByPos
+        )
+    }
+
+    private fun hasPreparedMeaningConflict(a: PreparedDistractorEntry, b: PreparedDistractorEntry): Boolean {
+        if (a.wordLower == b.wordLower) return true
+        val sensesA = a.coreSenses
+        val sensesB = b.coreSenses
+        if (sensesA.isEmpty() || sensesB.isEmpty()) return false
+        for (sa in sensesA) {
+            if (sa in sensesB) return true
+        }
+        for (sa in sensesA) {
+            if (sa.length < 2) continue
+            for (sb in sensesB) {
+                if (sb.length < 2) continue
+                val lenDiff = abs(sa.length - sb.length)
+                if (lenDiff <= 2 && (sa.contains(sb) || sb.contains(sa))) {
+                    return true
+                }
+            }
+        }
+        val maxSize = maxOf(a.cjkChars.size, b.cjkChars.size)
+        if (maxSize >= 3) {
+            val common = a.cjkChars.count { it in b.cjkChars }
+            if (common >= 2 && common.toFloat() / maxSize.toFloat() >= 0.6f) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun hasPreparedDistinctPos(a: PreparedDistractorEntry, b: PreparedDistractorEntry): Boolean {
+        if (a.primaryPosTag.isEmpty() || b.primaryPosTag.isEmpty() || a.primaryPosTag.equals(b.primaryPosTag, ignoreCase = true)) {
+            return false
+        }
+        return a.posBucket.isNotEmpty() && b.posBucket.isNotEmpty() && a.posBucket != b.posBucket
+    }
+
+    /**
+     * 对超大规模第 2 池（数千词）做 O(1)/轻量线性限窗采样（≤ maxWindow 词），彻底消灭全量 DP。
+     */
+    private fun sampleTier2Window(
+        targetLower: String,
+        targetPosBucket: String,
+        confusedSet: Set<String>,
+        preparedCross: List<PreparedDistractorEntry>,
+        preparedCrossByPos: Map<String, List<PreparedDistractorEntry>>?,
+        forLookalike: Boolean,
+        maxWindow: Int = 80
+    ): List<PreparedDistractorEntry> {
+        if (preparedCross.isEmpty()) return emptyList()
+        val singleCross = preparedCross.filter { !it.isPhrase }
+        if (singleCross.size <= maxWindow) return singleCross
+
+        val out = ArrayList<PreparedDistractorEntry>(maxWindow)
+        val seen = HashSet<String>(maxWindow * 2)
+
+        fun tryAdd(e: PreparedDistractorEntry): Boolean {
+            if (out.size >= maxWindow) return false
+            if (e.isPhrase || e.wordLower == targetLower || !seen.add(e.wordLower)) return false
+            out.add(e)
+            return true
+        }
+
+        // 1. 历史混淆词永远优先入选
+        if (confusedSet.isNotEmpty()) {
+            for (e in singleCross) {
+                if (out.size >= maxWindow) break
+                if (e.wordLower in confusedSet) tryAdd(e)
+            }
+        }
+
+        if (forLookalike) {
+            // 2. 汉译英形近词：廉价字符过滤（首字母相同且长度差 <= 2，或同 2 字母前缀），最多取 60 个
+            val targetFirst = targetLower[0]
+            val targetP2 = if (targetLower.length >= 2) targetLower.substring(0, 2) else targetLower
+            val targetLen = targetLower.length
+            val charCap = minOf(60, maxWindow)
+            for (e in singleCross) {
+                if (out.size >= charCap) break
+                val wl = e.wordLower
+                if (wl.isEmpty()) continue
+                val sameFirstClose = wl[0] == targetFirst && abs(wl.length - targetLen) <= 2
+                val sameP2 = wl.length >= 2 && wl.startsWith(targetP2)
+                if (sameFirstClose || sameP2) {
+                    tryAdd(e)
+                }
+            }
+        } else {
+            // 2. 英译汉：优先从同词性桶随机偏移截取最多 56 个
+            val samePosBucket = if (targetPosBucket.isNotEmpty()) {
+                preparedCrossByPos?.get(targetPosBucket).orEmpty()
+            } else {
+                emptyList()
+            }
+            if (samePosBucket.isNotEmpty()) {
+                val posQuota = minOf(56, maxWindow - out.size)
+                val startIdx = Random.nextInt(samePosBucket.size)
+                var added = 0
+                for (offset in samePosBucket.indices) {
+                    if (added >= posQuota || out.size >= maxWindow) break
+                    if (tryAdd(samePosBucket[(startIdx + offset) % samePosBucket.size])) {
+                        added++
+                    }
+                }
+            }
+        }
+
+        // 3. 剩余名额从总池按随机起点补足到 maxWindow
+        if (out.size < maxWindow) {
+            val startIdx = Random.nextInt(singleCross.size)
+            for (offset in singleCross.indices) {
+                if (out.size >= maxWindow) break
+                tryAdd(singleCross[(startIdx + offset) % singleCross.size])
+            }
+        }
+        return out
     }
 
     private fun <T> pickOneWeightedFromTopK(
@@ -831,7 +1043,7 @@ object DualTrackQuizEngine {
         val senses = hashSetOf<String>()
         stripped.split('；', ';', '，', ',', '、', '/', '\n', '|', '…', '·').forEach { raw ->
             var token = raw.trim()
-                .replace(Regex("""\s+"""), "")
+                .replace(WHITESPACE_COLLAPSE_REGEX, "")
                 .trim('.', '。', ':', '：', '~', '～', '-', '—')
             if (token.length >= 3 && (token.endsWith("的") || token.endsWith("地") || token.endsWith("得"))) {
                 token = token.dropLast(1)
@@ -961,157 +1173,165 @@ object DualTrackQuizEngine {
         val targetLower = target.word.trim().lowercase(Locale.US)
         val isPhrase = targetLower.contains(" ")
         val confusedSet = confusionHistory[targetLower].orEmpty()
+        val targetEntry = prepareEntry(target)
 
         fun scoreWithCooldown(candWordLower: String, baseScore: Double): Double {
             val usedPenalty = (sessionTracker?.getUsedCount(candWordLower) ?: 0) * 25.0
             return baseScore - usedPenalty
         }
 
-        val picked = mutableListOf<WordItem>()
-        val pickedWords = mutableSetOf<String>()
+        val pickedEntries = mutableListOf<PreparedDistractorEntry>()
+        val pickedWords = HashSet<String>()
         var needPosDisambiguation = false
 
-        fun isStrictValid(c: WordItem): Boolean {
-            val wl = c.word.trim().lowercase(Locale.US)
-            if (wl in pickedWords) return false
-            if (hasMeaningConflict(c, target)) return false
-            if (picked.any { hasMeaningConflict(c, it) }) return false
+        fun isStrictValid(c: PreparedDistractorEntry): Boolean {
+            if (c.wordLower in pickedWords) return false
+            if (targetEntry != null && hasPreparedMeaningConflict(c, targetEntry)) return false
+            if (pickedEntries.any { hasPreparedMeaningConflict(c, it) }) return false
             return true
         }
 
-        if (isPhrase) {
-            val rawPhraseSource = ((pools?.primaryBookWords ?: pool) + pools?.crossBookWords.orEmpty())
+        val primaryPrepared = pools?.preparedPrimary ?: (pools?.primaryBookWords ?: pool)
+            .asSequence()
+            .filter { it.id != target.id }
+            .distinctBy { it.word.trim().lowercase(Locale.US) }
+            .mapNotNull { prepareEntry(it) }
+            .toList()
+
+        val crossPreparedAll = pools?.preparedCross ?: run {
+            val pKeys = primaryPrepared.mapTo(HashSet()) { it.wordLower }.apply { add(targetLower) }
+            pools?.crossBookWords.orEmpty()
                 .asSequence()
                 .filter {
                     val wl = it.word.trim().lowercase(Locale.US)
-                    it.id != target.id && wl.isNotBlank() && wl != targetLower && wl.contains(" ")
+                    it.id != target.id && wl.isNotEmpty() && wl !in pKeys
                 }
                 .distinctBy { it.word.trim().lowercase(Locale.US) }
+                .mapNotNull { prepareEntry(it) }
                 .toList()
+        }
+
+        if (isPhrase) {
+            val phraseBase = (primaryPrepared + crossPreparedAll)
+                .filter { it.isPhrase && it.wordLower != targetLower && it.item.id != target.id }
+                .distinctBy { it.wordLower }
+                .map { e -> e to scorePhrasePair(targetLower, e.wordLower, confusedSet) }
 
             fun fillPhrases(allowHardSkip: Boolean) {
-                while (picked.size < count) {
-                    val scored = rawPhraseSource
-                        .filter { c ->
-                            val wl = c.word.trim().lowercase(Locale.US)
-                            (allowHardSkip || !(sessionTracker?.isInHardSkipWindow(wl) == true)) && isStrictValid(c)
+                while (pickedEntries.size < count) {
+                    val scored = phraseBase
+                        .filter { (e, _) ->
+                            (allowHardSkip || !(sessionTracker?.isInHardSkipWindow(e.wordLower) == true)) && isStrictValid(e)
                         }
-                        .map { c ->
-                            val wl = c.word.trim().lowercase(Locale.US)
-                            c to scoreWithCooldown(wl, scorePhrasePair(targetLower, wl, confusedSet))
-                        }
+                        .map { (e, base) -> e to scoreWithCooldown(e.wordLower, base) }
                         .sortedByDescending { it.second }
                     val chosen = pickOneWeightedFromTopK(scored, topK = 8) ?: break
-                    pickedWords.add(chosen.word.trim().lowercase(Locale.US))
-                    picked.add(chosen)
+                    pickedWords.add(chosen.wordLower)
+                    pickedEntries.add(chosen)
                 }
             }
             fillPhrases(allowHardSkip = false)
-            if (picked.size < count) fillPhrases(allowHardSkip = true)
-            sessionTracker?.recordQuestionDistractors(picked.map { it.word })
-            return picked to false
+            if (pickedEntries.size < count) fillPhrases(allowHardSkip = true)
+            val resultWords = pickedEntries.map { it.item }
+            sessionTracker?.recordQuestionDistractors(resultWords.map { it.word })
+            return resultWords to false
         }
 
-        val tier1Pool = (pools?.primaryBookWords ?: pool).asSequence()
-            .filter {
-                val wl = it.word.trim().lowercase(Locale.US)
-                it.id != target.id && wl.isNotBlank() && wl != targetLower && !wl.contains(" ")
-            }
-            .distinctBy { it.word.trim().lowercase(Locale.US) }
-            .toList()
-        val tier1Keys = tier1Pool.mapTo(HashSet()) { it.word.trim().lowercase(Locale.US) }.apply { add(targetLower) }
+        val tier1Pool = primaryPrepared.filter { !it.isPhrase && it.wordLower != targetLower && it.item.id != target.id }
+        val tier1Keys = tier1Pool.mapTo(HashSet()) { it.wordLower }.apply { add(targetLower) }
+        val targetPosBucket = targetEntry?.posBucket.orEmpty()
 
-        val tier2Pool = pools?.crossBookWords.orEmpty().asSequence()
-            .filter {
-                val wl = it.word.trim().lowercase(Locale.US)
-                it.id != target.id && wl.isNotBlank() && wl !in tier1Keys && !wl.contains(" ")
-            }
-            .distinctBy { it.word.trim().lowercase(Locale.US) }
-            .toList()
-        val tier2Keys = tier2Pool.mapTo(HashSet()) { it.word.trim().lowercase(Locale.US) }
+        val tier2Window = sampleTier2Window(
+            targetLower = targetLower,
+            targetPosBucket = targetPosBucket,
+            confusedSet = confusedSet,
+            preparedCross = crossPreparedAll,
+            preparedCrossByPos = pools?.preparedCrossByPos,
+            forLookalike = true,
+            maxWindow = 80
+        ).filter { it.wordLower !in tier1Keys }
+        val allCrossKeys = crossPreparedAll.mapTo(HashSet()) { it.wordLower }
 
-        val targetPosBucket = extractPosBucket(formatDisplayMeaning(target), target.word)
         var tier3Fetched = false
-        var tier3Pool: List<WordItem> = emptyList()
-        fun ensureTier3Fetched() {
-            if (tier3Fetched || pools?.enableDbTier3 != true) return
-            tier3Fetched = true
-            val excludeSet = HashSet<String>(tier1Keys.size + tier2Keys.size + 1).apply {
-                addAll(tier1Keys)
-                addAll(tier2Keys)
-            }
-            tier3Pool = fetchDbTier3WordItems(
-                targetWord = targetLower,
-                targetPosBucket = targetPosBucket,
-                forLookalike = true,
-                excludeLowerSet = excludeSet,
-                limit = 36
-            )
-        }
+        var tier3Scored: List<Pair<PreparedDistractorEntry, Double>> = emptyList()
 
-        val strongLocalCount = (tier1Pool + tier2Pool).count {
-            levenshtein(targetLower, it.word.trim().lowercase(Locale.US)) <= 2
-        }
-        if (pools?.enableDbTier3 == true && (tier1Pool.size + tier2Pool.size < 150 || strongLocalCount < 4)) {
-            ensureTier3Fetched()
-        }
-
-        fun baseLookalikeScore(c: WordItem): Double {
-            val wl = c.word.trim().lowercase(Locale.US)
+        fun baseLookalikeScore(wl: String): Double {
             val confBonus = if (wl in confusedSet) 45.0 else 0.0
             val familyBonus = if (isSameWordFamily(targetLower, wl)) 25.0 else 0.0
             val closeLenBonus = if (abs(wl.length - targetLower.length) <= 2) 10.0 else 0.0
             return confBonus + familyBonus + closeLenBonus + similarityScore(targetLower, wl)
         }
 
+        fun ensureTier3Fetched() {
+            if (tier3Fetched || pools?.enableDbTier3 != true) return
+            tier3Fetched = true
+            val excludeSet = HashSet<String>(tier1Keys.size + allCrossKeys.size + 1).apply {
+                addAll(tier1Keys)
+                addAll(allCrossKeys)
+            }
+            tier3Scored = fetchDbTier3WordItems(
+                targetWord = targetLower,
+                targetPosBucket = targetPosBucket,
+                forLookalike = true,
+                excludeLowerSet = excludeSet,
+                limit = 36
+            ).mapNotNull { prepareEntry(it) }
+                .filter { !it.isPhrase && it.wordLower !in excludeSet }
+                .map { e -> e to baseLookalikeScore(e.wordLower) }
+        }
+
+        val tier1Scored = tier1Pool.map { e -> e to baseLookalikeScore(e.wordLower) }
+        val tier2Scored = tier2Window.map { e -> e to baseLookalikeScore(e.wordLower) }
+
+        val strongLocalCount = tier1Pool.count { levenshtein(targetLower, it.wordLower) <= 2 } +
+            tier2Window.count { levenshtein(targetLower, it.wordLower) <= 2 }
+        if (pools?.enableDbTier3 == true && (tier1Pool.size + crossPreparedAll.size < 150 || strongLocalCount < 4)) {
+            ensureTier3Fetched()
+        }
+
         // 席位 1（可选保底）：历史混淆词确定性占位 1 席（优先非硬冷却词）
         var tier1Used = 0
-        if (confusedSet.isNotEmpty() && picked.size < count) {
-            val confCandidates = (tier1Pool + tier2Pool).filter {
-                val wl = it.word.trim().lowercase(Locale.US)
-                wl in confusedSet && isStrictValid(it)
+        if (confusedSet.isNotEmpty() && pickedEntries.size < count) {
+            val confCandidates = (tier1Scored + tier2Scored).filter { (e, _) ->
+                e.wordLower in confusedSet && isStrictValid(e)
             }
-            val preferred = confCandidates.filterNot {
-                sessionTracker?.isInHardSkipWindow(it.word.trim().lowercase(Locale.US)) == true
+            val preferred = confCandidates.filterNot { (e, _) ->
+                sessionTracker?.isInHardSkipWindow(e.wordLower) == true
             }.ifEmpty { confCandidates }
-            val bestConf = preferred.maxByOrNull {
-                val wl = it.word.trim().lowercase(Locale.US)
-                scoreWithCooldown(wl, baseLookalikeScore(it))
-            }
+            val bestConf = preferred.maxByOrNull { (e, base) -> scoreWithCooldown(e.wordLower, base) }?.first
             if (bestConf != null) {
-                val wl = bestConf.word.trim().lowercase(Locale.US)
-                pickedWords.add(wl)
-                picked.add(bestConf)
-                if (wl in tier1Keys) tier1Used++
+                pickedWords.add(bestConf.wordLower)
+                pickedEntries.add(bestConf)
+                if (bestConf.wordLower in tier1Keys) tier1Used++
             }
         }
 
-        val hasExternalPool = tier2Pool.isNotEmpty() || tier3Pool.isNotEmpty() || pools?.enableDbTier3 == true
-        val tier1HasStrong = tier1Pool.any { levenshtein(targetLower, it.word.trim().lowercase(Locale.US)) <= 2 } ||
-            picked.any { it.word.trim().lowercase(Locale.US) in confusedSet }
+        val hasExternalPool = tier2Scored.isNotEmpty() || tier3Scored.isNotEmpty() || pools?.enableDbTier3 == true
+        val tier1HasStrong = tier1Pool.any { levenshtein(targetLower, it.wordLower) <= 2 } ||
+            pickedEntries.any { it.wordLower in confusedSet }
         val tier1Cap = when {
             !hasExternalPool -> count
             tier1HasStrong -> minOf(2, count)
             else -> minOf(1, count)
         }
 
-        fun pickWeightedFromTier(source: List<WordItem>, maxAdd: Int, allowHardSkip: Boolean, trackTier1: Boolean = false) {
+        fun pickWeightedFromTier(
+            source: List<Pair<PreparedDistractorEntry, Double>>,
+            maxAdd: Int,
+            allowHardSkip: Boolean,
+            trackTier1: Boolean = false
+        ) {
             var added = 0
-            while (picked.size < count && added < maxAdd) {
+            while (pickedEntries.size < count && added < maxAdd) {
                 val scored = source
-                    .filter { c ->
-                        val wl = c.word.trim().lowercase(Locale.US)
-                        (allowHardSkip || !(sessionTracker?.isInHardSkipWindow(wl) == true)) && isStrictValid(c)
+                    .filter { (e, _) ->
+                        (allowHardSkip || !(sessionTracker?.isInHardSkipWindow(e.wordLower) == true)) && isStrictValid(e)
                     }
-                    .map { c ->
-                        val wl = c.word.trim().lowercase(Locale.US)
-                        c to scoreWithCooldown(wl, baseLookalikeScore(c))
-                    }
+                    .map { (e, base) -> e to scoreWithCooldown(e.wordLower, base) }
                     .sortedByDescending { it.second }
                 val chosen = pickOneWeightedFromTopK(scored, topK = 8) ?: break
-                val wl = chosen.word.trim().lowercase(Locale.US)
-                pickedWords.add(wl)
-                picked.add(chosen)
+                pickedWords.add(chosen.wordLower)
+                pickedEntries.add(chosen)
                 added++
                 if (trackTier1) tier1Used++
             }
@@ -1119,63 +1339,51 @@ object DualTrackQuizEngine {
 
         // 1. 第 1 池剩余配额（非硬冷却 + Top-8 加权随机）
         if (tier1Cap > tier1Used) {
-            pickWeightedFromTier(tier1Pool, maxAdd = tier1Cap - tier1Used, allowHardSkip = false, trackTier1 = true)
+            pickWeightedFromTier(tier1Scored, maxAdd = tier1Cap - tier1Used, allowHardSkip = false, trackTier1 = true)
         }
-        // 2. 第 2 池（其他词书 + 历史已学词）
-        if (picked.size < count) {
-            pickWeightedFromTier(tier2Pool, maxAdd = count - picked.size, allowHardSkip = false)
+        // 2. 第 2 池（限窗 ≤ 80，零全量 DP）
+        if (pickedEntries.size < count) {
+            pickWeightedFromTier(tier2Scored, maxAdd = count - pickedEntries.size, allowHardSkip = false)
         }
         // 3. 第 3 池（DB 高频大纲子集按需补刀）
-        if (picked.size < count) {
+        if (pickedEntries.size < count) {
             ensureTier3Fetched()
-            pickWeightedFromTier(tier3Pool, maxAdd = count - picked.size, allowHardSkip = false)
+            pickWeightedFromTier(tier3Scored, maxAdd = count - pickedEntries.size, allowHardSkip = false)
         }
         // 4. 兜底 A：放开第 1 池上限（仍尽量跳过硬冷却词）
-        if (picked.size < count) {
-            pickWeightedFromTier(tier1Pool, maxAdd = count - picked.size, allowHardSkip = false, trackTier1 = true)
+        if (pickedEntries.size < count) {
+            pickWeightedFromTier(tier1Scored, maxAdd = count - pickedEntries.size, allowHardSkip = false, trackTier1 = true)
         }
         // 5. 兜底 B：放开最近 3 题硬冷却窗口（优先外部池再第 1 池）
-        if (picked.size < count) {
-            pickWeightedFromTier(tier2Pool, maxAdd = count - picked.size, allowHardSkip = true)
+        if (pickedEntries.size < count) {
+            pickWeightedFromTier(tier2Scored, maxAdd = count - pickedEntries.size, allowHardSkip = true)
         }
-        if (picked.size < count) {
-            pickWeightedFromTier(tier3Pool, maxAdd = count - picked.size, allowHardSkip = true)
+        if (pickedEntries.size < count) {
+            pickWeightedFromTier(tier3Scored, maxAdd = count - pickedEntries.size, allowHardSkip = true)
         }
-        if (picked.size < count) {
-            pickWeightedFromTier(tier1Pool, maxAdd = count - picked.size, allowHardSkip = true, trackTier1 = true)
+        if (pickedEntries.size < count) {
+            pickWeightedFromTier(tier1Scored, maxAdd = count - pickedEntries.size, allowHardSkip = true, trackTier1 = true)
         }
 
         // 第二优先级兜底（极小词库）：仅允许补充「词性明确不同」的词，绝不选入同词性同义词，并标记开启词性消歧
-        if (picked.size < count) {
-            val allSingleFallback = (tier1Pool + tier2Pool + tier3Pool)
-                .filter { it.word.trim().lowercase(Locale.US) !in pickedWords }
-                .sortedByDescending {
-                    val wl = it.word.trim().lowercase(Locale.US)
-                    scoreWithCooldown(wl, similarityScore(targetLower, wl))
-                }
-            for (c in allSingleFallback) {
-                if (picked.size >= count) break
-                val wl = c.word.trim().lowercase(Locale.US)
-                if (!hasDistinctPosForDisambiguation(c, target)) continue
-                if (picked.any { hasMeaningConflict(c, it) && !hasDistinctPosForDisambiguation(c, it) }) continue
-                pickedWords.add(wl)
-                picked.add(c)
+        if (pickedEntries.size < count && targetEntry != null) {
+            val allSingleFallback = (tier1Scored + tier2Scored + tier3Scored)
+                .filter { (e, _) -> e.wordLower !in pickedWords }
+                .sortedByDescending { (e, base) -> scoreWithCooldown(e.wordLower, base) }
+            for ((e, _) in allSingleFallback) {
+                if (pickedEntries.size >= count) break
+                if (!hasPreparedDistinctPos(e, targetEntry)) continue
+                if (pickedEntries.any { hasPreparedMeaningConflict(e, it) && !hasPreparedDistinctPos(e, it) }) continue
+                pickedWords.add(e.wordLower)
+                pickedEntries.add(e)
                 needPosDisambiguation = true
             }
         }
 
-        sessionTracker?.recordQuestionDistractors(picked.map { it.word })
-        return picked to needPosDisambiguation
+        val resultWords = pickedEntries.map { it.item }
+        sessionTracker?.recordQuestionDistractors(resultWords.map { it.word })
+        return resultWords to needPosDisambiguation
     }
-
-    private data class MeaningCandidate(
-        val item: WordItem,
-        val wordLower: String,
-        val compactDisp: String,
-        val fullDisp: String,
-        val posBucket: String,
-        val samePos: Boolean
-    )
 
     private fun getSmartMeaningDistractors(
         target: WordItem,
@@ -1191,85 +1399,112 @@ object DualTrackQuizEngine {
         val targetLower = target.word.trim().lowercase(Locale.US)
         val isPhrase = targetLower.contains(" ")
         val confusedSet = confusionHistory[targetLower].orEmpty()
+        val targetEntry = prepareEntry(target)
+        val targetCoreSenses = targetEntry?.coreSenses ?: extractCoreChineseSensesFromText(targetFullQuizMeaning)
+        val targetCjkChars = targetEntry?.cjkChars ?: extractCjkChars(targetFullQuizMeaning)
 
-        fun mapCandidate(cand: WordItem): MeaningCandidate? {
-            val cw = cand.word.trim().lowercase(Locale.US)
-            if (cw.isEmpty() || cw == targetLower || (cw.contains(" ") != isPhrase)) return null
-            val fullQuiz = formatQuizMeaning(cand)
-            if (fullQuiz.isBlank()) return null
-            val compactDisp = formatCompactQuizMeaning(fullQuiz)
-            if (compactDisp.isBlank()) return null
-            val fullDisp = formatDisplayMeaning(cand)
-            val candBucket = extractPosBucket(fullDisp, cand.word)
-            val samePos = targetPosBucket.isNotEmpty() && candBucket == targetPosBucket
-            return MeaningCandidate(cand, cw, compactDisp, fullQuiz, candBucket, samePos)
+        fun isMeaningOverlapFast(entry: PreparedDistractorEntry): Boolean {
+            if (entry.compactDisp == targetMeaningDisplay || entry.fullQuiz == targetFullQuizMeaning) return true
+            if (targetEntry != null && hasPreparedMeaningConflict(entry, targetEntry)) return true
+            if (targetCoreSenses.isNotEmpty() && entry.coreSenses.isNotEmpty()) {
+                for (s in entry.coreSenses) {
+                    if (s in targetCoreSenses) return true
+                }
+                for (s in entry.coreSenses) {
+                    if (s.length < 2) continue
+                    for (ts in targetCoreSenses) {
+                        if (ts.length < 2) continue
+                        if (abs(s.length - ts.length) <= 2 && (s.contains(ts) || ts.contains(s))) return true
+                    }
+                }
+            }
+            val maxSize = maxOf(targetCjkChars.size, entry.cjkChars.size)
+            if (maxSize >= 3) {
+                val common = entry.cjkChars.count { it in targetCjkChars }
+                if (common >= 2 && common.toFloat() / maxSize.toFloat() >= 0.6f) return true
+            }
+            return false
         }
 
-        fun isStrictAgainstTarget(mc: MeaningCandidate): Boolean {
-            return mc.compactDisp != targetMeaningDisplay &&
-                mc.fullDisp != targetFullQuizMeaning &&
-                !hasMeaningConflict(mc.item, target) &&
-                !areMeaningsOverlapping(mc.compactDisp, targetMeaningDisplay) &&
-                !areMeaningsOverlapping(mc.fullDisp, targetMeaningDisplay) &&
-                !areMeaningsOverlapping(mc.fullDisp, targetFullQuizMeaning)
-        }
-
-        val picked = mutableListOf<Triple<String, WordItem?, String>>() // compactDisp, item, fullDisp
+        val picked = mutableListOf<Pair<PreparedDistractorEntry?, Pair<String, String>>>() // entry?, compactDisp to fullDisp
         val pickedWords = HashSet<String>()
         var needPosDisambiguation = false
 
-        fun conflictsWithPicked(mc: MeaningCandidate): Boolean {
-            return mc.wordLower in pickedWords || picked.any { (pCompact, pItem, pFull) ->
-                pCompact == mc.compactDisp ||
-                    areMeaningsOverlapping(pCompact, mc.compactDisp) ||
-                    areMeaningsOverlapping(pFull, mc.fullDisp) ||
-                    (pItem != null && hasMeaningConflict(mc.item, pItem))
+        fun conflictsWithPicked(entry: PreparedDistractorEntry): Boolean {
+            if (entry.wordLower in pickedWords) return true
+            return picked.any { (pEntry, pair) ->
+                val pCompact = pair.first
+                pCompact == entry.compactDisp ||
+                    (pEntry != null && hasPreparedMeaningConflict(entry, pEntry)) ||
+                    (pEntry == null && areMeaningsOverlapping(pair.second, entry.fullQuiz))
             }
         }
 
-        fun scoreMeaningCand(mc: MeaningCandidate): Double {
-            val posBonus = if (mc.samePos) 35.0 else 0.0
-            val confBonus = if (mc.wordLower in confusedSet) 45.0 else 0.0
-            val familyBonus = if (isSameWordFamily(targetLower, mc.wordLower)) 25.0 else 0.0
-            val lenDiff = abs(mc.compactDisp.length - targetMeaningDisplay.length)
+        fun baseMeaningScore(entry: PreparedDistractorEntry): Double {
+            val samePos = targetPosBucket.isNotEmpty() && entry.posBucket == targetPosBucket
+            val posBonus = if (samePos) 35.0 else 0.0
+            val confBonus = if (entry.wordLower in confusedSet) 45.0 else 0.0
+            val familyBonus = if (isSameWordFamily(targetLower, entry.wordLower)) 25.0 else 0.0
+            val lenDiff = abs(entry.compactDisp.length - targetMeaningDisplay.length)
             val lenBalance = when {
                 lenDiff <= 3 -> 10.0
                 lenDiff > 8 -> -8.0
                 else -> 0.0
             }
-            val usedPenalty = (sessionTracker?.getUsedCount(mc.wordLower) ?: 0) * 25.0
-            return posBonus + confBonus + familyBonus + similarityScore(targetLower, mc.wordLower) + lenBalance - usedPenalty
+            return posBonus + confBonus + familyBonus + similarityScore(targetLower, entry.wordLower) + lenBalance
+        }
+
+        fun scoreWithCooldown(wordLower: String, base: Double): Double {
+            val usedPenalty = (sessionTracker?.getUsedCount(wordLower) ?: 0) * 25.0
+            return base - usedPenalty
+        }
+
+        val primaryPrepared = pools?.preparedPrimary ?: (pools?.primaryBookWords ?: pool)
+            .asSequence()
+            .filter { it.id != target.id }
+            .distinctBy { it.word.trim().lowercase(Locale.US) }
+            .mapNotNull { prepareEntry(it) }
+            .toList()
+
+        val crossPreparedAll = pools?.preparedCross ?: run {
+            val pKeys = primaryPrepared.mapTo(HashSet()) { it.wordLower }.apply { add(targetLower) }
+            pools?.crossBookWords.orEmpty()
+                .asSequence()
+                .filter {
+                    val wl = it.word.trim().lowercase(Locale.US)
+                    it.id != target.id && wl.isNotEmpty() && wl !in pKeys
+                }
+                .distinctBy { it.word.trim().lowercase(Locale.US) }
+                .mapNotNull { prepareEntry(it) }
+                .toList()
         }
 
         if (isPhrase) {
-            val phraseMapped = ((pools?.primaryBookWords ?: pool) + pools?.crossBookWords.orEmpty())
-                .asSequence()
-                .filter { it.id != target.id }
-                .mapNotNull { mapCandidate(it) }
-                .distinctBy { "${it.compactDisp}|${extractPrimaryPosTag(it.item)}" }
-                .filter { isStrictAgainstTarget(it) }
-                .toList()
+            val phraseStrict = (primaryPrepared + crossPreparedAll)
+                .filter { it.isPhrase && it.wordLower != targetLower && it.item.id != target.id }
+                .distinctBy { "${it.compactDisp}|${it.primaryPosTag}" }
+                .filter { !isMeaningOverlapFast(it) }
+                .map { e ->
+                    val lenDiff = abs(e.compactDisp.length - targetMeaningDisplay.length)
+                    val lenBalance = when {
+                        lenDiff <= 3 -> 10.0
+                        lenDiff > 8 -> -8.0
+                        else -> 0.0
+                    }
+                    e to (scorePhrasePair(targetLower, e.wordLower, confusedSet) + lenBalance)
+                }
 
             fun fillPhrase(allowHardSkip: Boolean) {
                 while (picked.size < count) {
-                    val scored = phraseMapped
-                        .filter { mc ->
-                            (allowHardSkip || !(sessionTracker?.isInHardSkipWindow(mc.wordLower) == true)) && !conflictsWithPicked(mc)
+                    val scored = phraseStrict
+                        .filter { (e, _) ->
+                            (allowHardSkip || !(sessionTracker?.isInHardSkipWindow(e.wordLower) == true)) && !conflictsWithPicked(e)
                         }
-                        .map { mc ->
-                            val usedPenalty = (sessionTracker?.getUsedCount(mc.wordLower) ?: 0) * 25.0
-                            val lenDiff = abs(mc.compactDisp.length - targetMeaningDisplay.length)
-                            val lenBalance = when {
-                                lenDiff <= 3 -> 10.0
-                                lenDiff > 8 -> -8.0
-                                else -> 0.0
-                            }
-                            mc to (scorePhrasePair(targetLower, mc.wordLower, confusedSet) + lenBalance - usedPenalty)
-                        }
+                        .map { (e, base) -> e to scoreWithCooldown(e.wordLower, base) }
                         .sortedByDescending { it.second }
                     val chosen = pickOneWeightedFromTopK(scored, topK = 8) ?: break
                     pickedWords.add(chosen.wordLower)
-                    picked.add(Triple(chosen.compactDisp, chosen.item, chosen.fullDisp))
+                    picked.add(chosen to (chosen.compactDisp to chosen.fullQuiz))
                 }
             }
             fillPhrase(allowHardSkip = false)
@@ -1284,91 +1519,87 @@ object DualTrackQuizEngine {
                         !areMeaningsOverlapping(compactFb, targetMeaningDisplay) &&
                         !areMeaningsOverlapping(fullFb, targetFullQuizMeaning) &&
                         picked.none {
-                            it.first == compactFb ||
-                                areMeaningsOverlapping(it.first, compactFb) ||
-                                areMeaningsOverlapping(it.third, fullFb)
+                            it.second.first == compactFb ||
+                                areMeaningsOverlapping(it.second.first, compactFb) ||
+                                areMeaningsOverlapping(it.second.second, fullFb)
                         }
                     ) {
-                        picked.add(Triple(compactFb, null, fullFb))
+                        picked.add(null to (compactFb to fullFb))
                     }
                 }
             }
-            return picked.map { it.first to it.second } to false
+            return picked.map { (e, pair) -> pair.first to e?.item } to false
         }
 
-        val tier1Raw = (pools?.primaryBookWords ?: pool).asSequence()
-            .filter {
-                val cw = it.word.trim().lowercase(Locale.US)
-                it.id != target.id && cw.isNotEmpty() && cw != targetLower && !cw.contains(" ")
-            }
-            .distinctBy { it.word.trim().lowercase(Locale.US) }
-            .toList()
-        val tier1Keys = tier1Raw.mapTo(HashSet()) { it.word.trim().lowercase(Locale.US) }.apply { add(targetLower) }
+        val tier1Single = primaryPrepared
+            .filter { !it.isPhrase && it.wordLower != targetLower && it.item.id != target.id }
+            .distinctBy { "${it.compactDisp}|${it.primaryPosTag}" }
+        val tier1Keys = tier1Single.mapTo(HashSet()) { it.wordLower }.apply { add(targetLower) }
+        val allCrossKeys = crossPreparedAll.mapTo(HashSet()) { it.wordLower }
 
-        val tier2Raw = pools?.crossBookWords.orEmpty().asSequence()
-            .filter {
-                val cw = it.word.trim().lowercase(Locale.US)
-                it.id != target.id && cw.isNotEmpty() && cw !in tier1Keys && !cw.contains(" ")
-            }
-            .distinctBy { it.word.trim().lowercase(Locale.US) }
-            .toList()
-        val tier2Keys = tier2Raw.mapTo(HashSet()) { it.word.trim().lowercase(Locale.US) }
+        val tier2Window = sampleTier2Window(
+            targetLower = targetLower,
+            targetPosBucket = targetPosBucket,
+            confusedSet = confusedSet,
+            preparedCross = crossPreparedAll,
+            preparedCrossByPos = pools?.preparedCrossByPos,
+            forLookalike = false,
+            maxWindow = 80
+        )
+            .filter { it.wordLower !in tier1Keys }
+            .distinctBy { "${it.compactDisp}|${it.primaryPosTag}" }
 
-        val tier1Mapped = tier1Raw.mapNotNull { mapCandidate(it) }
-            .distinctBy { "${it.compactDisp}|${extractPrimaryPosTag(it.item)}" }
-        val tier2Mapped = tier2Raw.mapNotNull { mapCandidate(it) }
-            .distinctBy { "${it.compactDisp}|${extractPrimaryPosTag(it.item)}" }
-        val tier1Strict = tier1Mapped.filter { isStrictAgainstTarget(it) }
-        val tier2Strict = tier2Mapped.filter { isStrictAgainstTarget(it) }
+        val tier1StrictScored = tier1Single.filter { !isMeaningOverlapFast(it) }.map { it to baseMeaningScore(it) }
+        val tier2StrictScored = tier2Window.filter { !isMeaningOverlapFast(it) }.map { it to baseMeaningScore(it) }
 
         var tier3Fetched = false
-        var tier3Mapped: List<MeaningCandidate> = emptyList()
-        var tier3Strict: List<MeaningCandidate> = emptyList()
+        var tier3Mapped: List<PreparedDistractorEntry> = emptyList()
+        var tier3StrictScored: List<Pair<PreparedDistractorEntry, Double>> = emptyList()
         fun ensureTier3Fetched() {
             if (tier3Fetched || pools?.enableDbTier3 != true) return
             tier3Fetched = true
-            val excludeSet = HashSet<String>(tier1Keys.size + tier2Keys.size + 1).apply {
+            val excludeSet = HashSet<String>(tier1Keys.size + allCrossKeys.size + 1).apply {
                 addAll(tier1Keys)
-                addAll(tier2Keys)
+                addAll(allCrossKeys)
             }
-            val rawT3 = fetchDbTier3WordItems(
+            tier3Mapped = fetchDbTier3WordItems(
                 targetWord = targetLower,
                 targetPosBucket = targetPosBucket,
                 forLookalike = false,
                 excludeLowerSet = excludeSet,
                 limit = 36
-            )
-            tier3Mapped = rawT3.mapNotNull { mapCandidate(it) }
-                .distinctBy { "${it.compactDisp}|${extractPrimaryPosTag(it.item)}" }
-            tier3Strict = tier3Mapped.filter { isStrictAgainstTarget(it) }
+            ).mapNotNull { prepareEntry(it) }
+                .filter { !it.isPhrase && it.wordLower !in excludeSet }
+                .distinctBy { "${it.compactDisp}|${it.primaryPosTag}" }
+            tier3StrictScored = tier3Mapped.filter { !isMeaningOverlapFast(it) }.map { it to baseMeaningScore(it) }
         }
 
-        if (pools?.enableDbTier3 == true && (tier1Raw.size + tier2Raw.size < 150)) {
+        if (pools?.enableDbTier3 == true && (tier1Single.size + crossPreparedAll.size < 150)) {
             ensureTier3Fetched()
         }
 
         // 历史混淆词最多确定保底占 1 席（优先非硬冷却）
         var tier1Used = 0
         if (confusedSet.isNotEmpty() && picked.size < count) {
-            val confCandidates = (tier1Strict + tier2Strict).filter {
-                it.wordLower in confusedSet && !conflictsWithPicked(it)
+            val confCandidates = (tier1StrictScored + tier2StrictScored).filter { (e, _) ->
+                e.wordLower in confusedSet && !conflictsWithPicked(e)
             }
-            val preferred = confCandidates.filterNot {
-                sessionTracker?.isInHardSkipWindow(it.wordLower) == true
+            val preferred = confCandidates.filterNot { (e, _) ->
+                sessionTracker?.isInHardSkipWindow(e.wordLower) == true
             }.ifEmpty { confCandidates }
-            val bestConf = preferred.maxByOrNull { scoreMeaningCand(it) }
+            val bestConf = preferred.maxByOrNull { (e, base) -> scoreWithCooldown(e.wordLower, base) }?.first
             if (bestConf != null) {
                 pickedWords.add(bestConf.wordLower)
-                picked.add(Triple(bestConf.compactDisp, bestConf.item, bestConf.fullDisp))
+                picked.add(bestConf to (bestConf.compactDisp to bestConf.fullQuiz))
                 if (bestConf.wordLower in tier1Keys) tier1Used++
             }
         }
 
-        val hasExternalPool = tier2Strict.isNotEmpty() || tier3Strict.isNotEmpty() || pools?.enableDbTier3 == true
+        val hasExternalPool = tier2StrictScored.isNotEmpty() || tier3StrictScored.isNotEmpty() || pools?.enableDbTier3 == true
         val tier1Cap = if (hasExternalPool) minOf(2, count) else count
 
         fun pickWeightedMeaningFromTier(
-            source: List<MeaningCandidate>,
+            source: List<Pair<PreparedDistractorEntry, Double>>,
             maxAdd: Int,
             allowHardSkip: Boolean,
             trackTier1: Boolean = false
@@ -1376,14 +1607,14 @@ object DualTrackQuizEngine {
             var added = 0
             while (picked.size < count && added < maxAdd) {
                 val scored = source
-                    .filter { mc ->
-                        (allowHardSkip || !(sessionTracker?.isInHardSkipWindow(mc.wordLower) == true)) && !conflictsWithPicked(mc)
+                    .filter { (e, _) ->
+                        (allowHardSkip || !(sessionTracker?.isInHardSkipWindow(e.wordLower) == true)) && !conflictsWithPicked(e)
                     }
-                    .map { mc -> mc to scoreMeaningCand(mc) }
+                    .map { (e, base) -> e to scoreWithCooldown(e.wordLower, base) }
                     .sortedByDescending { it.second }
                 val chosen = pickOneWeightedFromTopK(scored, topK = 8) ?: break
                 pickedWords.add(chosen.wordLower)
-                picked.add(Triple(chosen.compactDisp, chosen.item, chosen.fullDisp))
+                picked.add(chosen to (chosen.compactDisp to chosen.fullQuiz))
                 added++
                 if (trackTier1) tier1Used++
             }
@@ -1391,56 +1622,52 @@ object DualTrackQuizEngine {
 
         // 1. 第 1 池（当前词书最多占 2 席，强行留给外部池至少 2 席）
         if (tier1Cap > tier1Used) {
-            pickWeightedMeaningFromTier(tier1Strict, maxAdd = tier1Cap - tier1Used, allowHardSkip = false, trackTier1 = true)
+            pickWeightedMeaningFromTier(tier1StrictScored, maxAdd = tier1Cap - tier1Used, allowHardSkip = false, trackTier1 = true)
         }
-        // 2. 第 2 池（其他已导入词书 + 历史已学词）
+        // 2. 第 2 池（限窗 ≤ 80）
         if (picked.size < count) {
-            pickWeightedMeaningFromTier(tier2Strict, maxAdd = count - picked.size, allowHardSkip = false)
+            pickWeightedMeaningFromTier(tier2StrictScored, maxAdd = count - picked.size, allowHardSkip = false)
         }
         // 3. 第 3 池（DB 高频大纲子集按需补刀）
         if (picked.size < count) {
             ensureTier3Fetched()
-            pickWeightedMeaningFromTier(tier3Strict, maxAdd = count - picked.size, allowHardSkip = false)
+            pickWeightedMeaningFromTier(tier3StrictScored, maxAdd = count - picked.size, allowHardSkip = false)
         }
         // 4. 兜底 A：放开第 1 池上限（仍尽量跳过硬冷却词）
         if (picked.size < count) {
-            pickWeightedMeaningFromTier(tier1Strict, maxAdd = count - picked.size, allowHardSkip = false, trackTier1 = true)
+            pickWeightedMeaningFromTier(tier1StrictScored, maxAdd = count - picked.size, allowHardSkip = false, trackTier1 = true)
         }
         // 5. 兜底 B：放开最近 3 题硬冷却窗口（优先外部池再第 1 池）
         if (picked.size < count) {
-            pickWeightedMeaningFromTier(tier2Strict, maxAdd = count - picked.size, allowHardSkip = true)
+            pickWeightedMeaningFromTier(tier2StrictScored, maxAdd = count - picked.size, allowHardSkip = true)
         }
         if (picked.size < count) {
-            pickWeightedMeaningFromTier(tier3Strict, maxAdd = count - picked.size, allowHardSkip = true)
+            pickWeightedMeaningFromTier(tier3StrictScored, maxAdd = count - picked.size, allowHardSkip = true)
         }
         if (picked.size < count) {
-            pickWeightedMeaningFromTier(tier1Strict, maxAdd = count - picked.size, allowHardSkip = true, trackTier1 = true)
+            pickWeightedMeaningFromTier(tier1StrictScored, maxAdd = count - picked.size, allowHardSkip = true, trackTier1 = true)
         }
 
         // 第二优先级（极小词库兜底）：仅允许补充「词性明确不同」的词并开启条件词性提示，绝不放同词性同义词
-        if (picked.size < count) {
-            val posDisambigCandidates = (tier1Mapped + tier2Mapped + tier3Mapped)
+        if (picked.size < count && targetEntry != null) {
+            val posDisambigCandidates = (tier1Single + tier2Window + tier3Mapped)
                 .filter { it.wordLower !in pickedWords }
-                .sortedByDescending { scoreMeaningCand(it) }
-            for (mc in posDisambigCandidates) {
+                .map { it to scoreWithCooldown(it.wordLower, baseMeaningScore(it)) }
+                .sortedByDescending { it.second }
+            for ((e, _) in posDisambigCandidates) {
                 if (picked.size >= count) break
-                if (!hasDistinctPosForDisambiguation(mc.item, target)) continue
-                val badDup = picked.any { (pCompact, pItem, pFull) ->
-                    if (pItem != null) {
-                        (pCompact == mc.compactDisp ||
-                            areMeaningsOverlapping(pCompact, mc.compactDisp) ||
-                            areMeaningsOverlapping(pFull, mc.fullDisp) ||
-                            hasMeaningConflict(mc.item, pItem)) &&
-                            !hasDistinctPosForDisambiguation(mc.item, pItem)
+                if (!hasPreparedDistinctPos(e, targetEntry)) continue
+                val badDup = picked.any { (pEntry, pair) ->
+                    if (pEntry != null) {
+                        (pair.first == e.compactDisp || hasPreparedMeaningConflict(e, pEntry)) &&
+                            !hasPreparedDistinctPos(e, pEntry)
                     } else {
-                        pCompact == mc.compactDisp ||
-                            areMeaningsOverlapping(pCompact, mc.compactDisp) ||
-                            areMeaningsOverlapping(pFull, mc.fullDisp)
+                        pair.first == e.compactDisp || areMeaningsOverlapping(pair.second, e.fullQuiz)
                     }
                 }
                 if (!badDup) {
-                    pickedWords.add(mc.wordLower)
-                    picked.add(Triple(mc.compactDisp, mc.item, mc.fullDisp))
+                    pickedWords.add(e.wordLower)
+                    picked.add(e to (e.compactDisp to e.fullQuiz))
                     needPosDisambiguation = true
                 }
             }
@@ -1456,17 +1683,17 @@ object DualTrackQuizEngine {
                     !areMeaningsOverlapping(compactFb, targetMeaningDisplay) &&
                     !areMeaningsOverlapping(fullFb, targetFullQuizMeaning) &&
                     picked.none {
-                        it.first == compactFb ||
-                            areMeaningsOverlapping(it.first, compactFb) ||
-                            areMeaningsOverlapping(it.third, fullFb)
+                        it.second.first == compactFb ||
+                            areMeaningsOverlapping(it.second.first, compactFb) ||
+                            areMeaningsOverlapping(it.second.second, fullFb)
                     }
                 ) {
-                    picked.add(Triple(compactFb, null, fullFb))
+                    picked.add(null to (compactFb to fullFb))
                 }
             }
         }
 
-        return picked.map { it.first to it.second } to needPosDisambiguation
+        return picked.map { (e, pair) -> pair.first to e?.item } to needPosDisambiguation
     }
 
     fun inflectWordOffline(word: String, pos: String): Pair<String, Boolean> {

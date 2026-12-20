@@ -56,6 +56,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -277,6 +278,7 @@ internal data class DualTrackStudySnapshot(
     val allWords: List<WordItem> = emptyList(),
     val globalReadingWords: List<WordItem> = emptyList(),
     val crossBookWords: List<WordItem> = emptyList(),
+    val preparedPools: QuizDistractorPools? = null,
     val timestampMs: Long = System.currentTimeMillis()
 )
 
@@ -289,6 +291,9 @@ internal object DualTrackStudySnapshotCache {
     @Volatile
     private var lastCrossBookWords: List<WordItem> = emptyList()
 
+    @Volatile
+    private var lastPreparedPools: QuizDistractorPools? = null
+
     fun get(wordbookId: String?): DualTrackStudySnapshot? {
         if (!wordbookId.isNullOrBlank()) {
             cachedByBookId[wordbookId]?.let { return it }
@@ -300,7 +305,8 @@ internal object DualTrackStudySnapshotCache {
                 wordbookId = wordbookId.orEmpty(),
                 allWords = emptyList(),
                 globalReadingWords = fallbackGlobal,
-                crossBookWords = fallbackCross
+                crossBookWords = fallbackCross,
+                preparedPools = lastPreparedPools
             )
         } else {
             null
@@ -311,13 +317,15 @@ internal object DualTrackStudySnapshotCache {
         wordbookId: String,
         allWords: List<WordItem>,
         globalReadingWords: List<WordItem>,
-        crossBookWords: List<WordItem> = lastCrossBookWords
+        crossBookWords: List<WordItem> = lastCrossBookWords,
+        preparedPools: QuizDistractorPools? = cachedByBookId[wordbookId]?.preparedPools ?: lastPreparedPools
     ) {
         val snap = DualTrackStudySnapshot(
             wordbookId = wordbookId,
             allWords = allWords,
             globalReadingWords = globalReadingWords,
             crossBookWords = crossBookWords,
+            preparedPools = preparedPools,
             timestampMs = System.currentTimeMillis()
         )
         if (wordbookId.isNotBlank()) {
@@ -325,13 +333,16 @@ internal object DualTrackStudySnapshotCache {
         }
         lastGlobalReadingWords = globalReadingWords
         lastCrossBookWords = crossBookWords
+        if (preparedPools != null) lastPreparedPools = preparedPools
     }
 
     fun updateBookWordsOnly(wordbookId: String, allWords: List<WordItem>) {
         if (wordbookId.isBlank()) return
-        val existingGlobal = cachedByBookId[wordbookId]?.globalReadingWords ?: lastGlobalReadingWords
-        val existingCross = cachedByBookId[wordbookId]?.crossBookWords ?: lastCrossBookWords
-        update(wordbookId, allWords, existingGlobal, existingCross)
+        val existing = cachedByBookId[wordbookId]
+        val existingGlobal = existing?.globalReadingWords ?: lastGlobalReadingWords
+        val existingCross = existing?.crossBookWords ?: lastCrossBookWords
+        val existingPrepared = existing?.preparedPools ?: lastPreparedPools
+        update(wordbookId, allWords, existingGlobal, existingCross, existingPrepared)
     }
 
     suspend fun warmUp(repository: WordbookRepository): DualTrackStudySnapshot =
@@ -349,11 +360,21 @@ internal object DualTrackStudySnapshotCache {
                 }
                 Triple(curDeferred.await(), globalDeferred.await(), crossDeferred.await())
             }
+            val preparedPools = withContext(Dispatchers.Default) {
+                val mergedTier2 = (crossWords + globalR)
+                    .distinctBy { it.word.trim().lowercase(Locale.US) }
+                DualTrackQuizEngine.prepareDistractorPools(
+                    primaryBookWords = bookWords,
+                    crossBookWords = mergedTier2,
+                    enableDbTier3 = true
+                )
+            }
             val snap = DualTrackStudySnapshot(
                 wordbookId = wbId,
                 allWords = bookWords,
                 globalReadingWords = globalR,
                 crossBookWords = crossWords,
+                preparedPools = preparedPools,
                 timestampMs = System.currentTimeMillis()
             )
             if (wbId.isNotBlank()) {
@@ -361,6 +382,7 @@ internal object DualTrackStudySnapshotCache {
             }
             lastGlobalReadingWords = globalR
             lastCrossBookWords = crossWords
+            lastPreparedPools = preparedPools
             snap
         }
 }
@@ -399,6 +421,7 @@ fun DualTrackStudyScreen(
     var allWords by remember { mutableStateOf(initialSnapshot?.allWords ?: emptyList()) }
     var globalReadingWords by remember { mutableStateOf(initialSnapshot?.globalReadingWords ?: emptyList()) }
     var crossBookPoolWords by remember { mutableStateOf(initialSnapshot?.crossBookWords ?: emptyList()) }
+    var preparedDistractorPools by remember { mutableStateOf(initialSnapshot?.preparedPools) }
     var isLoading by remember { mutableStateOf(initialSnapshot == null) }
     var hasLoadedSnapshot by remember(currentWordbook?.id) {
         mutableStateOf(
@@ -532,10 +555,15 @@ fun DualTrackStudyScreen(
             loadedWordbookId = ""
             allWords = emptyList()
             globalReadingWords = freshGlobal
-            DualTrackStudySnapshotCache.update("", emptyList(), freshGlobal)
+            preparedDistractorPools = null
+            DualTrackStudySnapshotCache.update("", emptyList(), freshGlobal, emptyList(), null)
             hasLoadedSnapshot = true
             isLoading = false
         } else {
+            // 仅在首次加载 / 切换词书 / 回到 HOME 主页时才刷盘，彻底消灭进阅读代刷/答题页时的 4 路 IO 抢锁卡顿
+            if (activePage != ReadingTabPage.HOME && loadedWordbookId == wb.id && hasLoadedSnapshot) {
+                return@LaunchedEffect
+            }
             val hasWarmCacheForBook = loadedWordbookId == wb.id &&
                 (allWords.isNotEmpty() || globalReadingWords.isNotEmpty())
             if (!hasWarmCacheForBook) {
@@ -546,6 +574,9 @@ fun DualTrackStudyScreen(
                         allWords = cached.allWords
                         globalReadingWords = cached.globalReadingWords
                         crossBookPoolWords = cached.crossBookWords
+                        if (cached.preparedPools != null) {
+                            preparedDistractorPools = cached.preparedPools
+                        }
                         loadedWordbookId = wb.id
                         hasLoadedSnapshot = true
                         isLoading = false
@@ -555,7 +586,7 @@ fun DualTrackStudyScreen(
             if (!hasLoadedSnapshot) {
                 isLoading = true
             }
-            // 并发拉取当前词书、全局阅读轨词条、跨书干扰水池与最新全局打回池，全部就绪后再一次性原子提交，彻底消灭“半成品中间帧”
+            // 并发拉取当前词书、全局阅读轨词条、跨书干扰水池与最新全局打回池，随后后台预建轻量索引并原子提交
             val (freshBookWords, freshGlobalWords, freshCrossWords) = coroutineScope {
                 val curDeferred = async(Dispatchers.IO) { repository.getWords(wb.id) }
                 val globalDeferred = async(Dispatchers.IO) { repository.getAllGlobalReadingWords() }
@@ -565,27 +596,36 @@ fun DualTrackStudyScreen(
                 demotedDeferred.await()
                 result
             }
+            val freshPrepared = withContext(Dispatchers.Default) {
+                val mergedTier2 = (freshCrossWords + freshGlobalWords)
+                    .distinctBy { it.word.trim().lowercase(Locale.US) }
+                DualTrackQuizEngine.prepareDistractorPools(
+                    primaryBookWords = freshBookWords,
+                    crossBookWords = mergedTier2,
+                    enableDbTier3 = true
+                )
+            }
             allWords = freshBookWords
             globalReadingWords = freshGlobalWords
             crossBookPoolWords = freshCrossWords
+            preparedDistractorPools = freshPrepared
             loadedWordbookId = wb.id
             nowMs = System.currentTimeMillis()
             hasLoadedSnapshot = true
             isLoading = false
-            DualTrackStudySnapshotCache.update(wb.id, freshBookWords, freshGlobalWords, freshCrossWords)
+            DualTrackStudySnapshotCache.update(wb.id, freshBookWords, freshGlobalWords, freshCrossWords, freshPrepared)
         }
     }
 
     val wbId = currentWordbook?.id ?: ""
-    val distractorPools = remember(allWords, crossBookPoolWords, globalReadingWords) {
-        val mergedTier2 = (crossBookPoolWords + globalReadingWords)
-            .distinctBy { it.word.trim().lowercase(Locale.US) }
+    val fallbackPrimaryPools = remember(allWords) {
         QuizDistractorPools(
             primaryBookWords = allWords,
-            crossBookWords = mergedTier2,
+            crossBookWords = emptyList(),
             enableDbTier3 = true
         )
     }
+    val distractorPools = preparedDistractorPools?.takeIf { loadedWordbookId == wbId } ?: fallbackPrimaryPools
     val allReadingWords = remember(allWords, globalDemotedWords) {
         val bookRead = allWords.filter { DualTrackQuizEngine.effectiveTrack(it) == DualTrackQuizEngine.TRACK_READ }
         val activeDemoted = globalDemotedWords.filter {
@@ -3100,19 +3140,58 @@ private fun Step1EnToCnScreen(
         active = currentWord != null,
         sessionLabel = headerTitle
     )
-    val question = remember(currentWord?.id, cursor, sessionKey) {
-        currentWord?.let {
-            DualTrackQuizEngine.buildStage1Question(
-                target = it,
-                pool = allPoolWords,
-                lastWasNoneTrap = lastWasNoneTrap,
-                confusionHistory = confusionHistory,
-                baseTrapProbability = baseTrapProb,
-                pools = distractorPools,
-                sessionTracker = distractorTracker
-            )
+    val questionCache = remember(sessionKey) { mutableStateMapOf<Int, DualTrackQuestion>() }
+    var currentQuestion by remember(sessionKey, cursor, currentWord?.id) {
+        val cached = questionCache[cursor]
+        mutableStateOf(if (cached != null && cached.target.id == currentWord?.id) cached else null)
+    }
+    LaunchedEffect(sessionKey, cursor, queue.size, distractorPools) {
+        val target = queue.getOrNull(cursor) ?: return@LaunchedEffect
+        val cachedCur = questionCache[cursor]
+        if (cachedCur != null && cachedCur.target.id == target.id) {
+            currentQuestion = cachedCur
+        } else {
+            val built = withContext(Dispatchers.Default) {
+                DualTrackQuizEngine.buildStage1Question(
+                    target = target,
+                    pool = allPoolWords,
+                    lastWasNoneTrap = lastWasNoneTrap,
+                    confusionHistory = confusionHistory,
+                    baseTrapProbability = baseTrapProb,
+                    pools = distractorPools,
+                    sessionTracker = distractorTracker
+                )
+            }
+            questionCache[cursor] = built
+            currentQuestion = built
+        }
+
+        // 静默在后台提前预生成后续 3 题放进缓冲池，切下一题时 0ms 秒显
+        var rollingTrap = questionCache[cursor]?.isNoneTrap ?: lastWasNoneTrap
+        for (ahead in 1..3) {
+            val nextIdx = cursor + ahead
+            val nextWord = queue.getOrNull(nextIdx) ?: break
+            val existing = questionCache[nextIdx]
+            if (existing != null && existing.target.id == nextWord.id) {
+                rollingTrap = existing.isNoneTrap
+                continue
+            }
+            val prebuilt = withContext(Dispatchers.Default) {
+                DualTrackQuizEngine.buildStage1Question(
+                    target = nextWord,
+                    pool = allPoolWords,
+                    lastWasNoneTrap = rollingTrap,
+                    confusionHistory = confusionHistory,
+                    baseTrapProbability = baseTrapProb,
+                    pools = distractorPools,
+                    sessionTracker = distractorTracker
+                )
+            }
+            questionCache[nextIdx] = prebuilt
+            rollingTrap = prebuilt.isNoneTrap
         }
     }
+    val question = currentQuestion
 
     LaunchedEffect(sessionKey, queue.size) {
         if (initialWords.isEmpty()) {
@@ -3338,6 +3417,9 @@ private fun Step1EnToCnScreen(
                     }
                 }
             }
+        } else if (currentWord != null && question == null) {
+            // 后台线程正在准备第 0 题（约 2~5ms），纯净占位防误判完成页
+            Box(modifier = Modifier.weight(1f).fillMaxWidth())
         } else if (currentWord == null || question == null) {
             val nextStage2Words = remember(queue, latestSnapshot, passedBatchIds, failedInBatchIds) {
                 val snapshotById = latestSnapshot.associateBy { it.id }
@@ -4070,17 +4152,49 @@ private fun Step2CnToEnScreen(
         active = currentWord != null,
         sessionLabel = "汉译英"
     )
-    val question = remember(currentWord?.id, cursor, sessionKey) {
-        currentWord?.let {
-            DualTrackQuizEngine.buildStage2Question(
-                target = it,
-                pool = allPoolWords,
-                confusionHistory = confusionHistory,
-                pools = distractorPools,
-                sessionTracker = distractorTracker
-            )
+    val questionCache = remember(sessionKey) { mutableStateMapOf<Int, DualTrackQuestion>() }
+    var currentQuestion by remember(sessionKey, cursor, currentWord?.id) {
+        val cached = questionCache[cursor]
+        mutableStateOf(if (cached != null && cached.target.id == currentWord?.id) cached else null)
+    }
+    LaunchedEffect(sessionKey, cursor, shuffledQueue.size, distractorPools) {
+        val target = shuffledQueue.getOrNull(cursor) ?: return@LaunchedEffect
+        val cachedCur = questionCache[cursor]
+        if (cachedCur != null && cachedCur.target.id == target.id) {
+            currentQuestion = cachedCur
+        } else {
+            val built = withContext(Dispatchers.Default) {
+                DualTrackQuizEngine.buildStage2Question(
+                    target = target,
+                    pool = allPoolWords,
+                    confusionHistory = confusionHistory,
+                    pools = distractorPools,
+                    sessionTracker = distractorTracker
+                )
+            }
+            questionCache[cursor] = built
+            currentQuestion = built
+        }
+
+        // 静默预生成后续 3 题
+        for (ahead in 1..3) {
+            val nextIdx = cursor + ahead
+            val nextWord = shuffledQueue.getOrNull(nextIdx) ?: break
+            val existing = questionCache[nextIdx]
+            if (existing != null && existing.target.id == nextWord.id) continue
+            val prebuilt = withContext(Dispatchers.Default) {
+                DualTrackQuizEngine.buildStage2Question(
+                    target = nextWord,
+                    pool = allPoolWords,
+                    confusionHistory = confusionHistory,
+                    pools = distractorPools,
+                    sessionTracker = distractorTracker
+                )
+            }
+            questionCache[nextIdx] = prebuilt
         }
     }
+    val question = currentQuestion
 
     // 阶段 2 中途退出断点同步（阅读代刷与 R 轨通用）
     LaunchedEffect(cursor, isAnswered, shuffledQueue.size, sessionKey) {
@@ -4285,6 +4399,9 @@ private fun Step2CnToEnScreen(
                     }
                 }
             }
+        } else if (currentWord != null && question == null) {
+            // 后台线程正在准备第 0 题（约 2~5ms），纯净占位防误判完成页
+            Box(modifier = Modifier.weight(1f).fillMaxWidth())
         } else if (currentWord == null || question == null) {
             val hasNextBatch = mode == DrillTrackMode.PROXY_MIXED && remainingBatchCount > 0 && onStartNextBatch != null
             CompletionFlatState(
@@ -5098,30 +5215,83 @@ private fun FinalCheckTwoPhaseScreen(
         active = inSession && currentWord != null,
         sessionLabel = scopeLabel
     )
-    val activeQuestion = remember(currentWord?.id, cursor, batchPhase, batchRoundTick, useInflection, sessionKey) {
-        currentWord?.let { target ->
-            if (batchPhase == 1) {
-                DualTrackQuizEngine.buildFinalCheckQuestion(
-                    target = target,
-                    pool = allPoolWords,
-                    useInflection = useInflection,
-                    lastWasNoneTrap = lastWasNoneTrap,
-                    confusionHistory = confusionHistory,
-                    baseTrapProbability = finalBaseTrapProb,
-                    pools = distractorPools,
-                    sessionTracker = distractorTracker
-                )
-            } else {
-                DualTrackQuizEngine.buildStage2Question(
-                    target = target,
-                    pool = allPoolWords,
-                    confusionHistory = confusionHistory,
-                    pools = distractorPools,
-                    sessionTracker = distractorTracker
-                )
+    val questionCache = remember(sessionKey) { mutableStateMapOf<String, DualTrackQuestion>() }
+    val curCacheKey = "${batchPhase}_${batchRoundTick}_${useInflection}_$cursor"
+    var currentActiveQuestion by remember(sessionKey, curCacheKey, currentWord?.id) {
+        val cached = questionCache[curCacheKey]
+        mutableStateOf(if (cached != null && cached.target.id == currentWord?.id) cached else null)
+    }
+    LaunchedEffect(sessionKey, inSession, batchPhase, batchRoundTick, useInflection, cursor, activeQueue.size, distractorPools) {
+        if (!inSession) return@LaunchedEffect
+        val target = activeQueue.getOrNull(cursor) ?: return@LaunchedEffect
+        val cachedCur = questionCache[curCacheKey]
+        if (cachedCur != null && cachedCur.target.id == target.id) {
+            currentActiveQuestion = cachedCur
+        } else {
+            val built = withContext(Dispatchers.Default) {
+                if (batchPhase == 1) {
+                    DualTrackQuizEngine.buildFinalCheckQuestion(
+                        target = target,
+                        pool = allPoolWords,
+                        useInflection = useInflection,
+                        lastWasNoneTrap = lastWasNoneTrap,
+                        confusionHistory = confusionHistory,
+                        baseTrapProbability = finalBaseTrapProb,
+                        pools = distractorPools,
+                        sessionTracker = distractorTracker
+                    )
+                } else {
+                    DualTrackQuizEngine.buildStage2Question(
+                        target = target,
+                        pool = allPoolWords,
+                        confusionHistory = confusionHistory,
+                        pools = distractorPools,
+                        sessionTracker = distractorTracker
+                    )
+                }
             }
+            questionCache[curCacheKey] = built
+            currentActiveQuestion = built
+        }
+
+        // 静默预生成当前阶段后续 3 题
+        var rollingTrap = questionCache[curCacheKey]?.isNoneTrap ?: lastWasNoneTrap
+        for (ahead in 1..3) {
+            val nextIdx = cursor + ahead
+            val nextWord = activeQueue.getOrNull(nextIdx) ?: break
+            val nextKey = "${batchPhase}_${batchRoundTick}_${useInflection}_$nextIdx"
+            val existing = questionCache[nextKey]
+            if (existing != null && existing.target.id == nextWord.id) {
+                rollingTrap = existing.isNoneTrap
+                continue
+            }
+            val prebuilt = withContext(Dispatchers.Default) {
+                if (batchPhase == 1) {
+                    DualTrackQuizEngine.buildFinalCheckQuestion(
+                        target = nextWord,
+                        pool = allPoolWords,
+                        useInflection = useInflection,
+                        lastWasNoneTrap = rollingTrap,
+                        confusionHistory = confusionHistory,
+                        baseTrapProbability = finalBaseTrapProb,
+                        pools = distractorPools,
+                        sessionTracker = distractorTracker
+                    )
+                } else {
+                    DualTrackQuizEngine.buildStage2Question(
+                        target = nextWord,
+                        pool = allPoolWords,
+                        confusionHistory = confusionHistory,
+                        pools = distractorPools,
+                        sessionTracker = distractorTracker
+                    )
+                }
+            }
+            questionCache[nextKey] = prebuilt
+            rollingTrap = prebuilt.isNoneTrap
         }
     }
+    val activeQuestion = currentActiveQuestion
 
     fun flushFinalTelemetry() {
         val recs = finalTelemetry.consumeIfNotFlushed() ?: return
@@ -6384,6 +6554,9 @@ private fun FinalCheckTwoPhaseScreen(
             }
         } else if (inSession && activeQueue.isEmpty() && autoStart) {
             // 首帧自动开测队列注入期间保持纯净过渡，绝不闪出概览页或完成页
+            Box(modifier = Modifier.weight(1f).fillMaxWidth())
+        } else if (inSession && currentWord != null && activeQuestion == null) {
+            // 后台线程正在准备第 0 题（约 2~5ms），纯净占位防误判完成页
             Box(modifier = Modifier.weight(1f).fillMaxWidth())
         } else if (currentWord == null || activeQuestion == null) {
             val hasNextBatch = remainingBatches.isNotEmpty()
