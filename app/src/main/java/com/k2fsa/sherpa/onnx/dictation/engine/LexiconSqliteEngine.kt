@@ -161,11 +161,15 @@ object LexiconSqliteEngine {
     const val TABLE_ERROR_EVENTS = "error_events"
     const val TABLE_WORD_TELEMETRY = "word_telemetry_stats"
     const val TABLE_DAILY_BACKLOG_SNAPSHOTS = "daily_backlog_snapshots"
+    const val TABLE_AI_WORD_RELATIONS = "ai_word_relations"
 
     private var dbHelper: MasterDbHelper? = null
 
     private val _dbStatsFlow = MutableStateFlow(LexiconDbStats())
     val dbStatsFlow: StateFlow<LexiconDbStats> = _dbStatsFlow.asStateFlow()
+
+    private val _aiRelationsVersionFlow = MutableStateFlow(0L)
+    val aiRelationsVersionFlow: StateFlow<Long> = _aiRelationsVersionFlow.asStateFlow()
 
     private class MasterDbHelper(val context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_VERSION) {
         override fun onCreate(db: SQLiteDatabase) {
@@ -396,6 +400,18 @@ object LexiconSqliteEngine {
                     date_str TEXT PRIMARY KEY,
                     pending_w_count INTEGER DEFAULT 0,
                     pending_r_count INTEGER DEFAULT 0,
+                    updated_at INTEGER DEFAULT 0
+                )
+                """.trimIndent()
+            )
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS $TABLE_AI_WORD_RELATIONS (
+                    word_lower TEXT PRIMARY KEY COLLATE NOCASE,
+                    parent_word TEXT DEFAULT '',
+                    root_note TEXT DEFAULT '',
+                    family_json TEXT DEFAULT '[]',
+                    synonyms_json TEXT DEFAULT '{}',
                     updated_at INTEGER DEFAULT 0
                 )
                 """.trimIndent()
@@ -2083,5 +2099,158 @@ object LexiconSqliteEngine {
             Log.w(TAG, "queryCommonDistractorsSync failed for '$targetWord': ${e.message}")
         }
         return out
+    }
+
+    /**
+     * 批量写入/覆盖 AI 精校词族与同义词记录（按 word_lower 执行 INSERT OR REPLACE）
+     * 返回 Pair(newlyAddedCount, overwrittenCount)
+     */
+    suspend fun upsertAiWordRelationsBatch(
+        records: List<AiWordRelationRecord>
+    ): Pair<Int, Int> = withContext(Dispatchers.IO) {
+        if (records.isEmpty()) return@withContext (0 to 0)
+        val db = dbHelper?.writableDatabase ?: return@withContext (0 to 0)
+        var added = 0
+        var overwritten = 0
+
+        db.beginTransaction()
+        try {
+            val existKeys = HashSet<String>()
+            db.rawQuery("SELECT word_lower FROM $TABLE_AI_WORD_RELATIONS", null).use { c ->
+                while (c.moveToNext()) {
+                    c.getString(0)?.trim()?.lowercase(java.util.Locale.US)?.let { existKeys.add(it) }
+                }
+            }
+            val stmt = db.compileStatement(
+                """
+                INSERT OR REPLACE INTO $TABLE_AI_WORD_RELATIONS
+                (word_lower, parent_word, root_note, family_json, synonyms_json, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """.trimIndent()
+            )
+            try {
+                for (rec in records) {
+                    val key = rec.wordLower.trim().lowercase(java.util.Locale.US)
+                    if (key.isEmpty()) continue
+                    if (key in existKeys) {
+                        overwritten++
+                    } else {
+                        added++
+                        existKeys.add(key)
+                    }
+                    stmt.bindString(1, key)
+                    stmt.bindString(2, rec.parentWord)
+                    stmt.bindString(3, rec.rootNote)
+                    stmt.bindString(4, AiWordRelationsCodec.serializeFamilyEdges(rec.familyEdges))
+                    stmt.bindString(5, AiWordRelationsCodec.serializeSynonyms(rec.synonymsBySense))
+                    stmt.bindLong(6, rec.updatedAt)
+                    stmt.executeInsert()
+                    stmt.clearBindings()
+                }
+            } finally {
+                stmt.close()
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        _aiRelationsVersionFlow.value = _aiRelationsVersionFlow.value + 1L
+        added to overwritten
+    }
+
+    fun getAiWordRelationSync(wordLower: String): AiWordRelationRecord? {
+        val clean = wordLower.trim().lowercase(java.util.Locale.US)
+        if (clean.isEmpty()) return null
+        val db = dbHelper?.readableDatabase ?: return null
+        return runCatching {
+            db.query(
+                TABLE_AI_WORD_RELATIONS,
+                arrayOf("word_lower", "parent_word", "root_note", "family_json", "synonyms_json", "updated_at"),
+                "word_lower = ? COLLATE NOCASE",
+                arrayOf(clean),
+                null, null, null, "1"
+            ).use { c ->
+                if (!c.moveToFirst()) return@use null
+                val wl = c.getString(0)?.trim()?.lowercase(java.util.Locale.US) ?: clean
+                AiWordRelationRecord(
+                    wordLower = wl,
+                    parentWord = c.getString(1).orEmpty(),
+                    rootNote = c.getString(2).orEmpty(),
+                    familyEdges = AiWordRelationsCodec.deserializeFamilyEdges(c.getString(3).orEmpty(), wl),
+                    synonymsBySense = AiWordRelationsCodec.deserializeSynonyms(c.getString(4).orEmpty()),
+                    updatedAt = c.getLong(5)
+                )
+            }
+        }.getOrNull()
+    }
+
+    fun getAiWordRelationsBatchSync(wordsLower: Collection<String>): Map<String, AiWordRelationRecord> {
+        val cleanList = wordsLower.map { it.trim().lowercase(java.util.Locale.US) }.filter { it.isNotEmpty() }.distinct()
+        if (cleanList.isEmpty()) return emptyMap()
+        val db = dbHelper?.readableDatabase ?: return emptyMap()
+        val out = HashMap<String, AiWordRelationRecord>(cleanList.size)
+        runCatching {
+            cleanList.chunked(80).forEach { chunk ->
+                val placeholders = chunk.joinToString(",") { "?" }
+                db.rawQuery(
+                    "SELECT word_lower, parent_word, root_note, family_json, synonyms_json, updated_at FROM $TABLE_AI_WORD_RELATIONS WHERE word_lower IN ($placeholders)",
+                    chunk.toTypedArray()
+                ).use { c ->
+                    while (c.moveToNext()) {
+                        val wl = c.getString(0)?.trim()?.lowercase(java.util.Locale.US).orEmpty()
+                        if (wl.isEmpty()) continue
+                        out[wl] = AiWordRelationRecord(
+                            wordLower = wl,
+                            parentWord = c.getString(1).orEmpty(),
+                            rootNote = c.getString(2).orEmpty(),
+                            familyEdges = AiWordRelationsCodec.deserializeFamilyEdges(c.getString(3).orEmpty(), wl),
+                            synonymsBySense = AiWordRelationsCodec.deserializeSynonyms(c.getString(4).orEmpty()),
+                            updatedAt = c.getLong(5)
+                        )
+                    }
+                }
+            }
+        }
+        return out
+    }
+
+    suspend fun getAllVerifiedAiRelationKeys(): Set<String> = withContext(Dispatchers.IO) {
+        val db = dbHelper?.readableDatabase ?: return@withContext emptySet()
+        val keys = HashSet<String>()
+        runCatching {
+            db.rawQuery("SELECT word_lower FROM $TABLE_AI_WORD_RELATIONS", null).use { c ->
+                while (c.moveToNext()) {
+                    val w = c.getString(0)?.trim()?.lowercase(java.util.Locale.US).orEmpty()
+                    if (w.isNotEmpty()) keys.add(w)
+                }
+            }
+        }
+        keys
+    }
+
+    suspend fun exportAllAiWordRelationsAsJsonl(): String = withContext(Dispatchers.IO) {
+        val db = dbHelper?.readableDatabase ?: return@withContext ""
+        val sb = StringBuilder()
+        runCatching {
+            db.rawQuery(
+                "SELECT word_lower, parent_word, root_note, family_json, synonyms_json, updated_at FROM $TABLE_AI_WORD_RELATIONS ORDER BY word_lower ASC",
+                null
+            ).use { c ->
+                while (c.moveToNext()) {
+                    val wl = c.getString(0)?.trim()?.lowercase(java.util.Locale.US).orEmpty()
+                    if (wl.isEmpty()) continue
+                    val rec = AiWordRelationRecord(
+                        wordLower = wl,
+                        parentWord = c.getString(1).orEmpty(),
+                        rootNote = c.getString(2).orEmpty(),
+                        familyEdges = AiWordRelationsCodec.deserializeFamilyEdges(c.getString(3).orEmpty(), wl),
+                        synonymsBySense = AiWordRelationsCodec.deserializeSynonyms(c.getString(4).orEmpty()),
+                        updatedAt = c.getLong(5)
+                    )
+                    sb.appendLine(AiWordRelationsCodec.toJsonlLine(rec))
+                }
+            }
+        }
+        sb.toString().trimEnd()
     }
 }

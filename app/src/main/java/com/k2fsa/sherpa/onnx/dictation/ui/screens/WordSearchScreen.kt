@@ -1650,15 +1650,19 @@ private fun WordFamilyTreeSection(
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(6.dp))
-                    .background(palette.subtle)
-                    .border(1.dp, palette.border, RoundedCornerShape(6.dp))
+                    .background(if (tree.isAiVerified) palette.greenSoft else palette.subtle)
+                    .border(
+                        1.dp,
+                        if (tree.isAiVerified) palette.greenBorder else palette.border,
+                        RoundedCornerShape(6.dp)
+                    )
                     .padding(horizontal = 7.dp, vertical = 2.dp)
             ) {
                 Text(
-                    text = "阶梯进化树 · 递归展开",
-                    color = palette.inkMuted,
+                    text = if (tree.isAiVerified) "✓ AI 已精校 · 阶梯树" else "阶梯进化树 · 递归展开",
+                    color = if (tree.isAiVerified) palette.green else palette.inkMuted,
                     fontSize = 10.sp,
-                    fontWeight = FontWeight.Medium
+                    fontWeight = if (tree.isAiVerified) FontWeight.SemiBold else FontWeight.Medium
                 )
             }
         }
@@ -1698,6 +1702,25 @@ private fun WordFamilyTreeSection(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
+            }
+        }
+
+        if (tree.rootNote.isNotBlank()) {
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(palette.goldSoft)
+                    .border(1.dp, palette.goldBorder, RoundedCornerShape(8.dp))
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Text(
+                    text = "词根：${tree.rootNote}",
+                    color = palette.gold,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
             }
         }
 
@@ -2453,7 +2476,8 @@ private fun SynonymWordsSection(
                 .padding(start = 14.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            items.forEachIndexed { idx, item ->
+            @Composable
+            fun SynonymEntryRow(item: SynonymWordItem, showDivider: Boolean) {
                 val isSpeaking = playingWordKey == item.word.lowercase(Locale.US)
                 val wordColor = if (isSpeaking) palette.green else palette.ink
                 Column(
@@ -2541,8 +2565,45 @@ private fun SynonymWordsSection(
                         )
                     }
                 }
-                if (idx < items.lastIndex) {
+                if (showDivider) {
                     HorizontalDivider(thickness = 0.7.dp, color = palette.border)
+                }
+            }
+
+            val hasSenseGroups = items.any { it.senseGroup.isNotBlank() }
+            if (hasSenseGroups) {
+                val grouped = items.groupBy { it.senseGroup.ifBlank { "核心近义" } }
+                val entries = grouped.entries.toList()
+                entries.forEachIndexed { gIdx, (senseTitle, groupItems) ->
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(palette.greenSoft)
+                                .border(0.8.dp, palette.greenBorder, RoundedCornerShape(6.dp))
+                                .padding(horizontal = 8.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = senseTitle,
+                                color = palette.green,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                        groupItems.forEachIndexed { idx, item ->
+                            SynonymEntryRow(
+                                item = item,
+                                showDivider = idx < groupItems.lastIndex
+                            )
+                        }
+                    }
+                    if (gIdx < entries.lastIndex) {
+                        HorizontalDivider(thickness = 1.dp, color = palette.border.copy(alpha = 0.85f))
+                    }
+                }
+            } else {
+                items.forEachIndexed { idx, item ->
+                    SynonymEntryRow(item = item, showDivider = idx < items.lastIndex)
                 }
             }
         }

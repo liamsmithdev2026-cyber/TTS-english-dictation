@@ -52,7 +52,9 @@ data class WordFamilyTree(
     val centerMeaning: String,
     val parentAncestor: WordFamilyAncestor?,  // 若当前词本身是派生词，记录其上位词根（如 command），点此可回溯
     val isSiblingFallback: Boolean = false,   // 当叶节点自身无下级派生时，展示同根兄弟词并标注
-    val branches: List<WordFamilyNode>        // 无限级递归分支
+    val branches: List<WordFamilyNode>,       // 无限级递归分支
+    val rootNote: String = "",                // 粘着词根说明（如 "vis = 看"）
+    val isAiVerified: Boolean = false         // 是否来自 ai_word_relations 精校表
 )
 
 data class CommonPhraseItem(
@@ -82,7 +84,8 @@ data class SynonymWordItem(
     val sharedGloss: String = "",   // 如 "同义：实用 / 务实"
     val inUserWordbook: Boolean = false,
     val wordbookTitle: String = "",
-    val unitCode: String = ""
+    val unitCode: String = "",
+    val senseGroup: String = ""     // AI 精校按中文义项分组标题（如 "春天" / "弹簧"）
 )
 
 data class WordDictionaryDetail(
@@ -95,7 +98,8 @@ data class WordDictionaryDetail(
     val familyTree: WordFamilyTree?,
     val commonPhrases: List<CommonPhraseItem> = emptyList(),
     val confusables: List<ConfusableWordItem>,
-    val synonyms: List<SynonymWordItem> = emptyList()
+    val synonyms: List<SynonymWordItem> = emptyList(),
+    val isAiVerified: Boolean = false
 )
 
 /**
@@ -1181,14 +1185,24 @@ object WordFamilyAndConfusableEngine {
         )
 
         val isSingleWord = !targetLower.contains(" ") && targetLower.length >= 2
+        val aiRecord = if (isSingleWord) LexiconSqliteEngine.getAiWordRelationSync(targetLower) else null
 
-        // 1. 构建以当前词为中心的无限级递归家族树
+        // 1. 构建以当前词为中心的无限级递归家族树（优先命中 AI 精校表，空数组显式压制旧规则误报）
         val familyTree = if (isSingleWord) {
-            buildWordFamilyTree(
-                targetWord = displayWord,
-                targetSegments = segments,
-                activeByLower = activeByLower
-            )
+            if (aiRecord != null) {
+                buildAiVerifiedFamilyTree(
+                    displayWord = displayWord,
+                    targetSegments = segments,
+                    aiRecord = aiRecord,
+                    activeByLower = activeByLower
+                )
+            } else {
+                buildWordFamilyTree(
+                    targetWord = displayWord,
+                    targetSegments = segments,
+                    activeByLower = activeByLower
+                )
+            }
         } else {
             null
         }
@@ -1235,18 +1249,27 @@ object WordFamilyAndConfusableEngine {
             emptyList()
         }
 
-        // 5. 构建同义词（中文核心义相同、英文异形异根）
+        // 5. 构建同义词（优先命中 AI 精校分组表，空对象显式压制旧规则误报）
         val synonyms = if (isSingleWord) {
-            findChineseSynonyms(
-                targetWord = displayWord,
-                targetSegments = segments,
-                targetRawMeaning = rawMeaning.ifBlank { sqlEntry?.rawDefinition.orEmpty() },
-                excludedKeys = familyExcludedKeys,
-                activeBookTitle = activeBookTitle,
-                activeWords = activeWords,
-                activeByLower = activeByLower,
-                unitCodeResolver = { unitCodeOf(it) }
-            )
+            if (aiRecord != null) {
+                buildAiVerifiedSynonyms(
+                    aiRecord = aiRecord,
+                    activeBookTitle = activeBookTitle,
+                    activeByLower = activeByLower,
+                    unitCodeResolver = { unitCodeOf(it) }
+                )
+            } else {
+                findChineseSynonyms(
+                    targetWord = displayWord,
+                    targetSegments = segments,
+                    targetRawMeaning = rawMeaning.ifBlank { sqlEntry?.rawDefinition.orEmpty() },
+                    excludedKeys = familyExcludedKeys,
+                    activeBookTitle = activeBookTitle,
+                    activeWords = activeWords,
+                    activeByLower = activeByLower,
+                    unitCodeResolver = { unitCodeOf(it) }
+                )
+            }
         } else {
             emptyList()
         }
@@ -1261,7 +1284,8 @@ object WordFamilyAndConfusableEngine {
             familyTree = familyTree,
             commonPhrases = commonPhrases,
             confusables = confusables,
-            synonyms = synonyms
+            synonyms = synonyms,
+            isAiVerified = aiRecord != null
         )
     }
 
@@ -1406,6 +1430,161 @@ object WordFamilyAndConfusableEngine {
             }
         }
         return null
+    }
+
+    /**
+     * 基于 AI 精校记录构建家族树：
+     * - 显式空数组 fam: [] 且无母词/词根说明时返回 null，压制旧规则误报；
+     * - 支持时间戳级联挂载（子节点存在更新的独立 AI 记录时自动嫁接新子树）；
+     * - 孤儿父词回退主词、visited 防死循环、maxDepth = 5。
+     */
+    private fun buildAiVerifiedFamilyTree(
+        displayWord: String,
+        targetSegments: List<DatabasePosNormalizer.PosMeaningSegment>,
+        aiRecord: AiWordRelationRecord,
+        activeByLower: Map<String, WordItem>
+    ): WordFamilyTree? {
+        if (aiRecord.familyEdges.isEmpty() && aiRecord.parentWord.isBlank() && aiRecord.rootNote.isBlank()) {
+            return null
+        }
+
+        val centerLower = displayWord.lowercase(Locale.US)
+        val centerPos = targetSegments.map { it.pos }.filter { it.isNotBlank() }.distinct().take(2).joinToString("/")
+        val centerMeaning = targetSegments.firstOrNull()?.meaning?.split('；', ';')?.take(2)?.joinToString("·").orEmpty()
+
+        val parentAncestor = aiRecord.parentWord.takeIf { it.isNotBlank() }?.let { pw ->
+            val meta = lookupCandidateMeta(pw, activeByLower)
+            WordFamilyAncestor(
+                word = meta?.word ?: pw,
+                pos = meta?.pos.orEmpty(),
+                meaning = meta?.meaning.orEmpty()
+            )
+        }
+
+        val validNodes = HashSet<String>().apply {
+            add(centerLower)
+            aiRecord.familyEdges.forEach { add(it.word.trim().lowercase(Locale.US)) }
+        }
+        val childrenByParent = LinkedHashMap<String, MutableList<AiFamilyEdge>>()
+        fun putOrReplaceEdge(parentKey: String, edge: AiFamilyEdge) {
+            val childKey = edge.word.trim().lowercase(Locale.US)
+            if (childKey.isEmpty() || childKey == centerLower || childKey == parentKey) return
+            val list = childrenByParent.getOrPut(parentKey) { mutableListOf() }
+            val existIdx = list.indexOfFirst { it.word.trim().lowercase(Locale.US) == childKey }
+            if (existIdx >= 0) {
+                list[existIdx] = edge
+            } else {
+                list.add(edge)
+            }
+        }
+
+        for (edge in aiRecord.familyEdges) {
+            val pKey = edge.parent.trim().lowercase(Locale.US).let { if (it in validNodes) it else centerLower }
+            putOrReplaceEdge(pKey, edge.copy(parent = pKey))
+        }
+
+        // 时间戳级联挂载：若某个子词拥有更新的独立 AI 记录，自动将其直属子树嫁接到当前家族树
+        val childKeysToProbe = aiRecord.familyEdges
+            .map { it.word.trim().lowercase(Locale.US) }
+            .filter { it.isNotEmpty() && it != centerLower }
+            .distinct()
+        if (childKeysToProbe.isNotEmpty()) {
+            val subRecordMap = LexiconSqliteEngine.getAiWordRelationsBatchSync(childKeysToProbe)
+            for ((childKey, subRec) in subRecordMap) {
+                if (subRec.updatedAt > aiRecord.updatedAt && subRec.familyEdges.isNotEmpty()) {
+                    val subValidNodes = HashSet<String>().apply {
+                        add(childKey)
+                        addAll(validNodes)
+                        subRec.familyEdges.forEach { add(it.word.trim().lowercase(Locale.US)) }
+                    }
+                    for (subEdge in subRec.familyEdges) {
+                        val subChildKey = subEdge.word.trim().lowercase(Locale.US)
+                        if (subChildKey.isEmpty() || subChildKey == centerLower) continue
+                        val rawP = subEdge.parent.trim().lowercase(Locale.US)
+                        val resolvedP = if (rawP in subValidNodes && rawP != centerLower) rawP else childKey
+                        putOrReplaceEdge(resolvedP, subEdge.copy(parent = resolvedP))
+                        validNodes.add(subChildKey)
+                    }
+                }
+            }
+        }
+
+        val maxDepth = 5
+        val visited = hashSetOf(centerLower)
+        fun buildNodes(parentKey: String, depth: Int): List<WordFamilyNode> {
+            if (depth > maxDepth) return emptyList()
+            val edges = childrenByParent[parentKey].orEmpty()
+            if (edges.isEmpty()) return emptyList()
+            val out = mutableListOf<WordFamilyNode>()
+            for (edge in edges) {
+                val wl = edge.word.trim().lowercase(Locale.US)
+                if (!visited.add(wl)) continue
+                val meta = lookupCandidateMeta(wl, activeByLower)
+                val children = buildNodes(wl, depth + 1)
+                out.add(
+                    WordFamilyNode(
+                        id = "${parentKey}->${wl}@$depth",
+                        word = meta?.word ?: edge.word.trim(),
+                        affixTag = edge.affix,
+                        pos = edge.pos.ifBlank { meta?.pos.orEmpty() },
+                        meaning = edge.meaning.ifBlank { meta?.meaning.orEmpty() },
+                        phonetic = meta?.phonetic.orEmpty(),
+                        depth = depth,
+                        inUserWordbook = meta?.inUserWordbook == true,
+                        children = children
+                    )
+                )
+            }
+            return out
+        }
+
+        val branches = buildNodes(centerLower, depth = 1)
+        if (branches.isEmpty() && parentAncestor == null && aiRecord.rootNote.isBlank()) {
+            return null
+        }
+
+        return WordFamilyTree(
+            centerWord = displayWord,
+            centerPos = centerPos,
+            centerMeaning = centerMeaning,
+            parentAncestor = parentAncestor,
+            isSiblingFallback = false,
+            branches = branches,
+            rootNote = aiRecord.rootNote,
+            isAiVerified = true
+        )
+    }
+
+    private fun buildAiVerifiedSynonyms(
+        aiRecord: AiWordRelationRecord,
+        activeBookTitle: String,
+        activeByLower: Map<String, WordItem>,
+        unitCodeResolver: (WordItem?) -> String
+    ): List<SynonymWordItem> {
+        if (aiRecord.synonymsBySense.isEmpty()) return emptyList()
+        val out = mutableListOf<SynonymWordItem>()
+        for ((sense, words) in aiRecord.synonymsBySense) {
+            for (rawWord in words) {
+                val wl = rawWord.trim().lowercase(Locale.US)
+                if (wl.isEmpty()) continue
+                val activeItem = activeByLower[wl]
+                val meta = lookupCandidateMeta(wl, activeByLower)
+                out.add(
+                    SynonymWordItem(
+                        word = meta?.word ?: rawWord.trim(),
+                        pos = meta?.pos.orEmpty(),
+                        meaning = meta?.meaning.orEmpty(),
+                        phonetic = meta?.phonetic.orEmpty(),
+                        sharedGloss = "义项：$sense",
+                        inUserWordbook = activeItem != null,
+                        wordbookTitle = if (activeItem != null) activeBookTitle else "",
+                        unitCode = unitCodeResolver(activeItem),
+                        senseGroup = sense
+                    )
+                )
+            }
+        }
+        return out
     }
 
     /**
@@ -2062,9 +2241,7 @@ object WordFamilyAndConfusableEngine {
                         .removeSuffix("地")
                         .removeSuffix("得")
                         .trim()
-                    if (tok.length > 6) {
-                        tok = tok.take(4)
-                    }
+                    if (tok.length !in 2..6) return@forEach
                     if (CJK_ONLY_REGEX.matches(tok) && tok !in SYNONYM_CHINESE_STOPWORDS) {
                         out.add(tok)
                     }

@@ -1,5 +1,8 @@
 package com.k2fsa.sherpa.onnx.dictation.ui.screens
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
@@ -11,6 +14,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -34,6 +39,9 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.UploadFile
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.ContentPaste
+import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -67,8 +75,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.k2fsa.sherpa.onnx.dictation.engine.AiJsonlImportSummary
+import com.k2fsa.sherpa.onnx.dictation.engine.AiWordRelationRecord
+import com.k2fsa.sherpa.onnx.dictation.engine.AiWordRelationsCodec
 import com.k2fsa.sherpa.onnx.dictation.engine.DatabasePosNormalizer
 import com.k2fsa.sherpa.onnx.dictation.engine.DbFieldMapping
 import com.k2fsa.sherpa.onnx.dictation.engine.DbTableSchema
@@ -107,10 +119,13 @@ import com.k2fsa.sherpa.onnx.dictation.ui.theme.WarmGold
 import com.k2fsa.sherpa.onnx.dictation.ui.theme.WarmGoldDark
 import com.k2fsa.sherpa.onnx.dictation.ui.theme.WarmGoldLight
 import java.text.NumberFormat
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DatabaseSettingsScreen(
     repository: WordbookRepository? = null,
@@ -168,9 +183,164 @@ fun DatabaseSettingsScreen(
     var isReconcilingDb by remember { mutableStateOf(false) }
     var dbReconcileReport by remember { mutableStateOf<com.k2fsa.sherpa.onnx.dictation.repository.DbReconcileReport?>(null) }
 
+    // 毫秒级校验额外展示 AI 精校关系记录
+    var testAiRelationResult by remember { mutableStateOf<AiWordRelationRecord?>(null) }
+
+    // AI 词族与同义词 JSONL 精校中心状态
+    val allWordbooks by actualRepo.wordbooksFlow.collectAsState()
+    val currentWordbook by actualRepo.currentWordbookFlow.collectAsState()
+    val aiRelationsVersion by LexiconSqliteEngine.aiRelationsVersionFlow.collectAsState()
+
+    var aiScopeBookId by remember { mutableStateOf(currentWordbook?.id ?: "__ALL__") }
+    var aiScopeDropdownOpen by remember { mutableStateOf(false) }
+    var aiBatchSize by remember { mutableStateOf(40) }
+    var aiScopedWords by remember { mutableStateOf<List<WordItem>>(emptyList()) }
+    var aiVerifiedKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var aiLastCopiedBatch by remember { mutableStateOf<List<WordItem>>(emptyList()) }
+    var isAiImporting by remember { mutableStateOf(false) }
+    var aiImportSummary by remember { mutableStateOf<AiJsonlImportSummary?>(null) }
+    var showAiPendingPreview by remember { mutableStateOf(false) }
+
     // 初始化时刷新数据库统计
     LaunchedEffect(Unit) {
         LexiconSqliteEngine.refreshDbStats(context)
+    }
+
+    // 确保词书切换或删除后作用域合法
+    LaunchedEffect(allWordbooks, currentWordbook?.id) {
+        if (aiScopeBookId != "__ALL__" && allWordbooks.none { it.id == aiScopeBookId }) {
+            aiScopeBookId = currentWordbook?.id ?: "__ALL__"
+        }
+    }
+
+    // 实时同步全库已精校 Key 与选定范围待校验单词（仅单词、不含空格短语，按原书顺序去重）
+    LaunchedEffect(aiScopeBookId, allWordbooks, aiRelationsVersion) {
+        val verified = LexiconSqliteEngine.getAllVerifiedAiRelationKeys()
+        val scoped = withContext(Dispatchers.IO) {
+            val targetBooks = if (aiScopeBookId == "__ALL__") {
+                allWordbooks
+            } else {
+                allWordbooks.filter { it.id == aiScopeBookId }
+            }
+            val map = LinkedHashMap<String, WordItem>()
+            for (wb in targetBooks) {
+                val words = runCatching { actualRepo.getWords(wb.id) }.getOrDefault(emptyList())
+                for (w in words) {
+                    val clean = w.word.trim()
+                    val lower = clean.lowercase(Locale.US)
+                    if (lower.length < 2 || lower.contains(" ")) continue
+                    if (!map.containsKey(lower)) {
+                        map[lower] = w
+                    }
+                }
+            }
+            map.values.toList()
+        }
+        aiVerifiedKeys = verified
+        aiScopedWords = scoped
+    }
+
+    val verifiedAiWords = remember(aiScopedWords, aiVerifiedKeys) {
+        aiScopedWords.filter { it.word.trim().lowercase(Locale.US) in aiVerifiedKeys }
+    }
+    val pendingAiWords = remember(aiScopedWords, aiVerifiedKeys) {
+        aiScopedWords.filter { it.word.trim().lowercase(Locale.US) !in aiVerifiedKeys }
+    }
+
+    fun copyTextToClipboard(label: String, text: String) {
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        cm?.setPrimaryClip(ClipData.newPlainText(label, text))
+    }
+
+    suspend fun importAiJsonlRawText(rawText: String) {
+        val parseRes = withContext(Dispatchers.IO) {
+            AiWordRelationsCodec.parseJsonlOrJsonText(rawText)
+        }
+        if (parseRes.records.isEmpty()) {
+            aiImportSummary = AiJsonlImportSummary(
+                importedCount = 0,
+                newlyAddedCount = 0,
+                overwrittenCount = 0,
+                skippedLineCount = parseRes.skippedLineCount,
+                orphanParentFixedCount = 0,
+                missingFromLastBatch = emptyList(),
+                errorSamples = parseRes.errorSamples.ifEmpty { listOf("未解析到任何有效词条") }
+            )
+            Toast.makeText(context, "未解析到合法 JSONL 记录，请检查格式", Toast.LENGTH_LONG).show()
+            return
+        }
+        val (added, overwritten) = LexiconSqliteEngine.upsertAiWordRelationsBatch(parseRes.records)
+        val importedLowerSet = parseRes.records.mapTo(HashSet()) { it.wordLower }
+        val missing = if (aiLastCopiedBatch.isNotEmpty()) {
+            aiLastCopiedBatch
+                .map { it.word.trim() }
+                .filter { it.lowercase(Locale.US) !in importedLowerSet }
+                .distinctBy { it.lowercase(Locale.US) }
+        } else {
+            emptyList()
+        }
+        aiImportSummary = AiJsonlImportSummary(
+            importedCount = parseRes.records.size,
+            newlyAddedCount = added,
+            overwrittenCount = overwritten,
+            skippedLineCount = parseRes.skippedLineCount,
+            orphanParentFixedCount = parseRes.orphanParentFixedCount,
+            missingFromLastBatch = missing,
+            errorSamples = parseRes.errorSamples
+        )
+        val missHint = if (missing.isNotEmpty()) "，漏回 ${missing.size} 词" else ""
+        Toast.makeText(
+            context,
+            "导入成功：${parseRes.records.size} 词（新增 $added · 覆盖 $overwritten$missHint）",
+            Toast.LENGTH_LONG
+        ).show()
+    }
+
+    // 任意纯文本文件导入 JSONL/JSON Launcher（不锁扩展名，内部二进制防呆检测）
+    val aiJsonlFileLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null && !isAiImporting) {
+            isAiImporting = true
+            scope.launch {
+                try {
+                    val bytes = withContext(Dispatchers.IO) {
+                        context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                    } ?: throw IllegalStateException("无法读取所选文件")
+                    val decoded = AiWordRelationsCodec.decodeTextBytesSafely(bytes).getOrThrow()
+                    importAiJsonlRawText(decoded)
+                } catch (e: Exception) {
+                    Toast.makeText(context, "文件导入失败: ${e.message}", Toast.LENGTH_LONG).show()
+                } finally {
+                    isAiImporting = false
+                }
+            }
+        }
+    }
+
+    // 导出全库 AI 精校结果 .jsonl 备份
+    val aiExportJsonlLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/plain")
+    ) { uri: Uri? ->
+        if (uri != null) {
+            scope.launch {
+                try {
+                    val content = LexiconSqliteEngine.exportAllAiWordRelationsAsJsonl()
+                    if (content.isBlank()) {
+                        Toast.makeText(context, "暂无可导出的 AI 精校记录", Toast.LENGTH_SHORT).show()
+                        return@launch
+                    }
+                    withContext(Dispatchers.IO) {
+                        context.contentResolver.openOutputStream(uri)?.use { out ->
+                            out.write(content.toByteArray(Charsets.UTF_8))
+                        }
+                    }
+                    Toast.makeText(context, "已导出 ${aiVerifiedKeys.size} 词 JSONL 备份！", Toast.LENGTH_SHORT).show()
+                } catch (e: Exception) {
+                    Toast.makeText(context, "导出失败: ${e.message}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
     }
 
     // 1. MDX 文件选择器
@@ -284,7 +454,7 @@ fun DatabaseSettingsScreen(
             item {
                 EditorialSubScreenHeader(
                     title = "词典与数据库设置",
-                    subtitle = "SQLite 原生双表内核 · MDX 词典解析 · 外部 DB 挂载",
+                    subtitle = "SQLite 原生双表内核 · AI JSONL 精校 · 外部 DB / MDX",
                     onBack = onBack
                 )
             }
@@ -460,65 +630,473 @@ fun DatabaseSettingsScreen(
             }
 
             // ===================================================
-            // 卡片 2: 外部 .mdx (MDict) 词典导入与富文本清洗
+            // 卡片 2: AI 词族与同义词精校中心 (JSONL)
             // ===================================================
             item {
                 val isDark = LocalAppColors.current.isDark
-                EditorialCard {
-                    Column(modifier = Modifier.padding(16.dp)) {
-                        Text(
-                            text = "外部 .mdx 词典解析导入",
-                            color = TextPrimary,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Bold
-                        )
+                val scopeLabel = if (aiScopeBookId == "__ALL__") {
+                    "全部词书汇总"
+                } else {
+                    allWordbooks.firstOrNull { it.id == aiScopeBookId }?.title ?: "当前词书"
+                }
+                val progressRatio = if (aiScopedWords.isNotEmpty()) {
+                    (verifiedAiWords.size.toFloat() / aiScopedWords.size.toFloat()).coerceIn(0f, 1f)
+                } else {
+                    0f
+                }
+                val progressPercent = String.format(Locale.US, "%.1f", progressRatio * 100f)
+                val nextBatchSize = minOf(aiBatchSize, pendingAiWords.size)
 
-                        Spacer(modifier = Modifier.height(6.dp))
+                EditorialCard {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "AI 词族与同义词精校中心 (JSONL)",
+                                color = TextPrimary,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(EditorialEmerald.copy(alpha = 0.14f))
+                                    .border(1.dp, EditorialEmerald.copy(alpha = 0.4f), RoundedCornerShape(8.dp))
+                                    .padding(horizontal = 8.dp, vertical = 3.dp)
+                            ) {
+                                Text(
+                                    text = "全库已校 ✓ ${aiVerifiedKeys.size} 词",
+                                    color = if (isDark) EditorialEmeraldBright else EditorialEmerald,
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontFamily = FontFamily.Monospace
+                                )
+                            }
+                        }
+
                         Text(
-                            text = "支持标准 MDict 格式二进制解包、zlib 块解压与 HTML 样式标签清洗，自动提取纯音标与中文释义入库。",
+                            text = "按词书顺序抽批复制提示词 → AI 生成 JSONL → 剪贴板或纯文本文件一键覆盖入库（跨词书永久共享，重导即更新）。",
                             color = TextSecondary,
                             fontSize = 12.sp,
-                            lineHeight = 18.sp
+                            lineHeight = 17.sp
                         )
 
-                        Spacer(modifier = Modifier.height(14.dp))
+                        // 排查范围下拉选择 + 进度条
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Box(modifier = Modifier.fillMaxWidth()) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(DarkBackground)
+                                        .border(1.dp, CardBorder, RoundedCornerShape(10.dp))
+                                        .clickable { aiScopeDropdownOpen = true }
+                                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = "范围：$scopeLabel",
+                                        color = TextPrimary,
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Icon(
+                                        imageVector = Icons.Default.ArrowDropDown,
+                                        contentDescription = null,
+                                        tint = TextSecondary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                                DropdownMenu(
+                                    expanded = aiScopeDropdownOpen,
+                                    onDismissRequest = { aiScopeDropdownOpen = false },
+                                    modifier = Modifier.background(CardBackground)
+                                ) {
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = "全部词书汇总",
+                                                color = if (aiScopeBookId == "__ALL__") WarmGold else TextPrimary,
+                                                fontSize = 13.sp,
+                                                fontWeight = if (aiScopeBookId == "__ALL__") FontWeight.Bold else FontWeight.Normal
+                                            )
+                                        },
+                                        onClick = {
+                                            aiScopeBookId = "__ALL__"
+                                            aiScopeDropdownOpen = false
+                                        }
+                                    )
+                                    allWordbooks.forEach { wb ->
+                                        val isSelected = aiScopeBookId == wb.id
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    text = wb.title,
+                                                    color = if (isSelected) WarmGold else TextPrimary,
+                                                    fontSize = 13.sp,
+                                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            },
+                                            onClick = {
+                                                aiScopeBookId = wb.id
+                                                aiScopeDropdownOpen = false
+                                            }
+                                        )
+                                    }
+                                }
+                            }
 
-                        EditorialObsidianButton(
-                            text = if (isMdxImporting) "正在导入 MDX 词典..." else "选择外部 .mdx 词典文件",
-                            enabled = !isMdxImporting,
+                            LinearProgressIndicator(
+                                progress = { progressRatio },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(7.dp)
+                                    .clip(RoundedCornerShape(4.dp)),
+                                color = if (isDark) EditorialEmeraldBright else EditorialEmerald,
+                                trackColor = CardHighlight
+                            )
+
+                            Text(
+                                text = "已校验 ✓ ${verifiedAiWords.size} / ${aiScopedWords.size} 词（$progressPercent%） · 待校验 ${pendingAiWords.size} 词",
+                                color = TextSecondary,
+                                fontSize = 11.5.sp,
+                                fontFamily = FontFamily.Monospace
+                            )
+                        }
+
+                        // 每批词数胶囊行
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "批大小",
+                                color = TextMuted,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                            listOf(20, 40, 60, 80).forEach { sizeOption ->
+                                val selected = aiBatchSize == sizeOption
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(if (selected) WarmGold.copy(alpha = 0.20f) else CardHighlight)
+                                        .border(
+                                            1.dp,
+                                            if (selected) WarmGold else CardBorder,
+                                            RoundedCornerShape(8.dp)
+                                        )
+                                        .clickable { aiBatchSize = sizeOption }
+                                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                                ) {
+                                    Text(
+                                        text = "$sizeOption 词",
+                                        color = if (selected) WarmGoldDark else TextSecondary,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                    )
+                                }
+                            }
+                        }
+
+                        // 主按钮 1：一键复制下一批待校验词 + 提示词
+                        EditorialOatButton(
+                            text = if (nextBatchSize > 0) {
+                                "一键复制下一批待校验词 ($nextBatchSize 词) + 提示词"
+                            } else {
+                                "当前范围已全部校验完毕 ✓"
+                            },
+                            enabled = nextBatchSize > 0,
                             modifier = Modifier.fillMaxWidth(),
                             onClick = {
-                                if (!isMdxImporting) {
-                                    mdxFileLauncher.launch("*/*")
+                                val batch = pendingAiWords.take(aiBatchSize)
+                                if (batch.isNotEmpty()) {
+                                    aiLastCopiedBatch = batch
+                                    val prompt = AiWordRelationsCodec.buildPromptForBatch(batch)
+                                    copyTextToClipboard("ai_jsonl_batch_prompt", prompt)
+                                    Toast.makeText(
+                                        context,
+                                        "已复制 ${batch.size} 词及 JSONL 提示词，请直接发给 AI",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
                                 }
                             },
                             leadingIcon = {
                                 Icon(
-                                    imageVector = Icons.Default.FolderOpen,
+                                    imageVector = Icons.Rounded.ContentCopy,
                                     contentDescription = null,
-                                    tint = if (isDark) EditorialSurfaceDark else WarmGoldLight,
+                                    tint = if (isDark) WarmGoldLight else WarmGoldDark,
                                     modifier = Modifier.size(16.dp)
                                 )
                             }
                         )
 
-                        if (isMdxImporting) {
-                            Spacer(modifier = Modifier.height(12.dp))
+                        // 核心双导入按钮行
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            EditorialObsidianButton(
+                                text = if (isAiImporting) "导入中..." else "从剪贴板导入",
+                                enabled = !isAiImporting,
+                                modifier = Modifier.weight(1f),
+                                onClick = {
+                                    if (isAiImporting) return@EditorialObsidianButton
+                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                    val clipText = cm?.primaryClip?.takeIf { it.itemCount > 0 }
+                                        ?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
+                                    if (clipText.isBlank()) {
+                                        Toast.makeText(context, "剪贴板为空，请先复制 AI 返回的 JSONL", Toast.LENGTH_SHORT).show()
+                                        return@EditorialObsidianButton
+                                    }
+                                    isAiImporting = true
+                                    scope.launch {
+                                        try {
+                                            importAiJsonlRawText(clipText)
+                                        } catch (e: Exception) {
+                                            Toast.makeText(context, "剪贴板导入失败: ${e.message}", Toast.LENGTH_LONG).show()
+                                        } finally {
+                                            isAiImporting = false
+                                        }
+                                    }
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Rounded.ContentPaste,
+                                        contentDescription = null,
+                                        tint = if (isDark) EditorialSurfaceDark else WarmGoldLight,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                }
+                            )
+
+                            EditorialGoldOutlineButton(
+                                text = "导入文本文件",
+                                enabled = !isAiImporting,
+                                modifier = Modifier.weight(1f),
+                                onClick = {
+                                    if (!isAiImporting) {
+                                        aiJsonlFileLauncher.launch(arrayOf("*/*"))
+                                    }
+                                }
+                            )
+                        }
+
+                        Text(
+                            text = "支持 .txt / .jsonl / .json / .md 及任意无后缀纯文本（内置二进制防呆拦截）",
+                            color = TextMuted,
+                            fontSize = 10.5.sp
+                        )
+
+                        if (isAiImporting) {
                             LinearProgressIndicator(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(6.dp)
+                                    .height(5.dp)
                                     .clip(RoundedCornerShape(3.dp)),
                                 color = WarmGold,
                                 trackColor = CardHighlight
                             )
-                            Spacer(modifier = Modifier.height(6.dp))
+                        }
+
+                        // 导入结果核对面板
+                        aiImportSummary?.let { summary ->
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(DarkBackground)
+                                    .border(1.dp, CardBorder, RoundedCornerShape(12.dp))
+                                    .padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = if (summary.importedCount > 0) {
+                                        "✓ 成功入库 ${summary.importedCount} 词（新增 ${summary.newlyAddedCount} · 覆盖 ${summary.overwrittenCount}）"
+                                    } else {
+                                        "⚠ 本次未入库任何词条"
+                                    },
+                                    color = if (summary.importedCount > 0) {
+                                        if (isDark) EditorialEmeraldBright else EditorialEmerald
+                                    } else {
+                                        EditorialTerracotta
+                                    },
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = "跳过无效行: ${summary.skippedLineCount} · 孤儿父词自动兜底: ${summary.orphanParentFixedCount}",
+                                    color = TextMuted,
+                                    fontSize = 11.sp,
+                                    fontFamily = FontFamily.Monospace
+                                )
+                                if (summary.errorSamples.isNotEmpty()) {
+                                    Text(
+                                        text = summary.errorSamples.joinToString("\n"),
+                                        color = EditorialTerracotta,
+                                        fontSize = 10.5.sp,
+                                        lineHeight = 14.sp,
+                                        fontFamily = FontFamily.Monospace
+                                    )
+                                }
+                                if (summary.missingFromLastBatch.isNotEmpty()) {
+                                    HorizontalDivider(color = CardBorder, thickness = 0.7.dp)
+                                    Text(
+                                        text = "本批 AI 漏回 ${summary.missingFromLastBatch.size} 词：${summary.missingFromLastBatch.joinToString(", ")}",
+                                        color = EditorialTerracotta,
+                                        fontSize = 11.sp,
+                                        lineHeight = 15.sp,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                    EditorialGoldOutlineButton(
+                                        text = "一键复制漏回词重跑 (${summary.missingFromLastBatch.size} 词)",
+                                        modifier = Modifier.fillMaxWidth(),
+                                        onClick = {
+                                            val missingSet = summary.missingFromLastBatch
+                                                .mapTo(HashSet()) { it.lowercase(Locale.US) }
+                                            val missingItems = aiLastCopiedBatch
+                                                .filter { it.word.trim().lowercase(Locale.US) in missingSet }
+                                                .ifEmpty {
+                                                    summary.missingFromLastBatch.map { w ->
+                                                        WordItem(id = "miss_$w", word = w)
+                                                    }
+                                                }
+                                            aiLastCopiedBatch = missingItems
+                                            copyTextToClipboard(
+                                                "ai_jsonl_missing_prompt",
+                                                AiWordRelationsCodec.buildPromptForBatch(missingItems)
+                                            )
+                                            Toast.makeText(
+                                                context,
+                                                "已复制 ${missingItems.size} 个漏回词重跑提示词",
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                        }
+                                    )
+                                }
+                            }
+                        }
+
+                        // 底部轻辅助栏
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
                             Text(
-                                text = mdxStatusText,
-                                color = TextMuted,
-                                fontSize = 11.sp,
-                                fontFamily = FontFamily.Monospace
+                                text = if (showAiPendingPreview) {
+                                    "收起未校验词 ▲"
+                                } else {
+                                    "查看未校验词 (${pendingAiWords.size}) ▼"
+                                },
+                                color = WarmGoldDark,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable { showAiPendingPreview = !showAiPendingPreview }
+                                    .padding(horizontal = 4.dp, vertical = 4.dp)
                             )
+                            Text(
+                                text = "导出 .jsonl 备份",
+                                color = if (aiVerifiedKeys.isNotEmpty()) TextPrimary else TextMuted,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable(enabled = aiVerifiedKeys.isNotEmpty()) {
+                                        aiExportJsonlLauncher.launch("ai_word_relations_backup.jsonl")
+                                    }
+                                    .padding(horizontal = 4.dp, vertical = 4.dp)
+                            )
+                        }
+
+                        if (showAiPendingPreview) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(DarkBackground)
+                                    .border(1.dp, CardBorder, RoundedCornerShape(10.dp))
+                                    .padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                if (pendingAiWords.isEmpty()) {
+                                    Text(
+                                        text = "当前范围已全部校验完成 ✓",
+                                        color = if (isDark) EditorialEmeraldBright else EditorialEmerald,
+                                        fontSize = 11.5.sp
+                                    )
+                                } else {
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        pendingAiWords.take(40).forEach { w ->
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(6.dp))
+                                                    .background(CardHighlight)
+                                                    .border(0.7.dp, CardBorder, RoundedCornerShape(6.dp))
+                                                    .padding(horizontal = 7.dp, vertical = 2.dp)
+                                            ) {
+                                                Text(
+                                                    text = w.word.trim(),
+                                                    color = TextSecondary,
+                                                    fontSize = 11.sp,
+                                                    fontFamily = FontFamily.Monospace
+                                                )
+                                            }
+                                        }
+                                        if (pendingAiWords.size > 40) {
+                                            Text(
+                                                text = "…等共 ${pendingAiWords.size} 词",
+                                                color = TextMuted,
+                                                fontSize = 11.sp,
+                                                modifier = Modifier.padding(top = 3.dp)
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        text = "复制全部剩余未校验词 (${pendingAiWords.size} 词)",
+                                        color = WarmGoldDark,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .clickable {
+                                                aiLastCopiedBatch = pendingAiWords
+                                                copyTextToClipboard(
+                                                    "ai_jsonl_all_pending",
+                                                    AiWordRelationsCodec.buildPromptForBatch(pendingAiWords)
+                                                )
+                                                Toast.makeText(
+                                                    context,
+                                                    "已复制全部 ${pendingAiWords.size} 个未校验词提示词",
+                                                    Toast.LENGTH_SHORT
+                                                ).show()
+                                            }
+                                            .padding(vertical = 2.dp)
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -1017,6 +1595,9 @@ fun DatabaseSettingsScreen(
                                             isSearching = true
                                             val (entry, latencyMicros) = LexiconSqliteEngine.lookupWithLatency(testQueryInput)
                                             testQueryResult = entry
+                                            testAiRelationResult = withContext(Dispatchers.IO) {
+                                                LexiconSqliteEngine.getAiWordRelationSync(testQueryInput.trim().lowercase(Locale.US))
+                                            }
                                             testLatencyMicros = latencyMicros
                                             testWordbookResult = actualRepo.findWordInWordbooks(testQueryInput)
                                             hasSearched = true
@@ -1272,8 +1853,87 @@ fun DatabaseSettingsScreen(
                                             fontFamily = FontFamily.Monospace
                                         )
                                     }
+
+                                    HorizontalDivider(color = Color.White.copy(alpha = 0.10f), thickness = 0.8.dp)
+                                    val aiRec = testAiRelationResult
+                                    Text(
+                                        text = if (aiRec != null) {
+                                            "AI 精校状态: ✓ 已精校（${aiRec.familyEdges.size} 家族 · ${aiRec.synonymsBySense.size} 组同义${if (aiRec.rootNote.isNotBlank()) " · 词根 ${aiRec.rootNote}" else ""}）"
+                                        } else {
+                                            "AI 精校状态: 未校验"
+                                        },
+                                        color = if (aiRec != null) EditorialEmeraldBright else EditorialInkOnDarkMuted,
+                                        fontSize = 11.sp,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontWeight = if (aiRec != null) FontWeight.Bold else FontWeight.Normal
+                                    )
                                 }
                             }
+                        }
+                    }
+                }
+            }
+
+            // ===================================================
+            // 卡片 5 (移至最底部): 外部 .mdx (MDict) 词典导入与富文本清洗
+            // ===================================================
+            item {
+                val isDark = LocalAppColors.current.isDark
+                EditorialCard {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Text(
+                            text = "外部 .mdx 词典解析导入",
+                            color = TextPrimary,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = "支持标准 MDict 格式二进制解包、zlib 块解压与 HTML 样式标签清洗，自动提取纯音标与中文释义入库。",
+                            color = TextSecondary,
+                            fontSize = 12.sp,
+                            lineHeight = 18.sp
+                        )
+
+                        Spacer(modifier = Modifier.height(14.dp))
+
+                        EditorialObsidianButton(
+                            text = if (isMdxImporting) "正在导入 MDX 词典..." else "选择外部 .mdx 词典文件",
+                            enabled = !isMdxImporting,
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = {
+                                if (!isMdxImporting) {
+                                    mdxFileLauncher.launch("*/*")
+                                }
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Default.FolderOpen,
+                                    contentDescription = null,
+                                    tint = if (isDark) EditorialSurfaceDark else WarmGoldLight,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        )
+
+                        if (isMdxImporting) {
+                            Spacer(modifier = Modifier.height(12.dp))
+                            LinearProgressIndicator(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(6.dp)
+                                    .clip(RoundedCornerShape(3.dp)),
+                                color = WarmGold,
+                                trackColor = CardHighlight
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = mdxStatusText,
+                                color = TextMuted,
+                                fontSize = 11.sp,
+                                fontFamily = FontFamily.Monospace
+                            )
                         }
                     }
                 }
