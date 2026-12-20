@@ -415,6 +415,10 @@ fun WordListScreen(
     }
 
     val isPureReadingWordbook = !isReadingProxyMode && trackFilter == DualTrackQuizEngine.TRACK_READ
+    val includeGlobalDemoted = trackFilter != DualTrackQuizEngine.TRACK_WRITE
+    var demoted0DisplayCount by remember { mutableIntStateOf(0) }
+    var transfer0DisplayCount by remember { mutableIntStateOf(0) }
+    var seenActiveDemotedIds by remember(filterStateKey) { mutableStateOf<Set<String>>(emptySet()) }
 
     fun reloadWords() {
         scope.launch {
@@ -425,18 +429,33 @@ fun WordListScreen(
             } else {
                 raw
             }
-            allWords = if (isPureReadingWordbook || isReadingProxyMode) {
+            if (includeGlobalDemoted) {
                 val activeDemoted = repository.getGlobalDemotedWords().filter {
                     it.studyStatus != 3 && !DualTrackQuizEngine.isInReadingDay2OrDay3(it)
                 }
-                if (activeDemoted.isEmpty()) {
-                    bookFiltered
-                } else {
-                    val demotedKeys = activeDemoted.map { it.word.trim().lowercase(Locale.US) }.toSet()
-                    activeDemoted + bookFiltered.filterNot { it.word.trim().lowercase(Locale.US) in demotedKeys }
+                val demotedKeys = activeDemoted.map { it.word.trim().lowercase(Locale.US) }.toSet()
+                val demoted0Count = activeDemoted.count { it.chapterId == WordbookRepository.UNIT_ZERO_DEMOTED_ID }
+
+                val remainingBook = bookFiltered.filterNot { it.word.trim().lowercase(Locale.US) in demotedKeys }
+                var transfer0Count = 0
+                val normalizedBookWords = remainingBook.map { w ->
+                    if (WordbookRepository.isTransferUnitZeroChapter(w.chapterId, w.chapterName)) {
+                        transfer0Count++
+                        w.copy(
+                            chapterId = WordbookRepository.UNIT_ZERO_DEMOTED_ID,
+                            chapterName = WordbookRepository.UNIT_ZERO_DEMOTED_NAME
+                        )
+                    } else {
+                        w
+                    }
                 }
+                demoted0DisplayCount = demoted0Count
+                transfer0DisplayCount = transfer0Count
+                allWords = activeDemoted + normalizedBookWords
             } else {
-                bookFiltered
+                demoted0DisplayCount = 0
+                transfer0DisplayCount = 0
+                allWords = bookFiltered
             }
             isLoading = false
         }
@@ -456,9 +475,9 @@ fun WordListScreen(
         reloadWords()
     }
 
-    // 全局打回池变动（例如清空某一打回桶）时立即刷新词表与单元列表
-    LaunchedEffect(globalDemotedWords.size, isPureReadingWordbook, isReadingProxyMode) {
-        if ((isPureReadingWordbook || isReadingProxyMode) && !isLoading) {
+    // 全局打回池发生任何变动时立即刷新词表与单元列表
+    LaunchedEffect(globalDemotedWords, includeGlobalDemoted) {
+        if (includeGlobalDemoted && !isLoading) {
             reloadWords()
         }
     }
@@ -477,8 +496,18 @@ fun WordListScreen(
         }
     }
 
-    // 合并词书章节列表
-    val mergedChapters = remember(safeChapters, allWords, trackFilter, isPureReadingWordbook, isReadingProxyMode, effectiveTargetStreak) {
+    // 合并词书章节列表（视图层将全局打回桶0 与本词书转移第0单元合体为同一个 U00 · 第0单元）
+    val mergedChapters = remember(
+        safeChapters,
+        allWords,
+        trackFilter,
+        includeGlobalDemoted,
+        demoted0DisplayCount,
+        transfer0DisplayCount,
+        isPureReadingWordbook,
+        isReadingProxyMode,
+        effectiveTargetStreak
+    ) {
         val result = mutableListOf<ChapterInfo>()
         val seenIds = mutableSetOf<String>()
         val seenNames = mutableSetOf<String>()
@@ -488,6 +517,9 @@ fun WordListScreen(
         for (ch in safeChapters) {
             val cid = ch.id.ifBlank { UUID.randomUUID().toString() }
             val cname = ch.name.ifBlank { "默认章节" }
+            if (includeGlobalDemoted && WordbookRepository.isTransferUnitZeroChapter(cid, cname)) {
+                continue
+            }
             if (seenIds.add(cid)) {
                 seenNames.add(cname.trim())
                 val list = byId[cid].takeUnless { it.isNullOrEmpty() } ?: byName[cname.trim()].orEmpty()
@@ -504,8 +536,17 @@ fun WordListScreen(
         }
         for (w in allWords) {
             val cid = w.chapterId.ifBlank { "ch_default" }
-            val cname = w.chapterName.ifBlank { "默认章节" }
-            if (!seenIds.contains(cid) && !seenNames.contains(cname.trim())) {
+            val cname = if (includeGlobalDemoted && cid == WordbookRepository.UNIT_ZERO_DEMOTED_ID) {
+                when {
+                    demoted0DisplayCount > 0 && transfer0DisplayCount > 0 ->
+                        "第0单元 · 打回${demoted0DisplayCount} + 转入${transfer0DisplayCount}"
+                    demoted0DisplayCount > 0 -> WordbookRepository.UNIT_ZERO_DEMOTED_NAME
+                    else -> WordbookRepository.UNIT_ZERO_TRANSFER_NAME
+                }
+            } else {
+                w.chapterName.ifBlank { "默认章节" }
+            }
+            if (!seenIds.contains(cid) && (cid == WordbookRepository.UNIT_ZERO_DEMOTED_ID || !seenNames.contains(cname.trim()))) {
                 seenIds.add(cid)
                 seenNames.add(cname.trim())
                 val list = byId[cid].takeUnless { it.isNullOrEmpty() } ?: byName[cname.trim()].orEmpty()
@@ -520,9 +561,11 @@ fun WordListScreen(
             }
         }
         val demotedOrdered = result
-            .filter { WordbookRepository.isDemotedUnitId(it.id) }
-            .sortedByDescending { WordbookRepository.parseDemotedUnitIndex(it.id) ?: Int.MIN_VALUE }
-        val normalOrdered = result.filterNot { WordbookRepository.isDemotedUnitId(it.id) }
+            .filter { WordbookRepository.isDemotedUnitId(it.id) || WordbookRepository.isTransferUnitZeroChapter(it.id, it.name) }
+            .sortedByDescending { WordbookRepository.parseDemotedUnitIndex(it.id) ?: 0 }
+        val normalOrdered = result.filterNot {
+            WordbookRepository.isDemotedUnitId(it.id) || WordbookRepository.isTransferUnitZeroChapter(it.id, it.name)
+        }
         demotedOrdered + normalOrdered
     }
 
@@ -530,21 +573,32 @@ fun WordListScreen(
         mergedChapters.filter { selectedChapterIds.contains(it.id) }.map { it.name.trim() }.toSet()
     }
 
-    LaunchedEffect(allWords, mergedChapters, isLoading) {
-        if (!isLoading && selectedChapterIds.isNotEmpty()) {
-            val validIds = mergedChapters.map { it.id }.toSet()
-            // 自动剔除已清空并销毁的打回单元 ID，避免筛选卡空
-            val prunedIds = selectedChapterIds.filter { it in validIds }.toSet()
-            if (prunedIds != selectedChapterIds) {
-                selectedChapterIds = prunedIds
-                return@LaunchedEffect
+    LaunchedEffect(allWords, mergedChapters, isLoading, includeGlobalDemoted) {
+        if (!isLoading) {
+            val activeDemotedIds = if (includeGlobalDemoted) {
+                mergedChapters.filter { WordbookRepository.isDemotedUnitId(it.id) }.map { it.id }.toSet()
+            } else {
+                emptySet()
             }
-            if (allWords.isNotEmpty()) {
-                val hasAnyMatch = allWords.any { w ->
-                    selectedChapterIds.contains(w.chapterId) || selectedChapterNames.contains(w.chapterName.trim())
+            val newlyAppearedDemoted = activeDemotedIds - seenActiveDemotedIds
+            seenActiveDemotedIds = activeDemotedIds
+
+            if (selectedChapterIds.isNotEmpty()) {
+                val validIds = mergedChapters.map { it.id }.toSet()
+                // 自动剔除已清空并销毁的旧打回桶，并将新出现/跨书常驻的全局打回桶自动并入可见范围
+                val prunedIds = selectedChapterIds.filter { it in validIds }.toSet()
+                val mergedSelection = prunedIds + newlyAppearedDemoted
+                if (mergedSelection != selectedChapterIds) {
+                    selectedChapterIds = mergedSelection
+                    return@LaunchedEffect
                 }
-                if (validIds.isNotEmpty() && (!selectedChapterIds.any { it in validIds } || !hasAnyMatch)) {
-                    selectedChapterIds = emptySet()
+                if (allWords.isNotEmpty()) {
+                    val hasAnyMatch = allWords.any { w ->
+                        selectedChapterIds.contains(w.chapterId) || selectedChapterNames.contains(w.chapterName.trim())
+                    }
+                    if (validIds.isNotEmpty() && (!selectedChapterIds.any { it in validIds } || !hasAnyMatch)) {
+                        selectedChapterIds = emptySet()
+                    }
                 }
             }
         }
@@ -625,9 +679,9 @@ fun WordListScreen(
         if (!isPureReadingWordbook || isUnitsClearedEmpty) {
             emptyList()
         } else {
-            val bookOnly = allReadingMistakes.filter { it.wordbookId == wordbook.id }
+            val globalMistakes = allReadingMistakes
             if (selectedChapterIds.isEmpty()) {
-                bookOnly
+                globalMistakes
             } else {
                 val scopedWords = allWords.filter { word ->
                     selectedChapterIds.contains(word.chapterId) ||
@@ -635,7 +689,7 @@ fun WordListScreen(
                 }
                 val scopedWordIds = scopedWords.map { it.id }.toHashSet()
                 val scopedWordTexts = scopedWords.map { it.word.trim().lowercase(Locale.US) }.toHashSet()
-                bookOnly.filter { rec ->
+                globalMistakes.filter { rec ->
                     (rec.wordId.isNotBlank() && rec.wordId in scopedWordIds) ||
                         rec.word.trim().lowercase(Locale.US) in scopedWordTexts
                 }

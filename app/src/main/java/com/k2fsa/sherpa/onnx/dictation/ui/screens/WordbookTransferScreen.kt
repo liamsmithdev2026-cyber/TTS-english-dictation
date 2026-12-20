@@ -108,7 +108,7 @@ fun WordbookTransferScreen(
     var selectedSourceId by remember { mutableStateOf(currentWordbook?.id ?: allWordbooks.firstOrNull()?.id ?: "") }
     var selectedTargetId by remember { mutableStateOf("") }
     var selectedScope by remember { mutableStateOf(TransferTrackScope.WRITE_ONLY) }
-    var removeFromSource by remember { mutableStateOf(false) }
+    var removeFromSource by remember { mutableStateOf(true) }
     var showWordPreview by remember { mutableStateOf(true) }
     var isTransferring by remember { mutableStateOf(false) }
     var transferResult by remember { mutableStateOf<WordbookTransferResult?>(null) }
@@ -559,7 +559,7 @@ fun WordbookTransferScreen(
                                                 fontWeight = FontWeight.SemiBold
                                             )
                                             Text(
-                                                text = if (removeFromSource) "开启：原书只保留已标熟词，转出的词仅留在目标书" else "关闭：原书保留原词条（安全复制转入第0单元）",
+                                                text = if (removeFromSource) "开启：原书只保留已标熟词，转出的词仅留在目标书；若原书已 100% 标熟，将自动归档并移除该词书" else "关闭：原书保留原词条（安全复制转入第0单元）",
                                                 color = TextSecondary,
                                                 fontSize = 11.5.sp
                                             )
@@ -808,7 +808,9 @@ fun WordbookTransferScreen(
                             if (result.skippedDuplicateCount > 0) {
                                 append("\n另有 ${result.skippedDuplicateCount} 个目标词书已包含的词汇已自动去重跳过。")
                             }
-                            if (result.removedFromSource) {
+                            if (result.sourceBookAutoDeleted) {
+                                append("\n原词书《${result.sourceTitle}》已 100% 标熟完成，已自动归档移除。")
+                            } else if (result.removedFromSource) {
                                 append("\n已从原词书《${result.sourceTitle}》移出上述转出词汇。")
                             }
                         },

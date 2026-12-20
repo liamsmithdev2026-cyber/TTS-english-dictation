@@ -532,11 +532,14 @@ fun DualTrackStudyScreen(
             if (!hasLoadedSnapshot) {
                 isLoading = true
             }
-            // 并发拉取当前词书与全局阅读轨词条，全部就绪后再一次性原子提交，彻底消灭“半成品中间帧”
+            // 并发拉取当前词书、全局阅读轨词条与最新全局打回池，全部就绪后再一次性原子提交，彻底消灭“半成品中间帧”
             val (freshBookWords, freshGlobalWords) = coroutineScope {
                 val curDeferred = async(Dispatchers.IO) { repository.getWords(wb.id) }
                 val globalDeferred = async(Dispatchers.IO) { repository.getAllGlobalReadingWords() }
-                curDeferred.await() to globalDeferred.await()
+                val demotedDeferred = async(Dispatchers.IO) { repository.getGlobalDemotedWords() }
+                val result = curDeferred.await() to globalDeferred.await()
+                demotedDeferred.await()
+                result
             }
             allWords = freshBookWords
             globalReadingWords = freshGlobalWords
@@ -554,12 +557,20 @@ fun DualTrackStudyScreen(
         val activeDemoted = globalDemotedWords.filter {
             it.studyStatus != 3 && !DualTrackQuizEngine.isInReadingDay2OrDay3(it)
         }
-        if (activeDemoted.isEmpty()) {
-            bookRead
-        } else {
-            val demotedKeys = activeDemoted.map { it.word.trim().lowercase(Locale.US) }.toSet()
-            activeDemoted + bookRead.filterNot { it.word.trim().lowercase(Locale.US) in demotedKeys }
-        }
+        val demotedKeys = activeDemoted.map { it.word.trim().lowercase(Locale.US) }.toSet()
+        val normalizedBookRead = bookRead
+            .filterNot { it.word.trim().lowercase(Locale.US) in demotedKeys }
+            .map { w ->
+                if (WordbookRepository.isTransferUnitZeroChapter(w.chapterId, w.chapterName)) {
+                    w.copy(
+                        chapterId = WordbookRepository.UNIT_ZERO_DEMOTED_ID,
+                        chapterName = WordbookRepository.UNIT_ZERO_DEMOTED_NAME
+                    )
+                } else {
+                    w
+                }
+            }
+        activeDemoted + normalizedBookRead
     }
 
     val readingChapters = remember(currentWordbook?.chapters, allReadingWords, globalDemotedWords) {
@@ -573,13 +584,19 @@ fun DualTrackStudyScreen(
         for (demCh in repository.buildGlobalDemotedChapters(globalDemotedWords)) {
             if (seenIds.add(demCh.id)) {
                 seenNames.add(demCh.name.trim())
-                result.add(demCh)
+                val mergedCount = if (demCh.id == WordbookRepository.UNIT_ZERO_DEMOTED_ID) {
+                    byId[demCh.id]?.size ?: demCh.wordCount
+                } else {
+                    demCh.wordCount
+                }
+                result.add(demCh.copy(wordCount = mergedCount))
             }
         }
 
         for (ch in safeChapters) {
             val cid = ch.id.ifBlank { UUID.randomUUID().toString() }
             val cname = ch.name.ifBlank { "默认章节" }
+            if (WordbookRepository.isTransferUnitZeroChapter(cid, cname)) continue
             if (seenIds.add(cid)) {
                 seenNames.add(cname.trim())
                 val list = byId[cid].takeUnless { it.isNullOrEmpty() } ?: byName[cname.trim()].orEmpty()
@@ -591,7 +608,7 @@ fun DualTrackStudyScreen(
         for (w in allReadingWords) {
             val cid = w.chapterId.ifBlank { "ch_default" }
             val cname = w.chapterName.ifBlank { "默认章节" }
-            if (!seenIds.contains(cid) && !seenNames.contains(cname.trim())) {
+            if (!seenIds.contains(cid) && (cid == WordbookRepository.UNIT_ZERO_DEMOTED_ID || !seenNames.contains(cname.trim()))) {
                 seenIds.add(cid)
                 seenNames.add(cname.trim())
                 val list = byId[cid].takeUnless { it.isNullOrEmpty() } ?: byName[cname.trim()].orEmpty()

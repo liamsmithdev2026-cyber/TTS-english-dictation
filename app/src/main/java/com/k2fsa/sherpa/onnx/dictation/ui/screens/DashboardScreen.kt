@@ -168,8 +168,25 @@ fun DashboardScreen(
     var pieDialogTargetWb by remember { mutableStateOf<Wordbook?>(null) }
     var pieDialogWords by remember { mutableStateOf<List<WordItem>>(emptyList()) }
     var currentTransferStats by remember { mutableStateOf<WordbookTransferStats?>(null) }
+    val transferStatsVersion by repository.transferStatsVersionFlow.collectAsState()
+    val autoCompletedMsg by repository.autoCompletedBookMessageFlow.collectAsState()
 
-    LaunchedEffect(currentWordbook?.id, currentWordbook?.totalWords, currentWordbook?.learnedWords, allWordbooks.size) {
+    LaunchedEffect(autoCompletedMsg) {
+        val msg = autoCompletedMsg
+        if (!msg.isNullOrBlank()) {
+            Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+            repository.consumeAutoCompletedBookMessage()
+        }
+    }
+
+    LaunchedEffect(
+        currentWordbook?.id,
+        currentWordbook?.totalWords,
+        currentWordbook?.learnedWords,
+        currentWordbook?.chapters?.size,
+        allWordbooks.size,
+        transferStatsVersion
+    ) {
         val activeId = currentWordbook?.id
         currentTransferStats = if (!activeId.isNullOrBlank()) {
             withContext(Dispatchers.IO) {

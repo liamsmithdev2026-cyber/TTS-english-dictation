@@ -48,6 +48,16 @@ class WordbookRepository(private val context: Context) {
     private val _globalDemotedWordsFlow = MutableStateFlow<List<WordItem>>(emptyList())
     val globalDemotedWordsFlow: StateFlow<List<WordItem>> = _globalDemotedWordsFlow.asStateFlow()
 
+    private val _transferStatsVersionFlow = MutableStateFlow(0L)
+    val transferStatsVersionFlow: StateFlow<Long> = _transferStatsVersionFlow.asStateFlow()
+
+    private val _autoCompletedBookMessageFlow = MutableStateFlow<String?>(null)
+    val autoCompletedBookMessageFlow: StateFlow<String?> = _autoCompletedBookMessageFlow.asStateFlow()
+
+    fun consumeAutoCompletedBookMessage() {
+        _autoCompletedBookMessageFlow.value = null
+    }
+
     private val _statsFlow = MutableStateFlow(DashboardStats())
     val statsFlow: StateFlow<DashboardStats> = _statsFlow.asStateFlow()
 
@@ -1181,6 +1191,7 @@ class WordbookRepository(private val context: Context) {
             if (status == 3 && updatedWbId.isNotBlank()) {
                 CoroutineScope(Dispatchers.IO).launch {
                     syncMasteredWordAcrossOtherWordbooks(updatedWbId, resolvedWord)
+                    autoDeleteIfFullyMastered(updatedWbId)
                 }
             }
         }
@@ -1386,6 +1397,9 @@ class WordbookRepository(private val context: Context) {
         }
         if (updatedWordsList.isNotEmpty()) {
             LexiconSqliteEngine.batchSyncWordItemsToDb(updatedWordsList, wbTitle, allowStatusOverwrite = false)
+            if (updatedWordsList.all { it.studyStatus == 3 }) {
+                autoDeleteIfFullyMastered(wordbookId)
+            }
         }
     }
 
@@ -1429,6 +1443,7 @@ class WordbookRepository(private val context: Context) {
                 DailyStudyLogRepository.recordLearned(context, 1)
                 CoroutineScope(Dispatchers.IO).launch {
                     syncMasteredWordAcrossOtherWordbooks(wordbookId, item.word)
+                    autoDeleteIfFullyMastered(wordbookId)
                 }
             }
         }
@@ -1616,8 +1631,14 @@ class WordbookRepository(private val context: Context) {
             if (becameMastered) {
                 MasteredWordsRegistry.markMastered(context, item.word)
                 DailyStudyLogRepository.recordLearned(context, 1)
+                val booksSnapshot = _wordbooksFlow.value.map { it.id }
                 CoroutineScope(Dispatchers.IO).launch {
                     syncMasteredWordAcrossOtherWordbooks(activeWordbookId, item.word)
+                    for (bid in booksSnapshot) {
+                        if (bid != LEARNED_ARCHIVE_WORDBOOK_ID) {
+                            autoDeleteIfFullyMastered(bid)
+                        }
+                    }
                 }
             }
         }
@@ -2180,8 +2201,22 @@ class WordbookRepository(private val context: Context) {
         const val LEARNED_ARCHIVE_WORDBOOK_TITLE = "已学归档词库"
         const val UNIT_ZERO_DEMOTED_ID = "ch_unit_0_demoted"
         const val UNIT_ZERO_DEMOTED_NAME = "第0单元 · 终检打回"
+        const val UNIT_ZERO_TRANSFER_ID = "ch_unit_0_transfer"
+        const val UNIT_ZERO_TRANSFER_NAME = "第0单元 · 词书转入"
         const val DEMOTED_UNIT_PREFIX = "ch_unit_demoted_n"
         const val DEMOTED_UNIT_MAX_SIZE = 25
+
+        fun isTransferUnitZeroChapter(chapterId: String?, chapterName: String? = null): Boolean {
+            val id = chapterId?.trim().orEmpty()
+            if (id == UNIT_ZERO_TRANSFER_ID) return true
+            if (isDemotedUnitId(id)) return false
+            val name = chapterName?.trim().orEmpty()
+            return name.startsWith("第0单元") || name.startsWith("第 0 单元")
+        }
+
+        fun isAnyUnitZeroOrDemoted(chapterId: String?, chapterName: String? = null): Boolean {
+            return isDemotedUnitId(chapterId) || isTransferUnitZeroChapter(chapterId, chapterName)
+        }
 
         /**
          * 解析打回分桶序号：ch_unit_0_demoted -> 0, ch_unit_demoted_n1 -> -1, ch_unit_demoted_n2 -> -2；非打回单元返回 null
@@ -2208,14 +2243,17 @@ class WordbookRepository(private val context: Context) {
          * 统一格式化矩阵格子编号，确保前置 0/-1/-2/-3 打回桶绝不挤压正文单元编号
          */
         fun formatUnitShortLabel(chapters: List<ChapterInfo>, origIdx: Int): String {
-            val ch = chapters.getOrNull(origIdx) ?: return String.format(Locale.US, "%02d", origIdx)
+            val ch = chapters.getOrNull(origIdx) ?: return String.format(Locale.US, "%02d", origIdx + 1)
             val demotedIdx = parseDemotedUnitIndex(ch.id)
             if (demotedIdx != null) {
                 return if (demotedIdx == 0) "00" else demotedIdx.toString()
             }
-            val hasAnyDemoted = chapters.any { isDemotedUnitId(it.id) }
-            val normalRank = chapters.take(origIdx).count { !isDemotedUnitId(it.id) }
-            val displayNum = if (hasAnyDemoted) normalRank + 1 else normalRank
+            if (isTransferUnitZeroChapter(ch.id, ch.name)) {
+                return "00"
+            }
+            val hasAnyPrefixUnit = chapters.any { isAnyUnitZeroOrDemoted(it.id, it.name) }
+            val normalRank = chapters.take(origIdx).count { !isAnyUnitZeroOrDemoted(it.id, it.name) }
+            val displayNum = if (hasAnyPrefixUnit) normalRank + 1 else normalRank
             return String.format(Locale.US, "%02d", displayNum)
         }
 
@@ -2409,6 +2447,33 @@ class WordbookRepository(private val context: Context) {
     }
 
     /**
+     * 检查指定词书是否已 100% 标熟（或转移移出后已无任何未标熟词）：
+     * 若满足条件且非系统归档库，自动调用 deleteWordbook() 将全部已标熟词归档入永久库并销毁该已完成词书。
+     */
+    suspend fun autoDeleteIfFullyMastered(
+        wordbookId: String,
+        preferredNextBookId: String? = null
+    ): String? = withContext(Dispatchers.IO) {
+        if (wordbookId.isBlank() || wordbookId == LEARNED_ARCHIVE_WORDBOOK_ID) return@withContext null
+        val (bookTitle, shouldDelete) = mutex.withLock {
+            val wb = _wordbooksFlow.value.firstOrNull { it.id == wordbookId }
+                ?: return@withLock ("" to false)
+            val words = readWordsFromDiskUnsynced(wordbookId)
+            val allMastered = words.isEmpty() || words.all { it.studyStatus == 3 }
+            wb.title to allMastered
+        }
+        if (!shouldDelete || bookTitle.isBlank()) return@withContext null
+
+        deleteWordbook(wordbookId)
+        if (!preferredNextBookId.isNullOrBlank() && _wordbooksFlow.value.any { it.id == preferredNextBookId }) {
+            setCurrentWordbook(preferredNextBookId)
+        }
+        _transferStatsVersionFlow.value = _transferStatsVersionFlow.value + 1L
+        _autoCompletedBookMessageFlow.value = "《$bookTitle》已 100% 标熟完成，已自动归档移除"
+        bookTitle
+    }
+
+    /**
      * 将从相册选择的 Uri 安全降采样（<=800x1000）并压缩保存到 App 私有目录 covers
      */
     suspend fun saveImageToPrivateDir(uri: Uri): String = withContext(Dispatchers.IO) {
@@ -2508,13 +2573,13 @@ class WordbookRepository(private val context: Context) {
     suspend fun transferUnmasteredWords(
         sourceWordbookId: String,
         targetWordbookId: String,
-        removeFromSource: Boolean = false,
+        removeFromSource: Boolean = true,
         trackScope: TransferTrackScope = TransferTrackScope.ALL_UNMASTERED
     ): WordbookTransferResult = withContext(Dispatchers.IO) {
         require(sourceWordbookId.isNotBlank() && targetWordbookId.isNotBlank()) { "请选择有效词书" }
         require(sourceWordbookId != targetWordbookId) { "转出词书与目标词书不能是同一本" }
 
-        mutex.withLock {
+        val rawResult = mutex.withLock {
             val allBooks = _wordbooksFlow.value.toMutableList()
             val sourceBook = allBooks.find { it.id == sourceWordbookId }
                 ?: throw IllegalArgumentException("未找到转出词书")
@@ -2538,12 +2603,23 @@ class WordbookRepository(private val context: Context) {
                 "《${sourceBook.title}》在「${trackScope.label}」范围内暂无可转移词汇"
             }
 
-            val targetWords = readWordsFromDiskUnsynced(targetWordbookId)
-            val unit0Name = "第0单元 ${sourceBook.title}"
+            val rawTargetWords = readWordsFromDiskUnsynced(targetWordbookId)
+            val unit0Id = UNIT_ZERO_TRANSFER_ID
+            val unit0Name = UNIT_ZERO_TRANSFER_NAME
 
+            // 合并目标词书内历史上生成的随机 UUID「第0单元 ...」转移章到统一 ID
             val oldTargetChapters = targetBook.chapters
-            val existingUnit0 = oldTargetChapters.firstOrNull { it.name.trim() == unit0Name.trim() }
-            val unit0Id = existingUnit0?.id ?: UUID.randomUUID().toString()
+            val legacyTransferChapterIds = oldTargetChapters
+                .filter { it.id != unit0Id && isTransferUnitZeroChapter(it.id, it.name) }
+                .map { it.id }
+                .toSet()
+            val targetWords = rawTargetWords.map { tw ->
+                if (tw.chapterId in legacyTransferChapterIds || isTransferUnitZeroChapter(tw.chapterId, tw.chapterName)) {
+                    tw.copy(chapterId = unit0Id, chapterName = unit0Name)
+                } else {
+                    tw
+                }
+            }
 
             val existingTargetKeys = targetWords.map { it.word.trim().lowercase() }.filter { it.isNotBlank() }.toMutableSet()
             val transferredItems = mutableListOf<WordItem>()
@@ -2553,11 +2629,12 @@ class WordbookRepository(private val context: Context) {
             for (w in unmasteredWords) {
                 val key = w.word.trim().lowercase()
                 if (key.isBlank()) continue
+                // 即使目标书已包含该词而跳过重复写入，仍标记为已移出源书，避免横条永远残留
+                movedSourceIds.add(w.id)
                 if (!existingTargetKeys.add(key)) {
                     skippedDuplicateCount++
                     continue
                 }
-                movedSourceIds.add(w.id)
                 transferredItems.add(
                     w.copy(
                         id = UUID.randomUUID().toString(),
@@ -2567,19 +2644,19 @@ class WordbookRepository(private val context: Context) {
                 )
             }
 
-            if (transferredItems.isNotEmpty()) {
+            if (transferredItems.isNotEmpty() || legacyTransferChapterIds.isNotEmpty()) {
                 val unit0Chapter = ChapterInfo(
                     id = unit0Id,
                     name = unit0Name,
                     wordCount = 0,
                     learnedCount = 0
                 )
-                // 必定将「第0单元 <上一本书名>」置于第一单元之前（索引 0）
-                val reorderedChapters = listOf(unit0Chapter) + oldTargetChapters.filter { it.id != unit0Id }
+                val reorderedChapters = listOf(unit0Chapter) + oldTargetChapters.filter {
+                    it.id != unit0Id && it.id !in legacyTransferChapterIds
+                }
                 allBooks[targetIdx] = targetBook.copy(chapters = reorderedChapters)
                 _wordbooksFlow.value = allBooks
 
-                // 将属于第0单元的词放在整本词书最前面（保证默认排序也位于第一单元之前）
                 val existingUnit0Words = targetWords.filter { it.chapterId == unit0Id }
                 val otherTargetWords = targetWords.filter { it.chapterId != unit0Id }
                 val mergedTargetWords = existingUnit0Words + transferredItems + otherTargetWords
@@ -2587,7 +2664,7 @@ class WordbookRepository(private val context: Context) {
                 getWordsFile(targetWordbookId).writeText(gson.toJson(mergedTargetWords))
                 updateWordbookProgress(targetWordbookId, mergedTargetWords)
 
-                // 如果目标词书当前存在局部单元过滤（含默认/W轨/R轨），把新建的第0单元自动勾选进去，避免刚转完看不到
+                // 如果目标词书当前存在局部单元过滤，把第0单元自动勾选进去，避免刚转完看不到
                 val filterKeys = listOf(
                     targetWordbookId,
                     "${targetWordbookId}_${DualTrackQuizEngine.TRACK_WRITE}",
@@ -2599,7 +2676,9 @@ class WordbookRepository(private val context: Context) {
                         WordListFilterStateStore.saveFilterState(
                             context,
                             fk,
-                            filterState.copy(selectedChapterIds = filterState.selectedChapterIds + unit0Id)
+                            filterState.copy(
+                                selectedChapterIds = (filterState.selectedChapterIds - legacyTransferChapterIds) + unit0Id
+                            )
                         )
                     }
                 }
@@ -2610,6 +2689,19 @@ class WordbookRepository(private val context: Context) {
                     w.studyStatus == 3 || w.id !in movedSourceIds
                 }
                 getWordsFile(sourceWordbookId).writeText(gson.toJson(remainingSourceWords))
+                val keptChapterIds = remainingSourceWords.map { it.chapterId }.toSet()
+                val keptChapterNames = remainingSourceWords.map { it.chapterName.trim() }.toSet()
+                val latestBooks = _wordbooksFlow.value.toMutableList()
+                val sIdx = latestBooks.indexOfFirst { it.id == sourceWordbookId }
+                if (sIdx != -1) {
+                    val sb = latestBooks[sIdx]
+                    latestBooks[sIdx] = sb.copy(
+                        chapters = sb.chapters.filter {
+                            it.id in keptChapterIds || it.name.trim() in keptChapterNames
+                        }
+                    )
+                    _wordbooksFlow.value = latestBooks
+                }
                 updateWordbookProgress(sourceWordbookId, remainingSourceWords)
             }
 
@@ -2620,9 +2712,17 @@ class WordbookRepository(private val context: Context) {
                 unit0Name = unit0Name,
                 transferredCount = transferredItems.size,
                 skippedDuplicateCount = skippedDuplicateCount,
-                removedFromSource = removeFromSource && transferredItems.isNotEmpty()
+                removedFromSource = removeFromSource && movedSourceIds.isNotEmpty()
             )
         }
+
+        _transferStatsVersionFlow.value = _transferStatsVersionFlow.value + 1L
+        val autoDeletedTitle = if (removeFromSource) {
+            autoDeleteIfFullyMastered(sourceWordbookId, preferredNextBookId = targetWordbookId)
+        } else {
+            null
+        }
+        rawResult.copy(sourceBookAutoDeleted = autoDeletedTitle != null)
     }
 
     /**
@@ -2843,7 +2943,8 @@ data class WordbookTransferResult(
     val unit0Name: String,
     val transferredCount: Int,
     val skippedDuplicateCount: Int,
-    val removedFromSource: Boolean
+    val removedFromSource: Boolean,
+    val sourceBookAutoDeleted: Boolean = false
 )
 
 data class DbReconcileReport(
