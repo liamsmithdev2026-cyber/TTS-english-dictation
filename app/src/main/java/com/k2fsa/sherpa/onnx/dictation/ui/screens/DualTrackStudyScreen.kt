@@ -114,6 +114,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Calendar
@@ -1901,8 +1902,7 @@ fun DualTrackStudyScreen(
                         }
                     },
                     onContinueStep2 = { nextStage2Words ->
-                        val fallbackStep2 = DualTrackQuizEngine.getStep2ReadingWords(allReadingWords)
-                        val launchWords = nextStage2Words.ifEmpty { fallbackStep2 }
+                        val launchWords = nextStage2Words
                         val shuffledStage2 = launchWords.shuffled()
                         if (!activeSpec.isMistakeReview) {
                             if (shuffledStage2.isNotEmpty()) {
@@ -2488,11 +2488,7 @@ fun DualTrackStudyScreen(
                         }
                     },
                     onContinueStep2 = { nextStage2Words ->
-                        val fallbackPending = (
-                            DualTrackQuizEngine.getWriteProxyPendingStage2Words(allWords, effectiveWriteM) +
-                                DualTrackQuizEngine.getStep2ReadingWords(allReadingWords)
-                            ).distinctBy { it.id }
-                        val launchWords = nextStage2Words.ifEmpty { fallbackPending }
+                        val launchWords = nextStage2Words
                         val shuffledStage2 = launchWords.shuffled()
                         if (shuffledStage2.isNotEmpty()) {
                             DualTrackQuizEngine.saveProxyCheckpoint(
@@ -2954,7 +2950,18 @@ private fun Step1EnToCnScreen(
     var autoAdvancePaused by remember(sessionKey, cursor) { mutableStateOf(false) }
     var inspectedChoiceIdx by remember(sessionKey, cursor) { mutableStateOf<Int?>(null) }
     var latestSnapshot by remember { mutableStateOf(allPoolWords) }
-    var pendingPersistJob by remember(sessionKey) { mutableStateOf<Job?>(null) }
+    val activePersistJobs = remember(sessionKey) { mutableListOf<Job>() }
+    fun trackPersistJob(block: suspend () -> Unit) {
+        lateinit var job: Job
+        job = scope.launch {
+            try {
+                block()
+            } finally {
+                activePersistJobs.remove(job)
+            }
+        }
+        activePersistJobs.add(job)
+    }
 
     var history by remember(sessionKey) { mutableStateOf<List<QuizHistoryItem>>(emptyList()) }
     var reviewIndex by remember(sessionKey) { mutableStateOf<Int?>(null) }
@@ -3094,7 +3101,7 @@ private fun Step1EnToCnScreen(
         }
         delay(autoAdvanceDelayMs)
         if (cursor + 1 >= queue.size) {
-            pendingPersistJob?.join()
+            activePersistJobs.toList().joinAll()
             flushStep1Telemetry()
             val fresh = repository.getWords(wordbookId)
             val finalList = fresh.ifEmpty { latestSnapshot }
@@ -3272,22 +3279,19 @@ private fun Step1EnToCnScreen(
                 }
             }
         } else if (currentWord == null || question == null) {
-            val nextStage2Words = remember(latestSnapshot, mode, targetWriteStreak, passedBatchIds, failedInBatchIds) {
-                if (mode == DrillTrackMode.PROXY_MIXED) {
-                    val passedInBatch = latestSnapshot.filter { it.id in passedBatchIds && it.id !in failedInBatchIds }
-                    val wPending = DualTrackQuizEngine.getWriteProxyPendingStage2Words(latestSnapshot, targetWriteStreak)
-                        .filter { it.id !in failedInBatchIds }
-                    val rPending = DualTrackQuizEngine.getStep2ReadingWords(
-                        latestSnapshot.filter { DualTrackQuizEngine.effectiveTrack(it) == DualTrackQuizEngine.TRACK_READ }
-                    ).filter { it.id !in failedInBatchIds }
-                    (passedInBatch + wPending + rPending).distinctBy { it.id }
-                } else {
-                    val passedInBatch = latestSnapshot.filter { it.id in passedBatchIds && it.id !in failedInBatchIds }
-                    val rPending = DualTrackQuizEngine.getStep2ReadingWords(
-                        latestSnapshot.filter { DualTrackQuizEngine.effectiveTrack(it) == DualTrackQuizEngine.TRACK_READ }
-                    ).filter { it.id !in failedInBatchIds }
-                    (passedInBatch + rPending).distinctBy { it.id }
-                }
+            val nextStage2Words = remember(queue, latestSnapshot, passedBatchIds, failedInBatchIds) {
+                val snapshotById = latestSnapshot.associateBy { it.id }
+                val snapshotByWord = latestSnapshot.associateBy { it.word.trim().lowercase(Locale.US) }
+                queue
+                    .asSequence()
+                    .filter { it.id in passedBatchIds && it.id !in failedInBatchIds }
+                    .distinctBy { it.id }
+                    .map { orig ->
+                        snapshotById[orig.id]
+                            ?: snapshotByWord[orig.word.trim().lowercase(Locale.US)]
+                            ?: orig
+                    }
+                    .toList()
             }
             val latestStep2Count = nextStage2Words.size
             val canLaunchNextBatchDirectly = latestStep2Count == 0 && remainingBatchCount > 0 && onStartNextBatch != null
@@ -3527,7 +3531,7 @@ private fun Step1EnToCnScreen(
                                     reinforcedDoneIds = reinforcedDoneIds + currentWord.id
                                     passedBatchIds = passedBatchIds - currentWord.id
                                     if (!useRBehavior) {
-                                        pendingPersistJob = scope.launch {
+                                        trackPersistJob {
                                             val updated = repository.updateWordDualTrack(wordbookId, currentWord.id) { item ->
                                                 item.copy(
                                                     wProxyStage1Done = false,
@@ -3541,7 +3545,7 @@ private fun Step1EnToCnScreen(
                                             }
                                         }
                                     } else {
-                                        pendingPersistJob = scope.launch {
+                                        trackPersistJob {
                                             val updated = repository.syncGlobalReadingWordUpdate(wordbookId, currentWord) { item ->
                                                 if (item.studyStatus == 3 || DualTrackQuizEngine.isInReadingDay2OrDay3(item)) {
                                                     item.copy(lastStudiedTime = now)
@@ -3565,7 +3569,7 @@ private fun Step1EnToCnScreen(
                                     clearedCount += 1
                                     passedBatchIds = passedBatchIds + currentWord.id
                                     if (!useRBehavior) {
-                                        pendingPersistJob = scope.launch {
+                                        trackPersistJob {
                                             val updated = repository.updateWordDualTrack(wordbookId, currentWord.id) { item ->
                                                 val alreadyFullOrMastered = item.studyStatus == 3 ||
                                                     DualTrackQuizEngine.isWriteReadyForFinalCheck(item, targetWriteStreak)
@@ -3588,7 +3592,7 @@ private fun Step1EnToCnScreen(
                                         if (isMistakeReview) {
                                             ReadingMistakeRepository.markWordResolvedGlobally(context, currentWord.word)
                                         }
-                                        pendingPersistJob = scope.launch {
+                                        trackPersistJob {
                                             val updated = repository.syncGlobalReadingWordUpdate(wordbookId, currentWord) { item ->
                                                 if (item.studyStatus == 3 || DualTrackQuizEngine.isInReadingDay2OrDay3(item)) {
                                                     item.copy(lastStudiedTime = now)
@@ -3617,7 +3621,7 @@ private fun Step1EnToCnScreen(
                                 passedBatchIds = passedBatchIds - currentWord.id
                                 queue = queue + currentWord
                                 if (!useRBehavior) {
-                                    pendingPersistJob = scope.launch {
+                                    trackPersistJob {
                                         val updated = repository.updateWordDualTrack(wordbookId, currentWord.id) { item ->
                                             item.copy(
                                                 studyStatus = maxOf(item.studyStatus, 1),
@@ -3639,7 +3643,7 @@ private fun Step1EnToCnScreen(
                                         wrongOptionText = choice.text,
                                         isTimeout = false
                                     )
-                                    pendingPersistJob = scope.launch {
+                                    trackPersistJob {
                                         val updated = repository.syncGlobalReadingWordUpdate(wordbookId, currentWord) { item ->
                                             if (item.studyStatus == 3) {
                                                 item
@@ -3705,7 +3709,7 @@ private fun Step1EnToCnScreen(
                                 feedbackText = feedbackText
                             )
                             if (!useRBehavior) {
-                                pendingPersistJob = scope.launch {
+                                trackPersistJob {
                                     val updated = repository.updateWordDualTrack(wordbookId, currentWord.id) { item ->
                                         item.copy(
                                             studyStatus = maxOf(item.studyStatus, 1),
@@ -3727,7 +3731,7 @@ private fun Step1EnToCnScreen(
                                     wrongOptionText = "主动标记：不认识",
                                     isTimeout = false
                                 )
-                                pendingPersistJob = scope.launch {
+                                trackPersistJob {
                                     val updated = repository.syncGlobalReadingWordUpdate(wordbookId, currentWord) { item ->
                                         if (item.studyStatus == 3) {
                                             item
@@ -3830,7 +3834,7 @@ private fun Step1EnToCnScreen(
                                 .clickable {
                                     if (isLast) {
                                         scope.launch {
-                                            pendingPersistJob?.join()
+                                            activePersistJobs.toList().joinAll()
                                             flushStep1Telemetry()
                                             val fresh = repository.getWords(wordbookId)
                                             val finalList = fresh.ifEmpty { latestSnapshot }
@@ -3912,7 +3916,18 @@ private fun Step2CnToEnScreen(
     var autoAdvancePaused by remember(sessionKey, cursor) { mutableStateOf(false) }
     var inspectedChoiceIdx by remember(sessionKey, cursor) { mutableStateOf<Int?>(null) }
     var latestSnapshot by remember { mutableStateOf(allPoolWords) }
-    var pendingPersistJob by remember(sessionKey) { mutableStateOf<Job?>(null) }
+    val activePersistJobs = remember(sessionKey) { mutableListOf<Job>() }
+    fun trackPersistJob(block: suspend () -> Unit) {
+        lateinit var job: Job
+        job = scope.launch {
+            try {
+                block()
+            } finally {
+                activePersistJobs.remove(job)
+            }
+        }
+        activePersistJobs.add(job)
+    }
 
     var history by remember(sessionKey) { mutableStateOf<List<QuizHistoryItem>>(emptyList()) }
     var reviewIndex by remember(sessionKey) { mutableStateOf<Int?>(null) }
@@ -4044,7 +4059,7 @@ private fun Step2CnToEnScreen(
         }
         delay(autoAdvanceDelayMs + 250L)
         if (cursor + 1 >= shuffledQueue.size) {
-            pendingPersistJob?.join()
+            activePersistJobs.toList().joinAll()
             flushStep2Telemetry()
             val fresh = repository.getWords(wordbookId)
             val finalList = fresh.ifEmpty { latestSnapshot }
@@ -4396,7 +4411,7 @@ private fun Step2CnToEnScreen(
                                 if (!useRBehavior) {
                                     wPassedCount += 1
                                     if (!wasAlreadyMastered && !wasAlreadyReady && reachedTarget) reachedFinalCount += 1
-                                    pendingPersistJob = scope.launch {
+                                    trackPersistJob {
                                         val updated = repository.updateWordDualTrack(wordbookId, currentWord.id) { item ->
                                             if (item.studyStatus == 3) {
                                                 item.copy(wProxyStage1Done = false, lastStudiedTime = now)
@@ -4425,7 +4440,7 @@ private fun Step2CnToEnScreen(
                                     rLockedCount += 1
                                     ReadingMistakeRepository.markWordResolvedGlobally(context, currentWord.word)
                                     val lockUntil = DualTrackQuizEngine.lock24HoursMillis(now)
-                                    pendingPersistJob = scope.launch {
+                                    trackPersistJob {
                                         val updated = repository.syncGlobalReadingWordUpdate(wordbookId, currentWord) { item ->
                                             if (item.studyStatus == 3 || DualTrackQuizEngine.isInReadingDay2OrDay3(item)) {
                                                 item.copy(lastStudiedTime = now)
@@ -4450,7 +4465,7 @@ private fun Step2CnToEnScreen(
                                 autoAdvancePaused = true
                                 failedCount += 1
                                 if (!useRBehavior) {
-                                    pendingPersistJob = scope.launch {
+                                    trackPersistJob {
                                         val updated = repository.updateWordDualTrack(wordbookId, currentWord.id) { item ->
                                             item.copy(
                                                 studyStatus = maxOf(item.studyStatus, 1),
@@ -4472,7 +4487,7 @@ private fun Step2CnToEnScreen(
                                         wrongOptionText = choice.text,
                                         isTimeout = false
                                     )
-                                    pendingPersistJob = scope.launch {
+                                    trackPersistJob {
                                         val updated = repository.syncGlobalReadingWordUpdate(wordbookId, currentWord) { item ->
                                             item.copy(
                                                 studyStatus = if (item.studyStatus == 3) 3 else maxOf(item.studyStatus, 1),
@@ -4531,7 +4546,7 @@ private fun Step2CnToEnScreen(
                                 feedbackText = feedbackText
                             )
                             if (!useRBehavior) {
-                                pendingPersistJob = scope.launch {
+                                trackPersistJob {
                                     val updated = repository.updateWordDualTrack(wordbookId, currentWord.id) { item ->
                                         item.copy(
                                             studyStatus = maxOf(item.studyStatus, 1),
@@ -4553,7 +4568,7 @@ private fun Step2CnToEnScreen(
                                     wrongOptionText = "主动标记：不认识",
                                     isTimeout = false
                                 )
-                                pendingPersistJob = scope.launch {
+                                trackPersistJob {
                                     val updated = repository.syncGlobalReadingWordUpdate(wordbookId, currentWord) { item ->
                                         item.copy(
                                             studyStatus = if (item.studyStatus == 3) 3 else maxOf(item.studyStatus, 1),
@@ -4651,7 +4666,7 @@ private fun Step2CnToEnScreen(
                                 .clickable {
                                     if (isLast) {
                                         scope.launch {
-                                            pendingPersistJob?.join()
+                                            activePersistJobs.toList().joinAll()
                                             flushStep2Telemetry()
                                             val fresh = repository.getWords(wordbookId)
                                             val finalList = fresh.ifEmpty { latestSnapshot }
@@ -4762,7 +4777,18 @@ private fun FinalCheckTwoPhaseScreen(
     var graduatedCount by remember(sessionKey) { mutableIntStateOf(0) }
     var resetCount by remember(sessionKey) { mutableIntStateOf(0) }
     var latestSnapshot by remember { mutableStateOf(allPoolWords) }
-    var pendingPersistJob by remember(sessionKey) { mutableStateOf<Job?>(null) }
+    val activePersistJobs = remember(sessionKey) { mutableListOf<Job>() }
+    fun trackPersistJob(block: suspend () -> Unit) {
+        lateinit var job: Job
+        job = scope.launch {
+            try {
+                block()
+            } finally {
+                activePersistJobs.remove(job)
+            }
+        }
+        activePersistJobs.add(job)
+    }
 
     var history by remember(sessionKey) { mutableStateOf<List<QuizHistoryItem>>(emptyList()) }
     var reviewIndex by remember(sessionKey) { mutableStateOf<Int?>(null) }
@@ -4925,8 +4951,13 @@ private fun FinalCheckTwoPhaseScreen(
             val curWords = cp.remainingWordIds.mapNotNull { resolveToken(it) }.distinctBy { it.word.trim().lowercase(Locale.US) }
             val passedWords = cp.passedBatchIds.mapNotNull { resolveToken(it) }.distinctBy { it.word.trim().lowercase(Locale.US) }
             val nextWords = cp.nextBatchesWordIds.mapNotNull { resolveToken(it) }.distinctBy { it.word.trim().lowercase(Locale.US) }
+            val trackedKeys = (curWords + passedWords + nextWords)
+                .map { it.word.trim().lowercase(Locale.US) }
+                .toHashSet()
+            val newlyDueWords = dueWords.filter { it.word.trim().lowercase(Locale.US) !in trackedKeys }
+            val mergedNextWords = nextWords + newlyDueWords
             if (curWords.isNotEmpty()) {
-                remainingBatches = nextWords
+                remainingBatches = mergedNextWords
                 if (cp.stage == 2) {
                     phase1Queue = emptyList()
                     phase1PassedWords = emptyList()
@@ -4954,7 +4985,7 @@ private fun FinalCheckTwoPhaseScreen(
                 return
             } else if (passedWords.isNotEmpty()) {
                 val shuffledP2 = passedWords.shuffled()
-                remainingBatches = nextWords
+                remainingBatches = mergedNextWords
                 phase1Queue = emptyList()
                 phase1PassedWords = emptyList()
                 phase2Queue = shuffledP2
@@ -4970,8 +5001,8 @@ private fun FinalCheckTwoPhaseScreen(
                 reviewIndex = null
                 inSession = true
                 return
-            } else if (nextWords.isNotEmpty()) {
-                launchNewBatch(nextWords, resetCounters = true)
+            } else if (mergedNextWords.isNotEmpty()) {
+                launchNewBatch(mergedNextWords, resetCounters = true)
                 return
             } else {
                 DualTrackQuizEngine.clearFinalCheckCheckpoint(context, globalFinalCpKey, scopeKey)
@@ -5171,7 +5202,7 @@ private fun FinalCheckTwoPhaseScreen(
                 Toast.makeText(context, "本组英译汉完成，进入乱序汉译英 (${shuffledP2.size} 词)", Toast.LENGTH_SHORT).show()
             } else {
                 scope.launch {
-                    pendingPersistJob?.join()
+                    activePersistJobs.toList().joinAll()
                     val fresh = repository.getWords(wordbookId)
                     val finalList = fresh.ifEmpty { latestSnapshot }
                     latestSnapshot = finalList
@@ -5209,7 +5240,7 @@ private fun FinalCheckTwoPhaseScreen(
                 cursor += 1
             } else {
                 scope.launch {
-                    pendingPersistJob?.join()
+                    activePersistJobs.toList().joinAll()
                     val fresh = repository.getWords(wordbookId)
                     val finalList = fresh.ifEmpty { latestSnapshot }
                     latestSnapshot = finalList
@@ -5315,7 +5346,7 @@ private fun FinalCheckTwoPhaseScreen(
         )
         onFinalWordCompleted(target.word.trim().lowercase(Locale.US))
         val now = System.currentTimeMillis()
-        pendingPersistJob = scope.launch {
+        trackPersistJob {
             val updated = repository.demoteGlobalReadingWordToUnitZero(
                 activeWordbookId = wordbookId,
                 targetWord = target,
@@ -6552,7 +6583,7 @@ private fun FinalCheckTwoPhaseScreen(
                                     if (isDay3) {
                                         graduatedCount += 1
                                         ReadingMistakeRepository.markWordResolvedGlobally(context, currentWord.word)
-                                        pendingPersistJob = scope.launch {
+                                        trackPersistJob {
                                             val updated = repository.syncGlobalReadingWordUpdate(wordbookId, currentWord) { item ->
                                                 item.copy(
                                                     stage1Done = true,
@@ -6571,7 +6602,7 @@ private fun FinalCheckTwoPhaseScreen(
                                     } else {
                                         day2LockedCount += 1
                                         val nextLock = DualTrackQuizEngine.lock24HoursMillis(now)
-                                        pendingPersistJob = scope.launch {
+                                        trackPersistJob {
                                             val updated = repository.syncGlobalReadingWordUpdate(wordbookId, currentWord) { item ->
                                                 item.copy(
                                                     stage1Done = true,

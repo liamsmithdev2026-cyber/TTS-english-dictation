@@ -137,6 +137,136 @@ object WordFamilyAndConfusableEngine {
         "pre", "sub", "out", "un", "re", "in", "im", "ir", "il", "de", "co"
     )
 
+    // 高危短后缀：仅凭拼写相符极易撞上完全无关词源（如 colon -> colony/colonist, iron -> irony），必须过词性与语义独立验证
+    private val HIGH_RISK_SHORT_SUFFIXES = setOf(
+        "y", "ic", "al", "er", "or", "en", "ist", "ism", "ate", "ery", "ary", "ory", "ar", "age", "et", "on"
+    )
+
+    // 高频词源完全无关的伪同源隔离簇（簇内 A 侧与 B 侧严禁互相构建家族父子/祖孙关系）
+    private val FALSE_COGNATE_PAIR_GROUPS: List<Pair<Set<String>, Set<String>>> = listOf(
+        setOf("colon", "colonic") to setOf("colony", "colonial", "colonist", "colonize", "colonise", "colonization", "colonisation"),
+        setOf("iron", "ironed", "ironing") to setOf("irony", "ironic", "ironical", "ironically"),
+        setOf("corn") to setOf("corner", "cornet", "cornea"),
+        setOf("count", "counter", "countable", "account") to setOf("country", "countryside", "county"),
+        setOf("part", "partial", "partly") to setOf("party"),
+        setOf("brand") to setOf("brandy"),
+        setOf("treat", "treatment") to setOf("treaty"),
+        setOf("pan") to setOf("panic", "panel", "panda", "pantry"),
+        setOf("host") to setOf("hostage", "hostile", "hostility"),
+        setOf("art", "artist", "artistic") to setOf("artery", "article"),
+        setOf("bat") to setOf("battery", "battle", "batch"),
+        setOf("bar") to setOf("barn", "baron", "barrel", "barrier"),
+        setOf("cart") to setOf("carton", "cartoon"),
+        setOf("cent") to setOf("center", "centre", "central"),
+        setOf("chin") to setOf("china", "chinese"),
+        setOf("pen") to setOf("penny", "penalty", "pending", "penetrate"),
+        setOf("pat") to setOf("patent", "patrol", "patron", "pattern"),
+        setOf("pill") to setOf("pillar", "pillow"),
+        setOf("port") to setOf("portion", "portrait", "portray"),
+        setOf("star") to setOf("start", "starve", "stare"),
+        setOf("war") to setOf("warn", "warm", "ward", "ware"),
+        setOf("win") to setOf("wine", "wing", "wink", "winter"),
+        setOf("car") to setOf("care", "carry", "cargo", "carpet", "carrot"),
+        setOf("can") to setOf("canal", "cannon", "cancel", "candid", "candle"),
+        setOf("ear") to setOf("earn", "early", "earth"),
+        setOf("east") to setOf("easter"),
+        setOf("fat") to setOf("fate", "fatal", "father"),
+        setOf("fin") to setOf("fine", "final", "finance", "finish"),
+        setOf("her") to setOf("hero", "heroic", "herd", "herb"),
+        setOf("hum") to setOf("human", "humid", "humble", "humor", "humour"),
+        setOf("man") to setOf("manner", "manage", "manual", "manuscript"),
+        setOf("mat") to setOf("matter", "mature", "material", "matrix"),
+        setOf("met") to setOf("metal", "meter", "metre", "method"),
+        setOf("min") to setOf("mine", "minor", "minute", "minister"),
+        setOf("rat") to setOf("rate", "ratio", "rational", "ration"),
+        setOf("sin") to setOf("sine", "sincere", "single", "singular"),
+        setOf("ten") to setOf("tent", "tend", "tense", "tennis", "tenant"),
+        setOf("sum") to setOf("summer", "summit", "summon")
+    )
+
+    private val GENERIC_ZH_STOP_CHARS = setOf(
+        '的', '地', '得', '之', '与', '和', '或', '及', '在', '为', '于', '以', '由',
+        '被', '把', '使', '令', '让', '有', '无', '不', '非', '可', '能', '性', '化',
+        '者', '人', '物', '事', '品', '员', '家', '师', '感', '度', '率', '力', '状',
+        '态', '式', '法', '义', '主', '一', '个', '种', '类', '部', '分', '作', '做',
+        '进', '行', '出', '来', '去', '上', '下', '中', '内', '外', '大', '小', '多',
+        '少', '很', '常', '特', '别', '相', '关', '用', '具', '含', '带', '指'
+    )
+
+    private fun isKnownFalseCognatePair(wordA: String, wordB: String): Boolean {
+        val a = wordA.trim().lowercase(Locale.US)
+        val b = wordB.trim().lowercase(Locale.US)
+        if (a == b) return false
+        for ((group1, group2) in FALSE_COGNATE_PAIR_GROUPS) {
+            if ((a in group1 && b in group2) || (a in group2 && b in group1)) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun extractSubstantiveCjkChars(meaning: String): Set<Char> {
+        val cleaned = meaning
+            .replace(BRACKET_CONTENT_REGEX, "")
+            .replace(POS_PREFIX_REGEX, "")
+        val out = HashSet<Char>()
+        for (ch in cleaned) {
+            if (ch in '\u4E00'..'\u9FA5' && ch !in GENERIC_ZH_STOP_CHARS) {
+                out.add(ch)
+            }
+        }
+        return out
+    }
+
+    /**
+     * 独立验证 parent -> child 是否为真实同源派生（而非凑巧撞前缀后缀的伪家族词）：
+     * 1. 命中最强伪同源黑名单 -> 直接拦截；
+     * 2. 名词 + "-y" 却生成纯名词（如 colon n. -> colony n.）-> 直接拦截；
+     * 3. 命中高危短后缀或短词干（<= 5 字母）且不在内置白名单 CURATED_FAMILY_SUPPLEMENTS ->
+     *    必须要求父子中文释义至少共享 1 个实义汉字（如 colony/colonial 共享 殖/民；develop/developing 共享 发/展/开）。
+     */
+    private fun isSemanticallyValidDerivation(
+        parentLower: String,
+        parentPos: String,
+        parentMeaning: String,
+        childLower: String,
+        childPos: String,
+        childMeaning: String,
+        rawAffix: String
+    ): Boolean {
+        if (isKnownFalseCognatePair(parentLower, childLower)) return false
+
+        val curatedChildren = CURATED_FAMILY_SUPPLEMENTS[parentLower]
+        if (curatedChildren != null && curatedChildren.any { it.first.equals(childLower, ignoreCase = true) }) {
+            return true
+        }
+
+        val pureSuffix = if (rawAffix.startsWith("-")) rawAffix.removePrefix("-") else ""
+        val pPosLow = parentPos.lowercase(Locale.US)
+        val cPosLow = childPos.lowercase(Locale.US)
+
+        // 名词 + "-y" 派生应为形容词（cloud -> cloudy），若父子均为纯名词（无 adj.），拦截（如 colon n. -> colony n.）
+        if (pureSuffix == "y" &&
+            pPosLow.contains("n.") && !pPosLow.contains("v.") &&
+            cPosLow.contains("n.") && !cPosLow.contains("adj.") && !cPosLow.contains("a.")
+        ) {
+            return false
+        }
+
+        val isHighRisk = pureSuffix in HIGH_RISK_SHORT_SUFFIXES || parentLower.length <= 5
+        if (isHighRisk && parentMeaning.isNotBlank() && childMeaning.isNotBlank()) {
+            val parentChars = extractSubstantiveCjkChars(parentMeaning)
+            val childChars = extractSubstantiveCjkChars(childMeaning)
+            if (parentChars.isNotEmpty() && childChars.isNotEmpty()) {
+                val hasSharedSemanticChar = parentChars.any { it in childChars }
+                if (!hasSharedSemanticChar) {
+                    return false
+                }
+            }
+        }
+        return true
+    }
+
     // 高频四六级 / 雅思核心同义词簇（中文核心语义相近、英文异形异根）
     private val CURATED_SYNONYM_GROUPS: List<List<String>> = listOf(
         listOf("pragmatic", "practical", "realistic", "sensible", "feasible", "viable"),
@@ -1197,6 +1327,8 @@ object WordFamilyAndConfusableEngine {
      */
     private fun findParentAncestor(
         targetLower: String,
+        targetPos: String,
+        targetMeaning: String,
         activeByLower: Map<String, WordItem>
     ): WordFamilyAncestor? {
         // 1. 连字符复合词先回溯左半母词（commander-in-chief -> commander）
@@ -1239,16 +1371,38 @@ object WordFamilyAndConfusableEngine {
             .sortedByDescending { it.length }
 
         for (probe in validProbes) {
-            if (matchDirectStepAffix(targetLower, probe) == null) continue
+            val affix = matchDirectStepAffix(targetLower, probe) ?: continue
             lookupCandidateMeta(probe, activeByLower)?.let { meta ->
-                return WordFamilyAncestor(meta.word, meta.pos, meta.meaning)
+                if (isSemanticallyValidDerivation(
+                        parentLower = probe,
+                        parentPos = meta.pos,
+                        parentMeaning = meta.meaning,
+                        childLower = targetLower,
+                        childPos = targetPos,
+                        childMeaning = targetMeaning,
+                        rawAffix = affix
+                    )
+                ) {
+                    return WordFamilyAncestor(meta.word, meta.pos, meta.meaning)
+                }
             }
         }
         // 次选最短词根兜底
         for (probe in validProbes.reversed()) {
-            if (analyzeAnyDerivation(targetLower, probe) == null) continue
+            val affix = analyzeAnyDerivation(targetLower, probe) ?: continue
             lookupCandidateMeta(probe, activeByLower)?.let { meta ->
-                return WordFamilyAncestor(meta.word, meta.pos, meta.meaning)
+                if (isSemanticallyValidDerivation(
+                        parentLower = probe,
+                        parentPos = meta.pos,
+                        parentMeaning = meta.meaning,
+                        childLower = targetLower,
+                        childPos = targetPos,
+                        childMeaning = targetMeaning,
+                        rawAffix = affix
+                    )
+                ) {
+                    return WordFamilyAncestor(meta.word, meta.pos, meta.meaning)
+                }
             }
         }
         return null
@@ -1266,12 +1420,28 @@ object WordFamilyAndConfusableEngine {
         val centerPos = targetSegments.map { it.pos }.filter { it.isNotBlank() }.distinct().take(2).joinToString("/")
         val centerMeaning = targetSegments.firstOrNull()?.meaning?.split('；', ';')?.take(2)?.joinToString("·").orEmpty()
 
-        val parentAncestor = findParentAncestor(centerLower, activeByLower)
-        val pool = collectFamilyCandidatePool(
+        val parentAncestor = findParentAncestor(centerLower, centerPos, centerMeaning, activeByLower)
+        val collectedPool = collectFamilyCandidatePool(
             baseWordLower = centerLower,
             ancestorLower = parentAncestor?.word?.lowercase(Locale.US),
             activeByLower = activeByLower
         )
+        val pool = if (centerLower !in collectedPool) {
+            LinkedHashMap(collectedPool).apply {
+                put(
+                    centerLower,
+                    CandidateMeta(
+                        word = targetWord,
+                        phonetic = "",
+                        pos = centerPos,
+                        meaning = centerMeaning,
+                        inUserWordbook = centerLower in activeByLower
+                    )
+                )
+            }
+        } else {
+            collectedPool
+        }
 
         val visited = hashSetOf(centerLower)
         val branches = buildRecursiveBranches(
@@ -1414,19 +1584,47 @@ object WordFamilyAndConfusableEngine {
     ): List<WordFamilyNode> {
         if (depth > maxDepth) return emptyList()
 
-        // 找出所有属于 parentLower 一步直接派生的候选词
+        // 找出所有属于 parentLower 一步直接派生的候选词（经伪同源黑名单 + 词性 + 中文实义语素校验）
         val directMatches = mutableListOf<Pair<String, CandidateMeta>>()
+        val parentMeta = pool[parentLower]
         for ((wl, meta) in pool) {
             if (wl in visited) continue
             val affix = matchDirectStepAffix(wl, parentLower) ?: continue
-            // 若该词同时也是池中某个“更近中间词”的直接派生，则留给下一层递归挂载（实现真正的 act -> active -> activate -> activation 阶梯树！）
-            val hasCloserIntermediate = pool.keys.any { mid ->
-                mid != parentLower &&
-                    mid != wl &&
-                    mid !in visited &&
-                    mid.length in (parentLower.length + 1) until wl.length &&
-                    matchDirectStepAffix(mid, parentLower) != null &&
-                    matchDirectStepAffix(wl, mid) != null
+            if (!isSemanticallyValidDerivation(
+                    parentLower = parentLower,
+                    parentPos = parentMeta?.pos.orEmpty(),
+                    parentMeaning = parentMeta?.meaning.orEmpty(),
+                    childLower = wl,
+                    childPos = meta.pos,
+                    childMeaning = meta.meaning,
+                    rawAffix = affix
+                )
+            ) {
+                continue
+            }
+            // 若该词同时也是池中某个“更近中间词”的直接派生，则留给下一层递归挂载（实现真正的 act -> active -> activate -> activation 阶梯树）
+            val hasCloserIntermediate = pool.entries.any { (mid, midMeta) ->
+                if (mid == parentLower || mid == wl || mid in visited) return@any false
+                if (mid.length !in (parentLower.length + 1) until wl.length) return@any false
+                val parentToMidAffix = matchDirectStepAffix(mid, parentLower) ?: return@any false
+                val midToChildAffix = matchDirectStepAffix(wl, mid) ?: return@any false
+                isSemanticallyValidDerivation(
+                    parentLower = parentLower,
+                    parentPos = parentMeta?.pos.orEmpty(),
+                    parentMeaning = parentMeta?.meaning.orEmpty(),
+                    childLower = mid,
+                    childPos = midMeta.pos,
+                    childMeaning = midMeta.meaning,
+                    rawAffix = parentToMidAffix
+                ) && isSemanticallyValidDerivation(
+                    parentLower = mid,
+                    parentPos = midMeta.pos,
+                    parentMeaning = midMeta.meaning,
+                    childLower = wl,
+                    childPos = meta.pos,
+                    childMeaning = meta.meaning,
+                    rawAffix = midToChildAffix
+                )
             }
             if (!hasCloserIntermediate) {
                 directMatches.add(affix to meta)

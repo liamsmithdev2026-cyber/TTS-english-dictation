@@ -284,11 +284,12 @@ class WordbookRepository(private val context: Context) {
                 com.k2fsa.sherpa.onnx.dictation.engine.DualTrackQuizEngine.TRACK_READ
             if (isReadTrackBook && dbEntry?.trackType == "READ" && dbEntry.studyStatus == 3) {
                 return normalized.copy(
-                    studyStatus = 3,
+                    studyStatus = 2,
                     stage1Done = true,
                     stage2Done = true,
-                    finalStreak = maxOf(2, dbEntry.finalStreak),
+                    finalStreak = 1,
                     unlockAt = 0L,
+                    isInheritedMasteryCheck = true,
                     lastStudiedTime = maxOf(normalized.lastStudiedTime, dbEntry.lastStudiedTime)
                 )
             }
@@ -349,12 +350,13 @@ class WordbookRepository(private val context: Context) {
                     lastWrongPos = dbEntry.lastWrongPos,
                     lastWrongMeaning = dbEntry.lastWrongMeaning,
                     lastErrorExplanation = dbEntry.lastErrorExplanation,
-                    stage1Done = dbEntry.stage1Done,
-                    stage2Done = dbEntry.stage2Done,
+                    // 严禁把旧书半途未清的 stage1Done / wProxyStage1Done 脏标记带入新书，避免未做英译汉却蹦进汉译英
+                    stage1Done = dbEntry.stage1Done && dbEntry.stage2Done,
+                    stage2Done = dbEntry.stage1Done && dbEntry.stage2Done,
                     hadMistake = dbEntry.hadMistake,
-                    finalStreak = dbEntry.finalStreak.coerceAtLeast(0),
-                    unlockAt = dbEntry.unlockAt.coerceAtLeast(0L),
-                    wProxyStage1Done = if (restoredStatus == 2) false else dbEntry.wProxyStage1Done
+                    finalStreak = if (dbEntry.stage1Done && dbEntry.stage2Done) dbEntry.finalStreak.coerceAtLeast(0) else 0,
+                    unlockAt = if (dbEntry.stage1Done && dbEntry.stage2Done) dbEntry.unlockAt.coerceAtLeast(0L) else 0L,
+                    wProxyStage1Done = false
                 )
             }
         }
@@ -2103,7 +2105,21 @@ class WordbookRepository(private val context: Context) {
         val syncedWb = mutex.withLock {
             val currentList = _wordbooksFlow.value.map { it.copy(isCurrent = false) }.toMutableList()
             getWordsFile(baseWb.id).writeText(gson.toJson(processedWords))
-            val updatedWb = sanitizeWordbook(baseWb)
+            val chapterLearnedMap = processedWords.groupBy { it.chapterId.ifBlank { "ch_default" } }
+                .mapValues { (_, list) -> list.size to list.count { it.studyStatus >= 1 } }
+            val syncedChapters = baseWb.chapters.map { ch ->
+                val st = chapterLearnedMap[ch.id]
+                ch.copy(
+                    wordCount = st?.first ?: ch.wordCount,
+                    learnedCount = st?.second ?: 0
+                )
+            }
+            val syncedBaseWb = baseWb.copy(
+                chapters = syncedChapters,
+                totalWords = processedWords.size,
+                learnedWords = processedWords.count { it.studyStatus >= 1 }
+            )
+            val updatedWb = sanitizeWordbook(syncedBaseWb)
             currentList.add(0, updatedWb)
             persistWordbooksToDisk(currentList)
             _wordbooksFlow.value = currentList

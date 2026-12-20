@@ -203,7 +203,7 @@ object DualTrackQuizEngine {
 
     fun isInflectionEnabled(context: Context): Boolean {
         return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .getBoolean(KEY_USE_INFLECTION, true)
+            .getBoolean(KEY_USE_INFLECTION, false)
     }
 
     fun setInflectionEnabled(context: Context, enabled: Boolean) {

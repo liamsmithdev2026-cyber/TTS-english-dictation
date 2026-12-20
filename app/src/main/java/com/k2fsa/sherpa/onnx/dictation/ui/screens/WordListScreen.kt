@@ -1670,9 +1670,6 @@ fun WordListScreen(
                         val baseList = if (filteredWords.isNotEmpty()) filteredWords else allWords
                         when {
                             isProxyQuizAction -> {
-                                val anchorBaseIdx = selectedAnchorWordId?.let { anchorId ->
-                                    baseList.indexOfFirst { it.id == anchorId }
-                                } ?: -1
                                 fun filterNonGreen(source: List<WordItem>): List<WordItem> {
                                     val strict = source.filter { item ->
                                         if (item.studyStatus == 3) return@filter false
@@ -1698,8 +1695,7 @@ fun WordListScreen(
                                         }
                                     }
                                 }
-                                val sliced = if (anchorBaseIdx > 0) baseList.drop(anchorBaseIdx) else baseList
-                                val targetWords = filterNonGreen(sliced).ifEmpty { filterNonGreen(baseList) }
+                                val targetWords = filterNonGreen(baseList)
                                 if (targetWords.isEmpty()) {
                                     val tip = if (!proxyResumeSummary.isNullOrBlank()) {
                                         "未满词均已过英译汉，可点上方「继续刷」或去词书主页「汉译英」清池"
@@ -1796,10 +1792,7 @@ fun WordListScreen(
                         if (isProxyQuizAction) {
                             val rawBase = if (filteredWords.isNotEmpty()) filteredWords else allWords
                             val baseList = rawBase.filter { !isHandedOffReadingWord(it) }
-                            val anchorBaseIdx = selectedAnchorWordId?.let { anchorId ->
-                                baseList.indexOfFirst { it.id == anchorId }
-                            } ?: -1
-                            val targetWords = if (anchorBaseIdx > 0) baseList.drop(anchorBaseIdx) else baseList
+                            val targetWords = baseList
                             if (targetWords.isEmpty()) {
                                 Toast.makeText(context, "当前筛选范围内暂无词条", Toast.LENGTH_SHORT).show()
                             } else {
