@@ -12,21 +12,14 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -34,12 +27,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -60,26 +50,15 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 
 private const val VIRTUAL_W = 420f
-private const val VIRTUAL_H = 205f
-
-private val COLOR_INDIGO = Color(0xFF4F46E5)
-private val COLOR_INDIGO_AXIS = Color(0xFF6366F1)
-private val COLOR_INDIGO_SOFT = Color(0xFF818CF8)
-private val COLOR_CYAN = Color(0xFF06B6D4)
-private val COLOR_EMERALD = Color(0xFF10B981)
-private val COLOR_EMERALD_SOFT = Color(0xFF34D399)
-private val COLOR_AMBER = Color(0xFFF59E0B)
-private val COLOR_RED = Color(0xFFEF4444)
-private val COLOR_SLATE = Color(0xFF64748B)
+private const val VIRTUAL_H = 198f
 
 /**
- * 13 个英语时态 60fps 全硬件加速原生 Canvas 动态时序舞台（基于 420x205 虚拟坐标系等比映射）
+ * 13 个英语时态 60fps 全硬件加速原生 Canvas 动态时序舞台（暖纸黑金瑞士精度风，基于 420x198 虚拟坐标系等比映射）
  */
 @Composable
 internal fun TenseTimelineCanvas(
     spec: GrammarTenseSpec,
     replayTick: Int,
-    onReplay: () -> Unit,
     palette: GrammarPalette
 ) {
     val infinite = rememberInfiniteTransition(label = "tenseTimelineInfinite")
@@ -87,26 +66,26 @@ internal fun TenseTimelineCanvas(
     val waveFast by infinite.animateFloat(
         initialValue = 0f,
         targetValue = 40f,
-        animationSpec = infiniteRepeatable(tween(1250, easing = LinearEasing)),
+        animationSpec = infiniteRepeatable(tween(1300, easing = LinearEasing)),
         label = "waveFast"
     )
     val waveSlow by infinite.animateFloat(
         initialValue = 0f,
         targetValue = 40f,
-        animationSpec = infiniteRepeatable(tween(2100, easing = LinearEasing)),
+        animationSpec = infiniteRepeatable(tween(2200, easing = LinearEasing)),
         label = "waveSlow"
     )
     val dashPhase by infinite.animateFloat(
         initialValue = 32f,
         targetValue = 0f,
-        animationSpec = infiniteRepeatable(tween(1100, easing = LinearEasing)),
+        animationSpec = infiniteRepeatable(tween(1150, easing = LinearEasing)),
         label = "dashPhase"
     )
     val ripple1 by infinite.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            tween(1800, easing = CubicBezierEasing(0.16f, 1f, 0.3f, 1f))
+            tween(1900, easing = CubicBezierEasing(0.16f, 1f, 0.3f, 1f))
         ),
         label = "ripple1"
     )
@@ -125,7 +104,7 @@ internal fun TenseTimelineCanvas(
     )
     val bobOffset by infinite.animateFloat(
         initialValue = 0f,
-        targetValue = -6f,
+        targetValue = -5f,
         animationSpec = infiniteRepeatable(tween(800, easing = FastOutSlowInEasing), RepeatMode.Reverse),
         label = "bobOffset"
     )
@@ -151,7 +130,19 @@ internal fun TenseTimelineCanvas(
         )
     }
 
-    val stageShape = RoundedCornerShape(16.dp)
+    val gold = palette.gold
+    val goldDeep = palette.goldDeep
+    val brick = palette.brick
+    val ink = palette.textPrimary
+    val muted = palette.textSecondary
+    val dotHaloStroke = if (palette.isDark) Color(0xFF181715) else Color.White
+    val flowStops = if (palette.isDark) {
+        listOf(Color(0xFFB8862D), Color(0xFFD49B3B), Color(0xFFE8B85D))
+    } else {
+        listOf(Color(0xFFA6741D), Color(0xFFC48F2D), Color(0xFFD6A442))
+    }
+
+    val stageShape = RoundedCornerShape(15.dp)
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -186,39 +177,39 @@ internal fun TenseTimelineCanvas(
             drawLine(
                 color = palette.stageGridLine,
                 start = Offset(sx(110f), sy(26f)),
-                end = Offset(sx(110f), sy(156f)),
+                end = Offset(sx(110f), sy(154f)),
                 strokeWidth = sr(1f),
                 pathEffect = gridDash
             )
             drawLine(
                 color = palette.stageGridLine,
                 start = Offset(sx(310f), sy(26f)),
-                end = Offset(sx(310f), sy(156f)),
+                end = Offset(sx(310f), sy(154f)),
                 strokeWidth = sr(1f),
                 pathEffect = gridDash
             )
 
             // 1.2 NOW 基准竖虚线
             drawLine(
-                color = COLOR_INDIGO_AXIS.copy(alpha = 0.65f),
+                color = gold.copy(alpha = 0.55f),
                 start = Offset(sx(210f), sy(20f)),
-                end = Offset(sx(210f), sy(158f)),
-                strokeWidth = sr(1.5f),
+                end = Offset(sx(210f), sy(156f)),
+                strokeWidth = sr(1.4f),
                 pathEffect = PathEffect.dashPathEffect(floatArrayOf(sr(4f), sr(3f)), 0f)
             )
 
             // 1.3 主横时间轴 + 右侧实心三角箭头
             drawLine(
                 color = palette.stageAxisLine,
-                start = Offset(sx(22f), sy(130f)),
-                end = Offset(sx(394f), sy(130f)),
-                strokeWidth = sr(2f),
+                start = Offset(sx(22f), sy(128f)),
+                end = Offset(sx(394f), sy(128f)),
+                strokeWidth = sr(1.9f),
                 cap = StrokeCap.Round
             )
             val axisArrow = Path().apply {
-                moveTo(sx(398f), sy(130f))
-                lineTo(sx(390f), sy(125.5f))
-                lineTo(sx(390f), sy(134.5f))
+                moveTo(sx(398f), sy(128f))
+                lineTo(sx(390f), sy(123.5f))
+                lineTo(sx(390f), sy(132.5f))
                 close()
             }
             drawPath(path = axisArrow, color = palette.stageAxisLine)
@@ -227,39 +218,39 @@ internal fun TenseTimelineCanvas(
             drawCircle(
                 color = palette.stageAxisLine,
                 radius = sr(3.5f),
-                center = Offset(sx(110f), sy(130f))
+                center = Offset(sx(110f), sy(128f))
             )
             drawCircle(
                 color = palette.stageAxisLine,
                 radius = sr(3.5f),
-                center = Offset(sx(310f), sy(130f))
+                center = Offset(sx(310f), sy(128f))
             )
             drawCircle(
-                color = COLOR_INDIGO.copy(alpha = (0.45f - 0.33f * nowHaloT).coerceIn(0f, 1f)),
-                radius = sr(10f + 7f * nowHaloT),
-                center = Offset(sx(210f), sy(130f))
+                color = gold.copy(alpha = (0.40f - 0.30f * nowHaloT).coerceIn(0f, 1f)),
+                radius = sr(10f + 6f * nowHaloT),
+                center = Offset(sx(210f), sy(128f))
             )
             drawGlowDot(
-                center = Offset(sx(210f), sy(130f)),
+                center = Offset(sx(210f), sy(128f)),
                 radius = sr(5f),
-                fillColor = COLOR_INDIGO,
-                strokeColor = Color.White,
+                fillColor = ink,
+                strokeColor = dotHaloStroke,
                 strokeWidth = sr(2f),
                 glow = false
             )
 
             val flowBrush = Brush.horizontalGradient(
-                colors = listOf(COLOR_INDIGO, COLOR_CYAN, COLOR_EMERALD),
+                colors = flowStops,
                 startX = sx(40f),
                 endX = sx(360f)
             )
             val amberBrush = Brush.horizontalGradient(
-                colors = listOf(COLOR_AMBER, COLOR_RED),
+                colors = listOf(gold, brick),
                 startX = sx(80f),
                 endX = sx(320f)
             )
             val futureFadeBrush = Brush.horizontalGradient(
-                colors = listOf(COLOR_EMERALD.copy(alpha = 0.95f), COLOR_CYAN.copy(alpha = 0.15f)),
+                colors = listOf(gold.copy(alpha = 0.95f), gold.copy(alpha = 0.16f)),
                 startX = sx(216f),
                 endX = sx(296f)
             )
@@ -268,61 +259,60 @@ internal fun TenseTimelineCanvas(
             when (spec.id) {
                 GrammarTenseId.PRESENT_PERFECT_CONTINUOUS -> {
                     // 1) 过去起点发光锚点 + 扩散波纹 + 竖虚线
-                    drawRippleRing(Offset(sx(96f), sy(96f)), ripple1, COLOR_INDIGO, sr)
-                    drawGlowDot(Offset(sx(96f), sy(96f)), sr(5f), COLOR_INDIGO, Color.White, sr(2f), glow = true)
+                    drawRippleRing(Offset(sx(96f), sy(95f)), ripple1, gold, sr)
+                    drawGlowDot(Offset(sx(96f), sy(95f)), sr(5f), gold, dotHaloStroke, sr(2f), glow = true)
                     drawLine(
-                        color = COLOR_INDIGO.copy(alpha = 0.7f),
-                        start = Offset(sx(96f), sy(102f)),
-                        end = Offset(sx(96f), sy(130f)),
-                        strokeWidth = sr(1.5f),
+                        color = gold.copy(alpha = 0.75f),
+                        start = Offset(sx(96f), sy(101f)),
+                        end = Offset(sx(96f), sy(128f)),
+                        strokeWidth = sr(1.4f),
                         pathEffect = PathEffect.dashPathEffect(floatArrayOf(sr(3f), sr(2f)), 0f)
                     )
 
-                    // 2) 过去起点 → NOW：软渐变底带 + 双层无缝流动正弦波
-                    drawSoftFlowBand(96f, 82f, 114f, 28f, sx, sy, sr)
-                    clipRect(left = sx(92f), top = sy(55f), right = sx(210f), bottom = sy(130f)) {
-                        val subWave = buildSineWavePath(50f, 250f, 96f, 6.5f, 40f, waveSlow, sx, sy)
+                    // 2) 过去起点 → NOW：双层无缝流动正弦波
+                    clipRect(left = sx(92f), top = sy(55f), right = sx(210f), bottom = sy(128f)) {
+                        val subWave = buildSineWavePath(50f, 250f, 95f, 6f, 40f, waveSlow, sx, sy)
                         drawPath(
                             path = subWave,
-                            color = COLOR_CYAN.copy(alpha = 0.45f),
-                            style = Stroke(width = sr(2.2f), cap = StrokeCap.Round)
+                            color = flowStops[1].copy(alpha = 0.40f),
+                            style = Stroke(width = sr(2.0f), cap = StrokeCap.Round)
                         )
-                        val mainWave = buildSineWavePath(50f, 250f, 96f, 10f, 40f, waveFast, sx, sy)
+                        val mainWave = buildSineWavePath(50f, 250f, 95f, 9.5f, 40f, waveFast, sx, sy)
                         drawGlowPath(
                             path = mainWave,
                             brush = flowBrush,
-                            strokeWidth = sr(3.6f),
-                            glowColor = COLOR_CYAN
+                            strokeWidth = sr(3.4f),
+                            glowColor = gold
                         )
                     }
 
-                    // 3 颗发光微粒沿正弦轨迹从过去持续滑向 NOW
+                    // 3 颗微粒沿正弦轨迹从过去持续滑向 NOW
                     val p1X = 96f + particleT * 114f
-                    val p1Y = 96f - 10f * sin((p1X - 96f) * 2.0 * PI / 40.0).toFloat()
-                    drawGlowDot(Offset(sx(p1X), sy(p1Y)), sr(3.5f), Color.White, COLOR_CYAN, sr(1.5f), glow = true)
+                    val p1Y = 95f - 9.5f * sin((p1X - 96f) * 2.0 * PI / 40.0).toFloat()
+                    drawGlowDot(Offset(sx(p1X), sy(p1Y)), sr(3.4f), Color.White, gold, sr(1.6f), glow = true)
 
                     val t2 = (particleT + 0.333f) % 1f
                     val p2X = 96f + t2 * 114f
-                    val p2Y = 96f - 10f * sin((p2X - 96f) * 2.0 * PI / 40.0).toFloat()
-                    drawGlowDot(Offset(sx(p2X), sy(p2Y)), sr(3.0f), COLOR_EMERALD_SOFT, Color.Transparent, 0f, glow = true)
+                    val p2Y = 95f - 9.5f * sin((p2X - 96f) * 2.0 * PI / 40.0).toFloat()
+                    drawGlowDot(Offset(sx(p2X), sy(p2Y)), sr(2.8f), ink, Color.Transparent, 0f, glow = false)
 
                     val t3 = (particleT + 0.666f) % 1f
                     val p3X = 96f + t3 * 114f
-                    val p3Y = 96f - 10f * sin((p3X - 96f) * 2.0 * PI / 40.0).toFloat()
-                    drawGlowDot(Offset(sx(p3X), sy(p3Y)), sr(2.8f), COLOR_INDIGO_SOFT, Color.Transparent, 0f, glow = true)
+                    val p3Y = 95f - 9.5f * sin((p3X - 96f) * 2.0 * PI / 40.0).toFloat()
+                    drawGlowDot(Offset(sx(p3X), sy(p3Y)), sr(2.6f), gold, Color.Transparent, 0f, glow = true)
 
-                    // 3) 到达 NOW 节点：双层脉冲光环 + 强发光主点
-                    drawRippleRing(Offset(sx(210f), sy(96f)), ripple1, COLOR_EMERALD, sr)
-                    drawRippleRing(Offset(sx(210f), sy(96f)), ripple2, COLOR_CYAN, sr)
-                    drawGlowDot(Offset(sx(210f), sy(96f)), sr(6.5f), COLOR_EMERALD, Color.White, sr(2f), glow = true)
+                    // 3) 到达 NOW 节点：双层脉冲光环 + 墨黑主点
+                    drawRippleRing(Offset(sx(210f), sy(95f)), ripple1, gold, sr)
+                    drawRippleRing(Offset(sx(210f), sy(95f)), ripple2, ink, sr)
+                    drawGlowDot(Offset(sx(210f), sy(95f)), sr(6f), ink, dotHaloStroke, sr(2f), glow = true)
 
                     // 4) 越过 NOW 向将来延伸：动态流动渐变虚线波浪 + 闪烁双前进箭头
-                    val futureWave = buildSineWavePath(216f, 296f, 96f, 8f, 40f, 0f, sx, sy)
+                    val futureWave = buildSineWavePath(216f, 296f, 95f, 8f, 40f, 0f, sx, sy)
                     drawPath(
                         path = futureWave,
                         brush = futureFadeBrush,
                         style = Stroke(
-                            width = sr(3.0f),
+                            width = sr(2.8f),
                             cap = StrokeCap.Round,
                             pathEffect = PathEffect.dashPathEffect(floatArrayOf(sr(6f), sr(5f)), sr(dashPhase))
                         )
@@ -330,51 +320,50 @@ internal fun TenseTimelineCanvas(
                     val dx = arrowBlinkT * 4f
                     val arrowAlpha = 0.35f + 0.65f * arrowBlinkT
                     val frontArrow = Path().apply {
-                        moveTo(sx(294f + dx), sy(90f))
-                        lineTo(sx(304f + dx), sy(96f))
-                        lineTo(sx(294f + dx), sy(102f))
+                        moveTo(sx(294f + dx), sy(89f))
+                        lineTo(sx(304f + dx), sy(95f))
+                        lineTo(sx(294f + dx), sy(101f))
                     }
                     drawPath(
                         path = frontArrow,
-                        color = COLOR_EMERALD.copy(alpha = arrowAlpha),
-                        style = Stroke(width = sr(2.5f), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                        color = gold.copy(alpha = arrowAlpha),
+                        style = Stroke(width = sr(2.4f), cap = StrokeCap.Round, join = StrokeJoin.Round)
                     )
                     val backArrow = Path().apply {
-                        moveTo(sx(303f + dx), sy(91f))
-                        lineTo(sx(311f + dx), sy(96f))
-                        lineTo(sx(303f + dx), sy(101f))
+                        moveTo(sx(303f + dx), sy(90f))
+                        lineTo(sx(311f + dx), sy(95f))
+                        lineTo(sx(303f + dx), sy(100f))
                     }
                     drawPath(
                         path = backArrow,
-                        color = COLOR_CYAN.copy(alpha = arrowAlpha * 0.7f),
-                        style = Stroke(width = sr(2.0f), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                        color = gold.copy(alpha = arrowAlpha * 0.55f),
+                        style = Stroke(width = sr(1.9f), cap = StrokeCap.Round, join = StrokeJoin.Round)
                     )
                 }
 
                 GrammarTenseId.PAST_PERFECT_CONTINUOUS -> {
-                    drawGlowDot(Offset(sx(48f), sy(96f)), sr(4.5f), COLOR_INDIGO, Color.White, sr(1.5f), glow = false)
-                    drawSoftFlowBand(48f, 83f, 82f, 26f, sx, sy, sr)
-                    clipRect(left = sx(44f), top = sy(55f), right = sx(132f), bottom = sy(130f)) {
-                        val wave = buildSineWavePath(20f, 170f, 96f, 9f, 40f, waveFast, sx, sy)
-                        drawGlowPath(wave, flowBrush, sr(3.2f), COLOR_CYAN)
+                    drawGlowDot(Offset(sx(48f), sy(95f)), sr(4.5f), goldDeep, dotHaloStroke, sr(1.5f), glow = false)
+                    clipRect(left = sx(44f), top = sy(55f), right = sx(132f), bottom = sy(128f)) {
+                        val wave = buildSineWavePath(20f, 170f, 95f, 9f, 40f, waveFast, sx, sy)
+                        drawGlowPath(wave, flowBrush, sr(3.2f), gold)
                     }
                     val px = 48f + particleT * 82f
-                    val py = 96f - 9f * sin((px - 48f) * 2.0 * PI / 40.0).toFloat()
-                    drawGlowDot(Offset(sx(px), sy(py)), sr(3.2f), Color.White, COLOR_INDIGO, sr(1.5f), glow = true)
+                    val py = 95f - 9f * sin((px - 48f) * 2.0 * PI / 40.0).toFloat()
+                    drawGlowDot(Offset(sx(px), sy(py)), sr(3.2f), Color.White, goldDeep, sr(1.5f), glow = true)
 
-                    drawRippleRing(Offset(sx(130f), sy(96f)), ripple1, COLOR_AMBER, sr)
-                    drawGlowDot(Offset(sx(130f), sy(96f)), sr(5.5f), COLOR_AMBER, Color.White, sr(2f), glow = true)
+                    drawRippleRing(Offset(sx(130f), sy(95f)), ripple1, brick, sr)
+                    drawGlowDot(Offset(sx(130f), sy(95f)), sr(5.5f), brick, dotHaloStroke, sr(2f), glow = true)
                     drawLine(
-                        color = COLOR_AMBER,
-                        start = Offset(sx(130f), sy(102f)),
-                        end = Offset(sx(130f), sy(130f)),
-                        strokeWidth = sr(1.5f),
+                        color = brick,
+                        start = Offset(sx(130f), sy(101f)),
+                        end = Offset(sx(130f), sy(128f)),
+                        strokeWidth = sr(1.4f),
                         pathEffect = PathEffect.dashPathEffect(floatArrayOf(sr(3f), sr(2f)), 0f)
                     )
                     drawLine(
-                        color = COLOR_AMBER,
-                        start = Offset(sx(136f), sy(96f)),
-                        end = Offset(sx(164f), sy(96f)),
+                        color = brick,
+                        start = Offset(sx(136f), sy(95f)),
+                        end = Offset(sx(164f), sy(95f)),
                         strokeWidth = sr(2.2f),
                         cap = StrokeCap.Round,
                         pathEffect = PathEffect.dashPathEffect(floatArrayOf(sr(4f), sr(4f)), sr(dashPhase))
@@ -382,22 +371,21 @@ internal fun TenseTimelineCanvas(
                 }
 
                 GrammarTenseId.FUTURE_PERFECT_CONTINUOUS -> {
-                    drawGlowDot(Offset(sx(210f), sy(96f)), sr(5f), COLOR_INDIGO, Color.White, sr(1.8f), glow = false)
-                    drawSoftFlowBand(210f, 83f, 114f, 26f, sx, sy, sr)
-                    clipRect(left = sx(210f), top = sy(55f), right = sx(328f), bottom = sy(130f)) {
-                        val wave = buildSineWavePath(170f, 368f, 96f, 9f, 40f, waveFast, sx, sy)
-                        drawGlowPath(wave, flowBrush, sr(3.2f), COLOR_CYAN)
+                    drawGlowDot(Offset(sx(210f), sy(95f)), sr(5f), ink, dotHaloStroke, sr(1.8f), glow = false)
+                    clipRect(left = sx(210f), top = sy(55f), right = sx(328f), bottom = sy(128f)) {
+                        val wave = buildSineWavePath(170f, 368f, 95f, 9f, 40f, waveFast, sx, sy)
+                        drawGlowPath(wave, flowBrush, sr(3.2f), gold)
                     }
                     val px = 210f + particleT * 114f
-                    val py = 96f - 9f * sin((px - 210f) * 2.0 * PI / 40.0).toFloat()
-                    drawGlowDot(Offset(sx(px), sy(py)), sr(3.2f), Color.White, COLOR_EMERALD, sr(1.5f), glow = true)
+                    val py = 95f - 9f * sin((px - 210f) * 2.0 * PI / 40.0).toFloat()
+                    drawGlowDot(Offset(sx(px), sy(py)), sr(3.2f), Color.White, gold, sr(1.6f), glow = true)
 
-                    drawRippleRing(Offset(sx(324f), sy(96f)), ripple1, COLOR_EMERALD, sr)
-                    drawGlowDot(Offset(sx(324f), sy(96f)), sr(5.5f), COLOR_EMERALD, Color.White, sr(2f), glow = true)
+                    drawRippleRing(Offset(sx(324f), sy(95f)), ripple1, gold, sr)
+                    drawGlowDot(Offset(sx(324f), sy(95f)), sr(5.5f), ink, dotHaloStroke, sr(2f), glow = true)
                     drawLine(
-                        color = COLOR_EMERALD,
-                        start = Offset(sx(330f), sy(96f)),
-                        end = Offset(sx(360f), sy(96f)),
+                        color = gold,
+                        start = Offset(sx(330f), sy(95f)),
+                        end = Offset(sx(360f), sy(95f)),
                         strokeWidth = sr(2.2f),
                         cap = StrokeCap.Round,
                         pathEffect = PathEffect.dashPathEffect(floatArrayOf(sr(4f), sr(4f)), sr(dashPhase))
@@ -405,34 +393,34 @@ internal fun TenseTimelineCanvas(
                 }
 
                 GrammarTenseId.PRESENT_PERFECT -> {
-                    drawGlowDot(Offset(sx(110f), sy(130f)), sr(5.5f), COLOR_INDIGO, Color.White, sr(2f), glow = false)
-                    val p0 = Offset(sx(110f), sy(124f))
-                    val p1 = Offset(sx(160f), sy(52f))
-                    val p2 = Offset(sx(206f), sy(122f))
+                    drawGlowDot(Offset(sx(110f), sy(128f)), sr(5.5f), gold, dotHaloStroke, sr(2f), glow = false)
+                    val p0 = Offset(sx(110f), sy(122f))
+                    val p1 = Offset(sx(160f), sy(50f))
+                    val p2 = Offset(sx(206f), sy(120f))
                     val arc = buildPartialQuadBezierPath(p0, p1, p2, drawProgress.value)
-                    drawGlowPath(arc, flowBrush, sr(3.5f), COLOR_CYAN)
+                    drawGlowPath(arc, flowBrush, sr(3.4f), gold)
                     val pt = evalQuadBezier(p0, p1, p2, particleT)
-                    drawGlowDot(pt, sr(4.5f), COLOR_EMERALD, Color.White, sr(1.5f), glow = true)
-                    drawRippleRing(Offset(sx(210f), sy(130f)), ripple1, COLOR_EMERALD, sr)
+                    drawGlowDot(pt, sr(4.2f), ink, dotHaloStroke, sr(1.5f), glow = true)
+                    drawRippleRing(Offset(sx(210f), sy(128f)), ripple1, gold, sr)
                 }
 
                 GrammarTenseId.PAST_PERFECT -> {
-                    drawGlowDot(Offset(sx(52f), sy(130f)), sr(5.5f), COLOR_INDIGO, Color.White, sr(2f), glow = false)
-                    val p0 = Offset(sx(52f), sy(124f))
-                    val p1 = Offset(sx(90f), sy(60f))
-                    val p2 = Offset(sx(126f), sy(122f))
+                    drawGlowDot(Offset(sx(52f), sy(128f)), sr(5.5f), goldDeep, dotHaloStroke, sr(2f), glow = false)
+                    val p0 = Offset(sx(52f), sy(122f))
+                    val p1 = Offset(sx(90f), sy(58f))
+                    val p2 = Offset(sx(126f), sy(120f))
                     val arc = buildPartialQuadBezierPath(p0, p1, p2, drawProgress.value)
-                    drawGlowPath(arc, flowBrush, sr(3.2f), COLOR_CYAN)
+                    drawGlowPath(arc, flowBrush, sr(3.2f), gold)
                     val pt = evalQuadBezier(p0, p1, p2, particleT)
-                    drawGlowDot(pt, sr(4f), COLOR_EMERALD, Color.White, sr(1.5f), glow = true)
-                    drawRippleRing(Offset(sx(130f), sy(130f)), ripple1, COLOR_AMBER, sr)
-                    drawGlowDot(Offset(sx(130f), sy(130f)), sr(5f), COLOR_AMBER, Color.White, sr(1.5f), glow = false)
+                    drawGlowDot(pt, sr(4f), ink, dotHaloStroke, sr(1.5f), glow = true)
+                    drawRippleRing(Offset(sx(130f), sy(128f)), ripple1, brick, sr)
+                    drawGlowDot(Offset(sx(130f), sy(128f)), sr(5f), brick, dotHaloStroke, sr(1.5f), glow = false)
                 }
 
                 GrammarTenseId.FUTURE_PERFECT -> {
-                    val p0 = Offset(sx(210f), sy(124f))
-                    val p1 = Offset(sx(260f), sy(52f))
-                    val p2 = Offset(sx(306f), sy(122f))
+                    val p0 = Offset(sx(210f), sy(122f))
+                    val p1 = Offset(sx(260f), sy(50f))
+                    val p2 = Offset(sx(306f), sy(120f))
                     val arc = buildPartialQuadBezierPath(p0, p1, p2, 1f)
                     drawPath(
                         path = arc,
@@ -444,43 +432,40 @@ internal fun TenseTimelineCanvas(
                         )
                     )
                     val pt = evalQuadBezier(p0, p1, p2, particleT)
-                    drawGlowDot(pt, sr(4.5f), COLOR_CYAN, Color.White, sr(1.5f), glow = true)
-                    drawRippleRing(Offset(sx(310f), sy(130f)), ripple1, COLOR_EMERALD, sr)
-                    drawGlowDot(Offset(sx(310f), sy(130f)), sr(5.5f), COLOR_EMERALD, Color.White, sr(2f), glow = true)
+                    drawGlowDot(pt, sr(4.2f), ink, dotHaloStroke, sr(1.5f), glow = true)
+                    drawRippleRing(Offset(sx(310f), sy(128f)), ripple1, gold, sr)
+                    drawGlowDot(Offset(sx(310f), sy(128f)), sr(5.5f), ink, dotHaloStroke, sr(2f), glow = true)
                 }
 
                 GrammarTenseId.PRESENT_CONTINUOUS -> {
-                    drawSoftFlowBand(164f, 83f, 92f, 26f, sx, sy, sr)
-                    clipRect(left = sx(164f), top = sy(55f), right = sx(256f), bottom = sy(130f)) {
-                        val wave = buildSineWavePath(124f, 296f, 96f, 9.5f, 40f, waveFast, sx, sy)
-                        drawGlowPath(wave, Brush.horizontalGradient(listOf(COLOR_CYAN, COLOR_CYAN)), sr(3.4f), COLOR_CYAN)
+                    clipRect(left = sx(164f), top = sy(55f), right = sx(256f), bottom = sy(128f)) {
+                        val wave = buildSineWavePath(124f, 296f, 95f, 9.5f, 40f, waveFast, sx, sy)
+                        drawGlowPath(wave, Brush.horizontalGradient(listOf(gold, gold)), sr(3.2f), gold)
                     }
-                    drawGlowDot(Offset(sx(210f), sy(96f + bobOffset)), sr(6.5f), COLOR_CYAN, Color.White, sr(2f), glow = true)
+                    drawGlowDot(Offset(sx(210f), sy(95f + bobOffset)), sr(6f), ink, dotHaloStroke, sr(2f), glow = true)
                 }
 
                 GrammarTenseId.PAST_CONTINUOUS -> {
-                    drawSoftFlowBand(64f, 83f, 92f, 26f, sx, sy, sr)
-                    clipRect(left = sx(64f), top = sy(55f), right = sx(156f), bottom = sy(130f)) {
-                        val wave = buildSineWavePath(24f, 196f, 96f, 9f, 40f, waveFast, sx, sy)
-                        drawGlowPath(wave, Brush.horizontalGradient(listOf(COLOR_CYAN, COLOR_CYAN)), sr(3.2f), COLOR_CYAN)
+                    clipRect(left = sx(64f), top = sy(55f), right = sx(156f), bottom = sy(128f)) {
+                        val wave = buildSineWavePath(24f, 196f, 95f, 9f, 40f, waveFast, sx, sy)
+                        drawGlowPath(wave, Brush.horizontalGradient(listOf(gold, gold)), sr(3.2f), gold)
                     }
-                    drawGlowDot(Offset(sx(110f), sy(96f + bobOffset)), sr(6f), COLOR_CYAN, Color.White, sr(2f), glow = true)
+                    drawGlowDot(Offset(sx(110f), sy(95f + bobOffset)), sr(6f), gold, dotHaloStroke, sr(2f), glow = true)
                 }
 
                 GrammarTenseId.FUTURE_CONTINUOUS -> {
-                    drawSoftFlowBand(264f, 83f, 92f, 26f, sx, sy, sr)
-                    clipRect(left = sx(264f), top = sy(55f), right = sx(356f), bottom = sy(130f)) {
-                        val wave = buildSineWavePath(224f, 396f, 96f, 9f, 40f, waveFast, sx, sy)
-                        drawGlowPath(wave, Brush.horizontalGradient(listOf(COLOR_CYAN, COLOR_CYAN)), sr(3.2f), COLOR_CYAN)
+                    clipRect(left = sx(264f), top = sy(55f), right = sx(356f), bottom = sy(128f)) {
+                        val wave = buildSineWavePath(224f, 396f, 95f, 9f, 40f, waveFast, sx, sy)
+                        drawGlowPath(wave, Brush.horizontalGradient(listOf(gold, gold)), sr(3.2f), gold)
                     }
-                    drawGlowDot(Offset(sx(310f), sy(96f + bobOffset)), sr(6f), COLOR_CYAN, Color.White, sr(2f), glow = true)
+                    drawGlowDot(Offset(sx(310f), sy(95f + bobOffset)), sr(6f), ink, dotHaloStroke, sr(2f), glow = true)
                 }
 
                 GrammarTenseId.SIMPLE_PRESENT -> {
                     drawLine(
-                        color = COLOR_AMBER,
-                        start = Offset(sx(65f), sy(96f)),
-                        end = Offset(sx(355f), sy(96f)),
+                        color = gold,
+                        start = Offset(sx(65f), sy(95f)),
+                        end = Offset(sx(355f), sy(95f)),
                         strokeWidth = sr(2f),
                         cap = StrokeCap.Round,
                         pathEffect = PathEffect.dashPathEffect(floatArrayOf(sr(5f), sr(5f)), sr(dashPhase))
@@ -490,14 +475,14 @@ internal fun TenseTimelineCanvas(
                         val phase = (rhythmT + idx * 0.17f) % 1f
                         val pulse = sin(PI * phase).toFloat()
                         val pulseSq = pulse * pulse
-                        val baseR = if (idx == 2) 6.5f else 5f
-                        val dynamicR = baseR * (1f + 0.45f * pulseSq)
-                        val alpha = 0.55f + 0.45f * pulseSq
+                        val baseR = if (idx == 2) 6.2f else 4.8f
+                        val dynamicR = baseR * (1f + 0.40f * pulseSq)
+                        val alpha = 0.72f + 0.28f * pulseSq
                         drawGlowDot(
-                            center = Offset(sx(xPos), sy(96f)),
+                            center = Offset(sx(xPos), sy(95f)),
                             radius = sr(dynamicR),
-                            fillColor = COLOR_AMBER.copy(alpha = alpha),
-                            strokeColor = if (idx == 2) Color.White else Color.Transparent,
+                            fillColor = (if (idx == 2) ink else gold).copy(alpha = alpha),
+                            strokeColor = if (idx == 2) dotHaloStroke else Color.Transparent,
                             strokeWidth = if (idx == 2) sr(2f) else 0f,
                             glow = idx == 2
                         )
@@ -505,23 +490,23 @@ internal fun TenseTimelineCanvas(
                 }
 
                 GrammarTenseId.SIMPLE_PAST -> {
-                    val topY = 120f - 58f * drawProgress.value
+                    val topY = 118f - 58f * drawProgress.value
                     drawLine(
-                        color = COLOR_AMBER,
-                        start = Offset(sx(110f), sy(120f)),
+                        color = gold,
+                        start = Offset(sx(110f), sy(118f)),
                         end = Offset(sx(110f), sy(topY)),
                         strokeWidth = sr(2f),
                         cap = StrokeCap.Round
                     )
-                    drawRippleRing(Offset(sx(110f), sy(130f)), ripple1, COLOR_AMBER, sr)
-                    drawRippleRing(Offset(sx(110f), sy(130f)), ripple2, COLOR_RED, sr)
-                    drawGlowDot(Offset(sx(110f), sy(130f)), sr(6.5f), COLOR_AMBER, Color.White, sr(2f), glow = true)
+                    drawRippleRing(Offset(sx(110f), sy(128f)), ripple1, gold, sr)
+                    drawRippleRing(Offset(sx(110f), sy(128f)), ripple2, brick, sr)
+                    drawGlowDot(Offset(sx(110f), sy(128f)), sr(6f), gold, dotHaloStroke, sr(2f), glow = true)
                 }
 
                 GrammarTenseId.SIMPLE_FUTURE -> {
-                    val p0 = Offset(sx(210f), sy(124f))
-                    val p1 = Offset(sx(260f), sy(55f))
-                    val p2 = Offset(sx(306f), sy(122f))
+                    val p0 = Offset(sx(210f), sy(122f))
+                    val p1 = Offset(sx(260f), sy(54f))
+                    val p2 = Offset(sx(306f), sy(120f))
                     val arc = buildPartialQuadBezierPath(p0, p1, p2, 1f)
                     drawPath(
                         path = arc,
@@ -533,16 +518,16 @@ internal fun TenseTimelineCanvas(
                         )
                     )
                     val pt = evalQuadBezier(p0, p1, p2, particleT)
-                    drawGlowDot(pt, sr(4.5f), COLOR_AMBER, Color.White, sr(1.5f), glow = true)
-                    drawRippleRing(Offset(sx(310f), sy(130f)), ripple1, COLOR_AMBER, sr)
-                    drawGlowDot(Offset(sx(310f), sy(130f)), sr(6f), COLOR_AMBER, Color.White, sr(2f), glow = true)
+                    drawGlowDot(pt, sr(4.2f), gold, dotHaloStroke, sr(1.5f), glow = true)
+                    drawRippleRing(Offset(sx(310f), sy(128f)), ripple1, gold, sr)
+                    drawGlowDot(Offset(sx(310f), sy(128f)), sr(5.5f), gold, dotHaloStroke, sr(2f), glow = true)
                 }
 
                 GrammarTenseId.PAST_FUTURE -> {
-                    drawGlowDot(Offset(sx(84f), sy(130f)), sr(5f), COLOR_SLATE, Color.White, sr(1.5f), glow = false)
-                    val p0 = Offset(sx(88f), sy(124f))
-                    val p1 = Offset(sx(124f), sy(62f))
-                    val p2 = Offset(sx(158f), sy(122f))
+                    drawGlowDot(Offset(sx(84f), sy(128f)), sr(5f), muted, dotHaloStroke, sr(1.5f), glow = false)
+                    val p0 = Offset(sx(88f), sy(122f))
+                    val p1 = Offset(sx(124f), sy(60f))
+                    val p2 = Offset(sx(158f), sy(120f))
                     val arc = buildPartialQuadBezierPath(p0, p1, p2, 1f)
                     drawPath(
                         path = arc,
@@ -554,9 +539,9 @@ internal fun TenseTimelineCanvas(
                         )
                     )
                     val pt = evalQuadBezier(p0, p1, p2, particleT)
-                    drawGlowDot(pt, sr(4f), COLOR_AMBER, Color.White, sr(1.5f), glow = true)
-                    drawRippleRing(Offset(sx(162f), sy(130f)), ripple1, COLOR_AMBER, sr)
-                    drawGlowDot(Offset(sx(162f), sy(130f)), sr(5.5f), COLOR_AMBER, Color.White, sr(2f), glow = true)
+                    drawGlowDot(pt, sr(4f), gold, dotHaloStroke, sr(1.5f), glow = true)
+                    drawRippleRing(Offset(sx(162f), sy(128f)), ripple1, gold, sr)
+                    drawGlowDot(Offset(sx(162f), sy(128f)), sr(5.5f), gold, dotHaloStroke, sr(2f), glow = true)
                 }
             }
         }
@@ -572,35 +557,27 @@ internal fun TenseTimelineCanvas(
             var badgeWidthPx by remember(spec.id) { mutableIntStateOf(0) }
             val desiredBadgeCenterX = (spec.stageBadgeCenterX / VIRTUAL_W * widthPx).roundToInt()
             val badgeX = if (badgeWidthPx > 0) {
-                (desiredBadgeCenterX - badgeWidthPx / 2).coerceIn(marginPx, (widthPx.roundToInt() - badgeWidthPx - marginPx).coerceAtLeast(marginPx))
+                (desiredBadgeCenterX - badgeWidthPx / 2).coerceIn(
+                    marginPx,
+                    (widthPx.roundToInt() - badgeWidthPx - marginPx).coerceAtLeast(marginPx)
+                )
             } else {
                 marginPx
             }
             val badgeY = (20f / VIRTUAL_H * heightPx).roundToInt()
-            val badgeBorder = if (palette.isDark) {
-                Color(spec.stageBadgeBorderHex).copy(alpha = 0.45f)
-            } else {
-                Color(spec.stageBadgeBorderHex)
-            }
-            val badgeTextColor = if (palette.isDark) {
-                Color(0xFFE2E8F0)
-            } else {
-                Color(spec.stageBadgeTextHex)
-            }
-            val badgeBg = if (palette.isDark) Color(0xE61E293B) else Color(0xFAFFFFFF)
 
             Box(
                 modifier = Modifier
                     .offset { IntOffset(badgeX, badgeY) }
                     .onSizeChanged { badgeWidthPx = it.width }
                     .clip(RoundedCornerShape(999.dp))
-                    .background(badgeBg)
-                    .border(1.dp, badgeBorder, RoundedCornerShape(999.dp))
-                    .padding(horizontal = 10.dp, vertical = 3.dp)
+                    .background(palette.cardBg)
+                    .border(1.dp, palette.goldBorder, RoundedCornerShape(999.dp))
+                    .padding(horizontal = 11.dp, vertical = 3.5.dp)
             ) {
                 Text(
                     text = spec.stageBadgeText,
-                    color = badgeTextColor,
+                    color = palette.goldDeep,
                     fontSize = 10.5.sp,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1
@@ -608,7 +585,7 @@ internal fun TenseTimelineCanvas(
             }
 
             // 2.2 底部三节点标签：过去 Past (110) / 现在 NOW (210) / 将来 Future (310)
-            val labelY = (158f / VIRTUAL_H * heightPx).roundToInt()
+            val labelY = (156f / VIRTUAL_H * heightPx).roundToInt()
             var pastW by remember { mutableIntStateOf(0) }
             var nowW by remember { mutableIntStateOf(0) }
             var futureW by remember { mutableIntStateOf(0) }
@@ -635,14 +612,13 @@ internal fun TenseTimelineCanvas(
                     }
                     .onSizeChanged { nowW = it.width }
                     .clip(RoundedCornerShape(999.dp))
-                    .background(palette.indigoLight)
-                    .border(1.dp, palette.indigo.copy(alpha = 0.25f), RoundedCornerShape(999.dp))
-                    .padding(horizontal = 8.dp, vertical = 2.dp)
+                    .background(palette.textPrimary)
+                    .padding(horizontal = 9.dp, vertical = 2.dp)
             ) {
                 Text(
                     text = "现在 NOW",
-                    color = palette.indigo,
-                    fontSize = 10.5.sp,
+                    color = palette.onInk,
+                    fontSize = 10.sp,
                     fontWeight = FontWeight.ExtraBold,
                     maxLines = 1
                 )
@@ -662,34 +638,6 @@ internal fun TenseTimelineCanvas(
                     .onSizeChanged { futureW = it.width }
             )
         }
-
-        // 3. 右下角悬浮「重播动画」按钮
-        Row(
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(8.dp)
-                .clip(RoundedCornerShape(999.dp))
-                .background(if (palette.isDark) Color(0xCC1E293B) else Color(0xE6FFFFFF))
-                .border(1.dp, palette.borderLight, RoundedCornerShape(999.dp))
-                .clickable { onReplay() }
-                .padding(horizontal = 9.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(3.dp)
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.Refresh,
-                contentDescription = "重播动画",
-                tint = palette.indigo,
-                modifier = Modifier.size(12.dp)
-            )
-            Text(
-                text = "重播动画",
-                color = palette.textPrimary,
-                fontSize = 10.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1
-            )
-        }
     }
 }
 
@@ -701,13 +649,13 @@ private fun DrawScope.drawGlowPath(
 ) {
     drawPath(
         path = path,
-        color = glowColor.copy(alpha = 0.15f),
-        style = Stroke(width = strokeWidth * 2.8f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        color = glowColor.copy(alpha = 0.14f),
+        style = Stroke(width = strokeWidth * 2.5f, cap = StrokeCap.Round, join = StrokeJoin.Round)
     )
     drawPath(
         path = path,
-        color = glowColor.copy(alpha = 0.28f),
-        style = Stroke(width = strokeWidth * 1.6f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        color = glowColor.copy(alpha = 0.24f),
+        style = Stroke(width = strokeWidth * 1.5f, cap = StrokeCap.Round, join = StrokeJoin.Round)
     )
     drawPath(
         path = path,
@@ -725,14 +673,15 @@ private fun DrawScope.drawGlowDot(
     glow: Boolean = true
 ) {
     if (glow) {
+        val glowBase = if (fillColor == Color.White && strokeColor != Color.Transparent) strokeColor else fillColor
         drawCircle(
-            color = (if (fillColor == Color.White && strokeColor != Color.Transparent) strokeColor else fillColor).copy(alpha = 0.22f),
-            radius = radius * 2.15f,
+            color = glowBase.copy(alpha = 0.18f),
+            radius = radius * 2.0f,
             center = center
         )
         drawCircle(
-            color = (if (fillColor == Color.White && strokeColor != Color.Transparent) strokeColor else fillColor).copy(alpha = 0.36f),
-            radius = radius * 1.45f,
+            color = glowBase.copy(alpha = 0.30f),
+            radius = radius * 1.4f,
             center = center
         )
     }
@@ -758,9 +707,9 @@ private fun DrawScope.drawRippleRing(
     sr: (Float) -> Float
 ) {
     val p = progress.coerceIn(0f, 1f)
-    val radius = sr(6f + 20f * p)
-    val stroke = sr(3f - 2.5f * p).coerceAtLeast(sr(0.5f))
-    val alpha = ((1f - p) * 0.9f).coerceIn(0f, 1f)
+    val radius = sr(6f + 18f * p)
+    val stroke = sr(2.6f - 2.1f * p).coerceAtLeast(sr(0.5f))
+    val alpha = ((1f - p) * 0.85f).coerceIn(0f, 1f)
     drawCircle(
         color = color.copy(alpha = alpha),
         radius = radius,
@@ -821,33 +770,4 @@ private fun buildPartialQuadBezierPath(
     val endPt = evalQuadBezier(p0, p1, p2, clamped)
     path.lineTo(endPt.x, endPt.y)
     return path
-}
-
-private fun DrawScope.drawSoftFlowBand(
-    xStart: Float,
-    yTop: Float,
-    width: Float,
-    height: Float,
-    sx: (Float) -> Float,
-    sy: (Float) -> Float,
-    sr: (Float) -> Float
-) {
-    val left = sx(xStart)
-    val right = sx(xStart + width)
-    val top = sy(yTop)
-    val h = sy(yTop + height) - top
-    drawRoundRect(
-        brush = Brush.horizontalGradient(
-            colors = listOf(
-                COLOR_INDIGO.copy(alpha = 0.18f),
-                COLOR_CYAN.copy(alpha = 0.32f),
-                COLOR_EMERALD.copy(alpha = 0.22f)
-            ),
-            startX = left,
-            endX = right
-        ),
-        topLeft = Offset(left, top),
-        size = Size(right - left, h),
-        cornerRadius = CornerRadius(sr(height / 2f), sr(height / 2f))
-    )
 }

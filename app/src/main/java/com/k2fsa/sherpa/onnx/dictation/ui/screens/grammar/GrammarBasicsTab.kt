@@ -4,6 +4,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -23,6 +24,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -32,13 +34,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.SpanStyle
@@ -53,15 +55,18 @@ import kotlinx.coroutines.delay
 @Composable
 internal fun GrammarBasicsTabContent(
     selectedPatternId: String,
+    selectedPatternPartIdx: Int,
     expandedPosAbbrs: Set<String>,
     playingSentence: String?,
     palette: GrammarPalette,
     onSelectPattern: (String) -> Unit,
+    onSelectPatternPart: (Int) -> Unit,
     onTogglePosExpand: (String) -> Unit,
     onSpeakSentence: (String) -> Unit
 ) {
     val activePattern = GRAMMAR_PATTERNS.firstOrNull { it.id == selectedPatternId }
         ?: GRAMMAR_PATTERNS.first { it.id == "SVO" }
+    val safePartIdx = selectedPatternPartIdx.coerceIn(0, (activePattern.parts.size - 1).coerceAtLeast(0))
 
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -70,9 +75,11 @@ internal fun GrammarBasicsTabContent(
         // 卡片 1：五大基本句型拆解
         SentencePatternsCard(
             activePattern = activePattern,
+            selectedPartIdx = safePartIdx,
             playingSentence = playingSentence,
             palette = palette,
             onSelectPattern = onSelectPattern,
+            onSelectPart = onSelectPatternPart,
             onSpeakSentence = onSpeakSentence
         )
 
@@ -91,14 +98,17 @@ internal fun GrammarBasicsTabContent(
 @Composable
 private fun SentencePatternsCard(
     activePattern: SentencePatternSpec,
+    selectedPartIdx: Int,
     playingSentence: String?,
     palette: GrammarPalette,
     onSelectPattern: (String) -> Unit,
+    onSelectPart: (Int) -> Unit,
     onSpeakSentence: (String) -> Unit
 ) {
-    val cardShape = RoundedCornerShape(20.dp)
+    val cardShape = RoundedCornerShape(22.dp)
     val segScrollState = rememberScrollState()
     val isSpeaking = playingSentence == activePattern.fullEnglish
+    val activeTip = activePattern.parts.getOrNull(selectedPartIdx)?.tip.orEmpty()
 
     Column(
         modifier = Modifier
@@ -109,7 +119,7 @@ private fun SentencePatternsCard(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // 标题行：竖向渐变条 + 五大基本句型拆解
+        // 标题行：焦糖金竖条 + 五大基本句型拆解
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -117,14 +127,14 @@ private fun SentencePatternsCard(
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(7.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Box(
                     modifier = Modifier
-                        .width(4.dp)
-                        .height(15.dp)
+                        .width(3.5.dp)
+                        .height(14.dp)
                         .clip(RoundedCornerShape(4.dp))
-                        .background(Brush.verticalGradient(listOf(palette.indigo, palette.cyan)))
+                        .background(palette.gold)
                 )
                 Text(
                     text = "五大基本句型拆解",
@@ -134,7 +144,7 @@ private fun SentencePatternsCard(
                 )
             }
             Text(
-                text = "点例句发音",
+                text = "点成分块看解析",
                 color = palette.textMuted,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Medium
@@ -153,20 +163,21 @@ private fun SentencePatternsCard(
                 val isSelected = item.id == activePattern.id
                 Box(
                     modifier = Modifier
+                        .height(34.dp)
                         .clip(RoundedCornerShape(999.dp))
-                        .background(if (isSelected) palette.indigo else palette.cardSubtleBg)
+                        .background(if (isSelected) palette.textPrimary else palette.appBg)
                         .border(
                             1.dp,
-                            if (isSelected) palette.indigo else palette.borderLight,
+                            if (isSelected) palette.textPrimary else palette.borderLight,
                             RoundedCornerShape(999.dp)
                         )
                         .clickable { onSelectPattern(item.id) }
-                        .padding(horizontal = 13.dp, vertical = 7.dp),
+                        .padding(horizontal = 13.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
                         text = item.label,
-                        color = if (isSelected) Color.White else palette.textSecondary,
+                        color = if (isSelected) palette.onInk else palette.textSecondary,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1
@@ -183,11 +194,10 @@ private fun SentencePatternsCard(
             lineHeight = 18.sp
         )
 
-        // 彩色分块积木（严格复刻 70ms 错峰过冲弹入动画）
+        // 可点击分块积木（支持单个成分块选中高亮 + 70ms 错峰过冲弹入动画）
         FlowRow(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable { onSpeakSentence(activePattern.fullEnglish) }
                 .padding(vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -197,57 +207,93 @@ private fun SentencePatternsCard(
                     patternId = activePattern.id,
                     index = index,
                     block = block,
-                    palette = palette
+                    isSelected = index == selectedPartIdx,
+                    palette = palette,
+                    onClick = { onSelectPart(index) }
                 )
             }
         }
 
-        // 底部释义 + 整句离线朗读条
-        val cnShape = RoundedCornerShape(10.dp)
+        // 选中成分解析提示框（role-tip）
+        if (activeTip.isNotBlank()) {
+            val tipShape = RoundedCornerShape(10.dp)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(tipShape)
+                    .background(palette.goldTint)
+                    .border(1.dp, palette.goldBorder, tipShape)
+                    .padding(horizontal = 11.dp, vertical = 7.dp)
+            ) {
+                Text(
+                    text = activeTip,
+                    color = palette.goldDeep,
+                    fontSize = 12.sp,
+                    lineHeight = 17.5.sp,
+                    fontWeight = FontWeight.Medium
+                )
+            }
+        }
+
+        // 底部整句英文 + 中文释义 + 离线朗读条（左侧 3.dp 焦糖金竖条）
+        val exShape = RoundedCornerShape(topEnd = 13.dp, bottomEnd = 13.dp)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(cnShape)
-                .background(if (isSpeaking) palette.indigoLight else palette.cardSubtleBg)
+                .clip(exShape)
+                .background(if (isSpeaking) palette.goldTint.copy(alpha = 0.65f) else palette.cardSubtleBg)
                 .border(
                     1.dp,
-                    if (isSpeaking) palette.indigo.copy(alpha = 0.45f) else palette.borderLight,
-                    cnShape
+                    if (isSpeaking) palette.goldBorder else palette.borderLight,
+                    exShape
                 )
+                .drawBehind {
+                    val barW = 3.dp.toPx()
+                    drawLine(
+                        color = palette.gold,
+                        start = Offset(barW / 2f, 0f),
+                        end = Offset(barW / 2f, size.height),
+                        strokeWidth = barW
+                    )
+                }
                 .clickable { onSpeakSentence(activePattern.fullEnglish) }
-                .padding(horizontal = 12.dp, vertical = 9.dp),
+                .padding(start = 13.dp, end = 12.dp, top = 10.dp, bottom = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Row(
+            Column(
                 modifier = Modifier.weight(1f),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                verticalArrangement = Arrangement.spacedBy(3.dp)
             ) {
                 Text(
-                    text = "释义",
-                    color = palette.textMuted,
-                    fontSize = 11.5.sp,
+                    text = activePattern.fullEnglish,
+                    color = palette.textPrimary,
+                    fontSize = 13.5.sp,
+                    lineHeight = 19.sp,
                     fontWeight = FontWeight.SemiBold
                 )
                 Text(
                     text = activePattern.cn,
-                    color = palette.textPrimary,
-                    fontSize = 12.5.sp,
-                    fontWeight = FontWeight.Medium
+                    color = palette.textSecondary,
+                    fontSize = 12.sp,
+                    lineHeight = 17.sp
                 )
             }
-            Spacer(modifier = Modifier.width(8.dp))
+            Spacer(modifier = Modifier.width(10.dp))
             Box(
                 modifier = Modifier
-                    .size(28.dp)
+                    .size(32.dp)
                     .clip(CircleShape)
-                    .background(if (isSpeaking) palette.indigo else palette.cardBg)
-                    .border(1.dp, if (isSpeaking) palette.indigo else palette.borderLight, CircleShape),
+                    .background(if (isSpeaking) palette.textPrimary else palette.cardBg)
+                    .border(
+                        1.dp,
+                        if (isSpeaking) palette.textPrimary else palette.borderLight,
+                        CircleShape
+                    ),
                 contentAlignment = Alignment.Center
             ) {
                 GrammarSpeakerGlyph(
-                    color = if (isSpeaking) Color.White else palette.indigo,
+                    color = if (isSpeaking) palette.onInk else palette.textSecondary,
                     active = isSpeaking
                 )
             }
@@ -260,7 +306,9 @@ private fun AnimatedPatternBlock(
     patternId: String,
     index: Int,
     block: SentencePatternBlock,
-    palette: GrammarPalette
+    isSelected: Boolean,
+    palette: GrammarPalette,
+    onClick: () -> Unit
 ) {
     val progress = remember(patternId, index) { Animatable(0f) }
     val overshootEasing = remember { CubicBezierEasing(0.34f, 1.56f, 0.64f, 1f) }
@@ -270,27 +318,42 @@ private fun AnimatedPatternBlock(
         delay(index * 70L)
         progress.animateTo(
             targetValue = 1f,
-            animationSpec = tween(durationMillis = 350, easing = overshootEasing)
+            animationSpec = tween(durationMillis = 320, easing = overshootEasing)
         )
     }
 
-    val (bgColor, fgColor) = block.tone.resolveColors(palette.isDark)
+    val liftY by animateDpAsState(
+        targetValue = if (isSelected) (-2).dp else 0.dp,
+        animationSpec = tween(durationMillis = 150),
+        label = "patternBlockLift"
+    )
+
+    val (bgColor, fgColor, borderColor) = block.tone.resolveColors(palette.isDark)
     val p = progress.value
+    val wordShape = RoundedCornerShape(10.dp)
 
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = Modifier.graphicsLayer {
-            alpha = p.coerceIn(0f, 1f)
-            translationY = (1f - p) * 8.dp.toPx()
-            val sc = 0.95f + 0.05f * p
-            scaleX = sc
-            scaleY = sc
-        }
+        modifier = Modifier
+            .clickable { onClick() }
+            .graphicsLayer {
+                alpha = p.coerceIn(0f, 1f)
+                translationY = (1f - p) * 6.dp.toPx()
+                val sc = 0.96f + 0.04f * p
+                scaleX = sc
+                scaleY = sc
+            }
     ) {
         Box(
             modifier = Modifier
-                .clip(RoundedCornerShape(10.dp))
+                .offset(y = liftY)
+                .clip(wordShape)
                 .background(bgColor)
+                .border(
+                    width = if (isSelected) 2.dp else 1.dp,
+                    color = if (isSelected) palette.textPrimary else borderColor,
+                    shape = wordShape
+                )
                 .padding(horizontal = 12.dp, vertical = 6.dp),
             contentAlignment = Alignment.Center
         ) {
@@ -304,7 +367,7 @@ private fun AnimatedPatternBlock(
         Spacer(modifier = Modifier.height(4.dp))
         Text(
             text = block.roleLabel,
-            color = palette.textSecondary,
+            color = if (isSelected) palette.textPrimary else palette.textSecondary,
             fontSize = 10.5.sp,
             fontWeight = FontWeight.SemiBold
         )
@@ -353,7 +416,7 @@ private fun PartsOfSpeechCard(
     onTogglePosExpand: (String) -> Unit,
     onSpeakSentence: (String) -> Unit
 ) {
-    val cardShape = RoundedCornerShape(20.dp)
+    val cardShape = RoundedCornerShape(22.dp)
     val gridRows = remember(expandedPosAbbrs) {
         packPosGridRows(GRAMMAR_POS_LIST, expandedPosAbbrs)
     }
@@ -376,14 +439,14 @@ private fun PartsOfSpeechCard(
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(7.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Box(
                     modifier = Modifier
-                        .width(4.dp)
-                        .height(15.dp)
+                        .width(3.5.dp)
+                        .height(14.dp)
                         .clip(RoundedCornerShape(4.dp))
-                        .background(Brush.verticalGradient(listOf(palette.indigo, palette.cyan)))
+                        .background(palette.gold)
                 )
                 Text(
                     text = "八大核心词性",
@@ -466,17 +529,18 @@ private fun PosItemTile(
     val shape = RoundedCornerShape(14.dp)
     val isSpeaking = playingSentence == item.fullEnglish
     val tileBg = if (expanded) palette.cardBg else palette.cardSubtleBg
-    val tileBorder = if (expanded) palette.indigo else palette.borderLight
+    val tileBorder = if (expanded) palette.gold else palette.borderLight
+    val (abbrBg, abbrFg, abbrBorder) = item.tone.resolveColors(palette.isDark)
 
-    val annotatedExample = remember(item.abbr, palette.indigo, palette.textPrimary) {
+    val annotatedExample = remember(item.abbr, palette.goldDeep, palette.goldTint, palette.textPrimary) {
         buildAnnotatedString {
             item.exampleSegments.forEach { (text, isBold) ->
                 if (isBold) {
                     withStyle(
                         SpanStyle(
-                            color = palette.indigo,
+                            color = palette.goldDeep,
                             fontWeight = FontWeight.ExtraBold,
-                            background = palette.indigo.copy(alpha = 0.12f)
+                            background = palette.goldTint
                         )
                     ) {
                         append(text)
@@ -513,12 +577,13 @@ private fun PosItemTile(
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(6.dp))
-                    .background(palette.indigoLight)
+                    .background(abbrBg)
+                    .border(1.dp, abbrBorder, RoundedCornerShape(6.dp))
                     .padding(horizontal = 7.dp, vertical = 2.dp)
             ) {
                 Text(
                     text = item.abbr,
-                    color = palette.indigo,
+                    color = abbrFg,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold,
                     fontFamily = FontFamily.Monospace
@@ -541,7 +606,6 @@ private fun PosItemTile(
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
                 Spacer(modifier = Modifier.height(10.dp))
-                // 虚线顶分割线（1:1 复刻 border-top: 1px dashed var(--border-light)）
                 Canvas(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -555,15 +619,31 @@ private fun PosItemTile(
                         pathEffect = PathEffect.dashPathEffect(floatArrayOf(5.dp.toPx(), 4.dp.toPx()), 0f)
                     )
                 }
-                Spacer(modifier = Modifier.height(10.dp))
+                if (item.roleDesc.isNotBlank()) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = item.roleDesc,
+                        color = palette.goldDeep,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        lineHeight = 16.sp
+                    )
+                }
+                Spacer(modifier = Modifier.height(8.dp))
 
+                val exBoxShape = RoundedCornerShape(10.dp)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(if (isSpeaking) palette.indigoLight else Color.Transparent)
+                        .clip(exBoxShape)
+                        .background(if (isSpeaking) palette.goldTint.copy(alpha = 0.65f) else palette.cardSubtleBg)
+                        .border(
+                            1.dp,
+                            if (isSpeaking) palette.goldBorder else palette.borderLight,
+                            exBoxShape
+                        )
                         .clickable { onSpeakSentence(item.fullEnglish) }
-                        .padding(vertical = 2.dp, horizontal = 2.dp),
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
@@ -586,14 +666,18 @@ private fun PosItemTile(
                     Spacer(modifier = Modifier.width(8.dp))
                     Box(
                         modifier = Modifier
-                            .size(28.dp)
+                            .size(30.dp)
                             .clip(CircleShape)
-                            .background(if (isSpeaking) palette.indigo else palette.cardSubtleBg)
-                            .border(1.dp, if (isSpeaking) palette.indigo else palette.borderLight, CircleShape),
+                            .background(if (isSpeaking) palette.textPrimary else palette.cardBg)
+                            .border(
+                                1.dp,
+                                if (isSpeaking) palette.textPrimary else palette.borderLight,
+                                CircleShape
+                            ),
                         contentAlignment = Alignment.Center
                     ) {
                         GrammarSpeakerGlyph(
-                            color = if (isSpeaking) Color.White else palette.indigo,
+                            color = if (isSpeaking) palette.onInk else palette.textSecondary,
                             active = isSpeaking
                         )
                     }

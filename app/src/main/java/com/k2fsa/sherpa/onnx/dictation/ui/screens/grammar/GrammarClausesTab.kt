@@ -31,7 +31,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -46,18 +45,22 @@ import androidx.compose.ui.unit.sp
 @Composable
 internal fun GrammarClausesTabContent(
     selectedCategory: GrammarClauseCategory,
+    isSkeletonMode: Boolean,
     playingSentence: String?,
     palette: GrammarPalette,
     onSelectCategory: (GrammarClauseCategory) -> Unit,
+    onToggleSkeletonMode: () -> Unit,
     onSpeakSentence: (String) -> Unit
 ) {
-    val cardShape = RoundedCornerShape(20.dp)
+    val cardShape = RoundedCornerShape(22.dp)
     val segScrollState = rememberScrollState()
 
-    val leadBg = if (palette.isDark) Color(0xFF3B2810) else Color(0xFFFEF3C7)
-    val leadFg = if (palette.isDark) Color(0xFFFCD34D) else Color(0xFFB45309)
-    val clauseBg = if (palette.isDark) Color(0xFF122D42) else Color(0xFFE0F2FE)
-    val clauseFg = if (palette.isDark) Color(0xFF7DD3FC) else Color(0xFF0369A1)
+    val leadBg = palette.goldTint
+    val leadFg = palette.goldDeep
+    val leadBorder = palette.goldBorder
+    val clauseBg = palette.sageTint
+    val clauseFg = palette.sage
+    val clauseBorder = palette.sageBorder
 
     Column(
         modifier = Modifier
@@ -68,7 +71,7 @@ internal fun GrammarClausesTabContent(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // 1. 标题行
+        // 1. 标题行 + 「隐藏从句看主干」开关
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -76,14 +79,14 @@ internal fun GrammarClausesTabContent(
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(7.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Box(
                     modifier = Modifier
-                        .width(4.dp)
-                        .height(15.dp)
+                        .width(3.5.dp)
+                        .height(14.dp)
                         .clip(RoundedCornerShape(4.dp))
-                        .background(Brush.verticalGradient(listOf(palette.indigo, palette.cyan)))
+                        .background(palette.gold)
                 )
                 Text(
                     text = "三大从句双色骨架",
@@ -92,15 +95,30 @@ internal fun GrammarClausesTabContent(
                     fontWeight = FontWeight.Bold
                 )
             }
-            Text(
-                text = "点例句发音",
-                color = palette.textMuted,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Medium
-            )
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(if (isSkeletonMode) palette.textPrimary else palette.appBg)
+                    .border(
+                        1.dp,
+                        if (isSkeletonMode) palette.textPrimary else palette.borderLight,
+                        RoundedCornerShape(999.dp)
+                    )
+                    .clickable { onToggleSkeletonMode() }
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = if (isSkeletonMode) "恢复显示从句" else "隐藏从句看主干",
+                    color = if (isSkeletonMode) palette.onInk else palette.textPrimary,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1
+                )
+            }
         }
 
-        // 2. 双色图例行：橙色 = 引导词 + 天蓝底纹 = 从句骨架
+        // 2. 双色图例行：琥珀金 = 引导词 + 森绿 = 从句骨架
         FlowRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -116,12 +134,13 @@ internal fun GrammarClausesTabContent(
                 modifier = Modifier
                     .clip(RoundedCornerShape(5.dp))
                     .background(leadBg)
+                    .border(1.dp, leadBorder, RoundedCornerShape(5.dp))
                     .padding(horizontal = 6.dp, vertical = 2.dp)
             ) {
                 Text(
-                    text = "橙色 = 引导词",
+                    text = "琥珀金 = 引导词",
                     color = leadFg,
-                    fontSize = 11.5.sp,
+                    fontSize = 11.sp,
                     fontWeight = FontWeight.ExtraBold
                 )
             }
@@ -136,12 +155,13 @@ internal fun GrammarClausesTabContent(
                 modifier = Modifier
                     .clip(RoundedCornerShape(5.dp))
                     .background(clauseBg)
+                    .border(1.dp, clauseBorder, RoundedCornerShape(5.dp))
                     .padding(horizontal = 6.dp, vertical = 2.dp)
             ) {
                 Text(
-                    text = "天蓝底纹 = 从句骨架",
+                    text = "森绿 = 从句骨架",
                     color = clauseFg,
-                    fontSize = 11.5.sp,
+                    fontSize = 11.sp,
                     fontWeight = FontWeight.SemiBold
                 )
             }
@@ -158,20 +178,21 @@ internal fun GrammarClausesTabContent(
                 val isSelected = category == selectedCategory
                 Box(
                     modifier = Modifier
+                        .height(34.dp)
                         .clip(RoundedCornerShape(999.dp))
-                        .background(if (isSelected) palette.indigo else palette.cardSubtleBg)
+                        .background(if (isSelected) palette.textPrimary else palette.appBg)
                         .border(
                             1.dp,
-                            if (isSelected) palette.indigo else palette.borderLight,
+                            if (isSelected) palette.textPrimary else palette.borderLight,
                             RoundedCornerShape(999.dp)
                         )
                         .clickable { onSelectCategory(category) }
-                        .padding(horizontal = 13.dp, vertical = 7.dp),
+                        .padding(horizontal = 13.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
                         text = category.label,
-                        color = if (isSelected) Color.White else palette.textSecondary,
+                        color = if (isSelected) palette.onInk else palette.textSecondary,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1
@@ -196,6 +217,7 @@ internal fun GrammarClausesTabContent(
                 items.forEach { spec ->
                     ClauseExampleCard(
                         spec = spec,
+                        isSkeletonMode = isSkeletonMode,
                         isSpeaking = playingSentence == spec.fullEnglish,
                         leadBg = leadBg,
                         leadFg = leadFg,
@@ -218,6 +240,7 @@ internal fun GrammarClausesTabContent(
 @Composable
 private fun ClauseExampleCard(
     spec: GrammarClauseSpec,
+    isSkeletonMode: Boolean,
     isSpeaking: Boolean,
     leadBg: Color,
     leadFg: Color,
@@ -227,30 +250,65 @@ private fun ClauseExampleCard(
     onSpeakSentence: (String) -> Unit
 ) {
     val shape = RoundedCornerShape(14.dp)
-    val annotatedSentence = remember(spec, leadBg, leadFg, clauseBg, clauseFg, palette.textPrimary) {
+    val annotatedSentence = remember(
+        spec,
+        isSkeletonMode,
+        leadBg,
+        leadFg,
+        clauseBg,
+        clauseFg,
+        palette.subtleTrack,
+        palette.textMuted,
+        palette.textPrimary
+    ) {
         buildAnnotatedString {
             spec.spans.forEach { span ->
                 when (span.role) {
                     ClauseSpanRole.LEAD -> {
-                        withStyle(
-                            SpanStyle(
-                                color = leadFg,
-                                background = leadBg,
-                                fontWeight = FontWeight.ExtraBold
-                            )
-                        ) {
-                            append(" ${span.text} ")
+                        if (isSkeletonMode) {
+                            withStyle(
+                                SpanStyle(
+                                    color = Color.Transparent,
+                                    background = palette.subtleTrack,
+                                    fontWeight = FontWeight.ExtraBold
+                                )
+                            ) {
+                                append(" ${span.text} ")
+                            }
+                        } else {
+                            withStyle(
+                                SpanStyle(
+                                    color = leadFg,
+                                    background = leadBg,
+                                    fontWeight = FontWeight.ExtraBold
+                                )
+                            ) {
+                                append(" ${span.text} ")
+                            }
                         }
                     }
                     ClauseSpanRole.CLAUSE -> {
-                        withStyle(
-                            SpanStyle(
-                                color = clauseFg,
-                                background = clauseBg,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        ) {
-                            append(" ${span.text} ")
+                        if (isSkeletonMode) {
+                            withStyle(
+                                SpanStyle(
+                                    color = palette.textMuted,
+                                    background = palette.subtleTrack,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 11.5.sp
+                                )
+                            ) {
+                                append("  从句已折叠  ")
+                            }
+                        } else {
+                            withStyle(
+                                SpanStyle(
+                                    color = clauseFg,
+                                    background = clauseBg,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            ) {
+                                append(" ${span.text} ")
+                            }
                         }
                     }
                     ClauseSpanRole.PLAIN -> {
@@ -272,10 +330,10 @@ private fun ClauseExampleCard(
         modifier = Modifier
             .fillMaxWidth()
             .clip(shape)
-            .background(if (isSpeaking) palette.indigoLight else palette.cardSubtleBg)
+            .background(if (isSpeaking) palette.goldTint.copy(alpha = 0.65f) else palette.cardSubtleBg)
             .border(
                 1.dp,
-                if (isSpeaking) palette.indigo.copy(alpha = 0.45f) else palette.borderLight,
+                if (isSpeaking) palette.goldBorder else palette.borderLight,
                 shape
             )
             .clickable { onSpeakSentence(spec.fullEnglish) }
@@ -290,7 +348,7 @@ private fun ClauseExampleCard(
         ) {
             Text(
                 text = spec.title,
-                color = palette.indigo,
+                color = palette.goldDeep,
                 fontSize = 11.5.sp,
                 fontWeight = FontWeight.Bold,
                 maxLines = 1
@@ -298,9 +356,9 @@ private fun ClauseExampleCard(
             Spacer(modifier = Modifier.width(8.dp))
             Text(
                 text = spec.rightTag,
-                color = if (spec.rightTagMono) palette.textMuted else palette.indigo.copy(alpha = 0.82f),
+                color = palette.textMuted,
                 fontSize = 11.sp,
-                fontWeight = if (spec.rightTagMono) FontWeight.SemiBold else FontWeight.Bold,
+                fontWeight = if (spec.rightTagMono) FontWeight.SemiBold else FontWeight.Medium,
                 fontFamily = if (spec.rightTagMono) FontFamily.Monospace else FontFamily.Default,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
@@ -332,18 +390,18 @@ private fun ClauseExampleCard(
             Spacer(modifier = Modifier.width(10.dp))
             Box(
                 modifier = Modifier
-                    .size(28.dp)
+                    .size(32.dp)
                     .clip(CircleShape)
-                    .background(if (isSpeaking) palette.indigo else palette.cardBg)
+                    .background(if (isSpeaking) palette.textPrimary else palette.cardBg)
                     .border(
                         1.dp,
-                        if (isSpeaking) palette.indigo else palette.borderLight,
+                        if (isSpeaking) palette.textPrimary else palette.borderLight,
                         CircleShape
                     ),
                 contentAlignment = Alignment.Center
             ) {
                 GrammarSpeakerGlyph(
-                    color = if (isSpeaking) Color.White else palette.indigo,
+                    color = if (isSpeaking) palette.onInk else palette.textSecondary,
                     active = isSpeaking
                 )
             }
@@ -356,10 +414,10 @@ private fun RelativeWordQuickNoteCard(
     palette: GrammarPalette
 ) {
     val shape = RoundedCornerShape(14.dp)
-    val bg = if (palette.isDark) Color(0xFF2B2010) else Color(0xFFFFFBEB)
-    val border = if (palette.isDark) Color(0xFF5C431C) else Color(0xFFFDE68A)
-    val titleColor = if (palette.isDark) Color(0xFFFBBF24) else Color(0xFFB45309)
-    val bodyColor = if (palette.isDark) Color(0xFFFDE68A) else Color(0xFF78350F)
+    val bg = palette.goldTint
+    val border = palette.goldBorder
+    val titleColor = palette.goldDeep
+    val bodyColor = palette.textPrimary
 
     val noteBody = remember(bodyColor, titleColor) {
         buildAnnotatedString {

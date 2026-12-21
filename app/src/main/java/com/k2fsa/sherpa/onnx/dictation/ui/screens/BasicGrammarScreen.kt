@@ -1,12 +1,7 @@
 package com.k2fsa.sherpa.onnx.dictation.ui.screens
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -17,6 +12,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -47,8 +43,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -75,7 +71,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * 基础英语知识 · 100% 纯原生 Compose 交互式英语语法全览（12核心时态+过去将来时 / 五大句型与八大词性 / 三大从句双色骨架 / 语态·非谓语·虚拟语气，全例句支持本地离线 TTS 朗读）
+ * 基础英语知识 · 暖纸黑金纯原生 Compose 交互式英语语法全览（12核心时态+过去将来时 / 五大句型与八大词性 / 三大从句双色骨架与折叠主干 / 语态·非谓语·虚拟语气，全例句支持本地离线 TTS 朗读）
  */
 @Composable
 fun BasicGrammarScreen(
@@ -90,8 +86,10 @@ fun BasicGrammarScreen(
     var selectedTenseId by remember { mutableStateOf(GrammarTenseId.PRESENT_PERFECT_CONTINUOUS) }
     var replayTick by remember { mutableIntStateOf(0) }
     var selectedPatternId by remember { mutableStateOf("SVO") }
+    var selectedPatternPartIdx by remember { mutableIntStateOf(0) }
     var expandedPosAbbrs by remember { mutableStateOf<Set<String>>(emptySet()) }
     var selectedClauseCategory by remember { mutableStateOf(GrammarClauseCategory.NOUN) }
+    var isClauseSkeletonMode by remember { mutableStateOf(false) }
     var selectedVoiceMode by remember { mutableStateOf(GrammarVoiceMode.ACTIVE) }
 
     var playingSentence by remember { mutableStateOf<String?>(null) }
@@ -136,79 +134,89 @@ fun BasicGrammarScreen(
         else -> "进阶语法"
     }
 
-    Column(
+    Box(
         modifier = Modifier
             .fillMaxSize()
             .background(palette.appBg)
             .statusBarsPadding()
     ) {
-        // 1. 顶部原生导航栏（58.dp）
-        GrammarTopHeader(
-            statusLabel = headerPillLabel,
-            palette = palette,
-            onBack = onBack
-        )
+        Column(modifier = Modifier.fillMaxSize()) {
+            // 1. 顶部极简导航栏（58.dp）
+            GrammarTopHeader(
+                statusLabel = headerPillLabel,
+                palette = palette,
+                onBack = onBack
+            )
 
-        // 2. 主滚动内容区
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .verticalScroll(scrollState)
-                .padding(horizontal = 14.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            when (selectedTab) {
-                0 -> GrammarTensesTabContent(
-                    selectedTenseId = selectedTenseId,
-                    replayTick = replayTick,
-                    playingSentence = playingSentence,
-                    palette = palette,
-                    onSelectTense = { nextId ->
-                        selectedTenseId = nextId
-                        replayTick += 1
-                    },
-                    onReplayAnimation = { replayTick += 1 },
-                    onSpeakSentence = { speakSentence(it) }
-                )
-                1 -> GrammarBasicsTabContent(
-                    selectedPatternId = selectedPatternId,
-                    expandedPosAbbrs = expandedPosAbbrs,
-                    playingSentence = playingSentence,
-                    palette = palette,
-                    onSelectPattern = { selectedPatternId = it },
-                    onTogglePosExpand = { abbr ->
-                        expandedPosAbbrs = if (abbr in expandedPosAbbrs) {
-                            expandedPosAbbrs - abbr
-                        } else {
-                            expandedPosAbbrs + abbr
-                        }
-                    },
-                    onSpeakSentence = { speakSentence(it) }
-                )
-                2 -> GrammarClausesTabContent(
-                    selectedCategory = selectedClauseCategory,
-                    playingSentence = playingSentence,
-                    palette = palette,
-                    onSelectCategory = { selectedClauseCategory = it },
-                    onSpeakSentence = { speakSentence(it) }
-                )
-                else -> GrammarAdvancedTabContent(
-                    voiceMode = selectedVoiceMode,
-                    playingSentence = playingSentence,
-                    palette = palette,
-                    onSelectVoiceMode = { selectedVoiceMode = it },
-                    onSpeakSentence = { speakSentence(it) }
-                )
+            // 2. 主滚动内容区（底部预留悬浮 Dock 安全高度）
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .verticalScroll(scrollState)
+                    .padding(horizontal = 14.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                when (selectedTab) {
+                    0 -> GrammarTensesTabContent(
+                        selectedTenseId = selectedTenseId,
+                        replayTick = replayTick,
+                        playingSentence = playingSentence,
+                        palette = palette,
+                        onSelectTense = { nextId ->
+                            selectedTenseId = nextId
+                            replayTick += 1
+                        },
+                        onReplayAnimation = { replayTick += 1 },
+                        onSpeakSentence = { speakSentence(it) }
+                    )
+                    1 -> GrammarBasicsTabContent(
+                        selectedPatternId = selectedPatternId,
+                        selectedPatternPartIdx = selectedPatternPartIdx,
+                        expandedPosAbbrs = expandedPosAbbrs,
+                        playingSentence = playingSentence,
+                        palette = palette,
+                        onSelectPattern = {
+                            selectedPatternId = it
+                            selectedPatternPartIdx = 0
+                        },
+                        onSelectPatternPart = { selectedPatternPartIdx = it },
+                        onTogglePosExpand = { abbr ->
+                            expandedPosAbbrs = if (abbr in expandedPosAbbrs) {
+                                expandedPosAbbrs - abbr
+                            } else {
+                                expandedPosAbbrs + abbr
+                            }
+                        },
+                        onSpeakSentence = { speakSentence(it) }
+                    )
+                    2 -> GrammarClausesTabContent(
+                        selectedCategory = selectedClauseCategory,
+                        isSkeletonMode = isClauseSkeletonMode,
+                        playingSentence = playingSentence,
+                        palette = palette,
+                        onSelectCategory = { selectedClauseCategory = it },
+                        onToggleSkeletonMode = { isClauseSkeletonMode = !isClauseSkeletonMode },
+                        onSpeakSentence = { speakSentence(it) }
+                    )
+                    else -> GrammarAdvancedTabContent(
+                        voiceMode = selectedVoiceMode,
+                        playingSentence = playingSentence,
+                        palette = palette,
+                        onSelectVoiceMode = { selectedVoiceMode = it },
+                        onSpeakSentence = { speakSentence(it) }
+                    )
+                }
+                Spacer(modifier = Modifier.height(92.dp))
             }
-            Spacer(modifier = Modifier.height(10.dp))
         }
 
-        // 3. 底部固定 4 栏 Tab Bar（68.dp + navigationBarsPadding）
+        // 3. 底部悬浮胶囊 Tab Bar
         GrammarBottomTabBar(
             selectedTab = selectedTab,
             onSelectTab = { selectedTab = it },
-            palette = palette
+            palette = palette,
+            modifier = Modifier.align(Alignment.BottomCenter)
         )
     }
 }
@@ -219,17 +227,6 @@ private fun GrammarTopHeader(
     palette: GrammarPalette,
     onBack: () -> Unit
 ) {
-    val pulseInfinite = rememberInfiniteTransition(label = "headerDotPulse")
-    val dotAlpha by pulseInfinite.animateFloat(
-        initialValue = 0.4f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(1000, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "headerDotAlpha"
-    )
-
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -239,18 +236,18 @@ private fun GrammarTopHeader(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(58.dp)
-                .padding(horizontal = 14.dp),
+                .padding(horizontal = 16.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Row(
                 modifier = Modifier.weight(1f),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Box(
                     modifier = Modifier
-                        .size(34.dp)
+                        .size(36.dp)
                         .clip(CircleShape)
                         .background(palette.cardBg)
                         .border(1.dp, palette.borderLight, CircleShape)
@@ -261,48 +258,19 @@ private fun GrammarTopHeader(
                         imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                         contentDescription = "返回",
                         tint = palette.textPrimary,
-                        modifier = Modifier.size(18.dp)
+                        modifier = Modifier.size(17.dp)
                     )
                 }
 
-                Box(
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(RoundedCornerShape(11.dp))
-                        .background(
-                            Brush.linearGradient(
-                                listOf(Color(0xFF4F46E5), Color(0xFF06B6D4))
-                            )
-                        ),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = "G",
-                        color = Color.White,
-                        fontSize = 17.sp,
-                        fontWeight = FontWeight.ExtraBold
-                    )
-                }
-
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "英语语法基础全览",
-                        color = palette.textPrimary,
-                        fontSize = 15.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = "INTERACTIVE GRAMMAR APP",
-                        color = palette.textMuted,
-                        fontSize = 9.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        letterSpacing = 0.5.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
+                Text(
+                    text = "基础英语知识",
+                    color = palette.textPrimary,
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = (-0.2).sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
 
             Spacer(modifier = Modifier.width(8.dp))
@@ -310,22 +278,23 @@ private fun GrammarTopHeader(
             Row(
                 modifier = Modifier
                     .clip(RoundedCornerShape(999.dp))
-                    .background(palette.indigoLight)
-                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                    .background(palette.goldTint)
+                    .border(1.dp, palette.goldBorder, RoundedCornerShape(999.dp))
+                    .padding(horizontal = 11.dp, vertical = 5.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Box(
                     modifier = Modifier
                         .size(6.dp)
                         .clip(CircleShape)
-                        .background(palette.emerald.copy(alpha = dotAlpha))
+                        .background(palette.gold)
                 )
                 Text(
                     text = statusLabel,
-                    color = palette.indigo,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
+                    color = palette.goldDeep,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.SemiBold,
                     maxLines = 1
                 )
             }
@@ -338,41 +307,51 @@ private fun GrammarTopHeader(
 private fun GrammarBottomTabBar(
     selectedTab: Int,
     onSelectTab: (Int) -> Unit,
-    palette: GrammarPalette
+    palette: GrammarPalette,
+    modifier: Modifier = Modifier
 ) {
     val tabItems = listOf("12时态", "句型词性", "三大从句", "进阶语法")
-    Column(
-        modifier = Modifier
+    val dockShape = RoundedCornerShape(999.dp)
+    Box(
+        modifier = modifier
             .fillMaxWidth()
-            .background(palette.headerBg)
             .navigationBarsPadding()
+            .padding(horizontal = 14.dp, vertical = 12.dp)
     ) {
-        HorizontalDivider(thickness = 1.dp, color = palette.borderLight)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(68.dp)
-                .padding(horizontal = 10.dp, vertical = 7.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                .height(56.dp)
+                .shadow(
+                    elevation = 10.dp,
+                    shape = dockShape,
+                    ambientColor = Color.Black.copy(alpha = if (palette.isDark) 0.45f else 0.10f),
+                    spotColor = Color.Black.copy(alpha = if (palette.isDark) 0.45f else 0.12f)
+                )
+                .clip(dockShape)
+                .background(palette.cardBg.copy(alpha = 0.96f))
+                .border(1.dp, palette.borderLight, dockShape)
+                .padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             tabItems.forEachIndexed { idx, label ->
                 val isSelected = selectedTab == idx
                 val iconOffsetY by animateDpAsState(
-                    targetValue = if (isSelected) (-2).dp else 0.dp,
+                    targetValue = if (isSelected) (-1).dp else 0.dp,
                     animationSpec = tween(durationMillis = 180),
                     label = "grammarTabLift"
                 )
-                val fgColor = if (isSelected) palette.indigo else palette.textMuted
+                val fgColor = if (isSelected) palette.onInk else palette.textSecondary
                 Column(
                     modifier = Modifier
                         .weight(1f)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(if (isSelected) palette.indigo.copy(alpha = 0.10f) else Color.Transparent)
-                        .clickable { onSelectTab(idx) }
-                        .padding(vertical = 6.dp),
+                        .fillMaxHeight()
+                        .clip(dockShape)
+                        .background(if (isSelected) palette.textPrimary else Color.Transparent)
+                        .clickable { onSelectTab(idx) },
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                    verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically)
                 ) {
                     Box(modifier = Modifier.offset(y = iconOffsetY)) {
                         GrammarTabVectorIcon(tabIndex = idx, color = fgColor)
@@ -380,8 +359,8 @@ private fun GrammarBottomTabBar(
                     Text(
                         text = label,
                         color = fgColor,
-                        fontSize = 11.sp,
-                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.SemiBold,
                         maxLines = 1
                     )
                 }
@@ -395,10 +374,10 @@ private fun GrammarTabVectorIcon(
     tabIndex: Int,
     color: Color
 ) {
-    Canvas(modifier = Modifier.size(21.dp)) {
+    Canvas(modifier = Modifier.size(17.dp)) {
         val w = size.width
         val h = size.height
-        val stroke = Stroke(width = 1.8.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+        val stroke = Stroke(width = 1.65.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
         when (tabIndex) {
             0 -> {
                 // 时钟（12时态）

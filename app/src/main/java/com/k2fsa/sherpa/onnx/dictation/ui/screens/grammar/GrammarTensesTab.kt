@@ -24,6 +24,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -33,7 +36,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
@@ -41,7 +43,6 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -102,15 +103,15 @@ private fun TenseStageCard(
         modifier = Modifier
             .fillMaxWidth()
             .clip(shape)
-            .background(Brush.linearGradient(palette.stageBgStops))
+            .background(palette.cardBg)
             .border(1.dp, palette.borderLight, shape)
-            .padding(14.dp),
+            .padding(start = 14.dp, end = 14.dp, top = 15.dp, bottom = 14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+            verticalAlignment = Alignment.Top
         ) {
             Column(
                 modifier = Modifier.weight(1f),
@@ -118,49 +119,73 @@ private fun TenseStageCard(
             ) {
                 Text(
                     text = spec.nameCn,
-                    style = TextStyle(
-                        brush = Brush.horizontalGradient(palette.stageTitleStops),
-                        fontSize = 17.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        letterSpacing = (-0.2).sp
-                    ),
+                    color = palette.textPrimary,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    letterSpacing = (-0.2).sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
                     text = spec.nameEn,
                     color = palette.textSecondary,
-                    fontSize = 11.sp,
+                    fontSize = 11.5.sp,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }
             Spacer(modifier = Modifier.width(8.dp))
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(
-                        Brush.horizontalGradient(
-                            listOf(Color(0xFF4F46E5), Color(0xFF06B6D4))
-                        )
-                    )
-                    .padding(horizontal = 10.dp, vertical = 4.dp)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Text(
-                    text = spec.aspectTag,
-                    color = Color.White,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1
-                )
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(palette.goldTint)
+                        .border(1.dp, palette.goldBorder, RoundedCornerShape(999.dp))
+                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        text = spec.aspectTag,
+                        color = palette.goldDeep,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1
+                    )
+                }
+                Row(
+                    modifier = Modifier
+                        .height(26.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(palette.appBg)
+                        .border(1.dp, palette.borderLight, RoundedCornerShape(999.dp))
+                        .clickable { onReplay() }
+                        .padding(horizontal = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Refresh,
+                        contentDescription = "重播动画",
+                        tint = palette.textPrimary,
+                        modifier = Modifier.size(12.dp)
+                    )
+                    Text(
+                        text = "重播",
+                        color = palette.textPrimary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1
+                    )
+                }
             }
         }
 
         TenseTimelineCanvas(
             spec = spec,
             replayTick = replayTick,
-            onReplay = onReplay,
             palette = palette
         )
     }
@@ -172,34 +197,32 @@ private fun TenseMatrixCard(
     onSelectTense: (GrammarTenseId) -> Unit,
     palette: GrammarPalette
 ) {
-    val cardShape = RoundedCornerShape(20.dp)
+    val cardShape = RoundedCornerShape(22.dp)
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(cardShape)
             .background(palette.cardBg)
             .border(1.dp, palette.borderLight, cardShape)
-            .padding(14.dp),
+            .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // 标题行：4dp × 15dp 竖向渐变指示条 + 标题
+        // 标题行：3.5dp × 14dp 焦糖金竖条 + 标题
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Box(
                 modifier = Modifier
-                    .width(4.dp)
-                    .height(15.dp)
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(
-                        Brush.verticalGradient(listOf(palette.indigo, palette.cyan))
-                    )
+                    .width(3.5.dp)
+                    .height(14.dp)
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(palette.gold)
             )
             Text(
                 text = "选择时态 (12核心 + 过去将来)",
                 color = palette.textPrimary,
-                fontSize = 14.sp,
+                fontSize = 15.sp,
                 fontWeight = FontWeight.Bold
             )
         }
@@ -210,7 +233,7 @@ private fun TenseMatrixCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Spacer(modifier = Modifier.width(52.dp))
+            Spacer(modifier = Modifier.width(54.dp))
             listOf("过去 Past", "现在 Present", "将来 Future").forEach { colTitle ->
                 Text(
                     text = colTitle,
@@ -225,7 +248,7 @@ private fun TenseMatrixCard(
         }
 
         // 4 行核心矩阵（一般 / 进行 / 完成 / 完成进行）
-        Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             TENSE_MATRIX_ROWS.forEach { rowSpec ->
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -235,47 +258,43 @@ private fun TenseMatrixCard(
                     Text(
                         text = rowSpec.rowLabel,
                         color = palette.textSecondary,
-                        fontSize = 11.5.sp,
+                        fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
                         textAlign = TextAlign.End,
-                        modifier = Modifier.width(52.dp),
+                        modifier = Modifier
+                            .width(54.dp)
+                            .padding(end = 4.dp),
                         maxLines = 1
                     )
                     rowSpec.cells.forEach { (tenseId, shortLabel) ->
                         val isSelected = selectedTenseId == tenseId
                         val scale by animateFloatAsState(
-                            targetValue = if (isSelected) 1.03f else 1f,
-                            animationSpec = tween(durationMillis = 160),
+                            targetValue = if (isSelected) 1.02f else 1f,
+                            animationSpec = tween(durationMillis = 150),
                             label = "tenseCellScale"
                         )
-                        val cellShape = RoundedCornerShape(12.dp)
+                        val cellShape = RoundedCornerShape(11.dp)
                         Box(
                             modifier = Modifier
                                 .weight(1f)
+                                .height(36.dp)
                                 .scale(scale)
                                 .clip(cellShape)
-                                .then(
-                                    if (isSelected) {
-                                        Modifier.background(
-                                            Brush.horizontalGradient(
-                                                listOf(Color(0xFF4F46E5), Color(0xFF0EA5E9))
-                                            )
-                                        )
-                                    } else {
-                                        Modifier
-                                            .background(palette.cardSubtleBg)
-                                            .border(1.dp, palette.borderLight, cellShape)
-                                    }
+                                .background(if (isSelected) palette.textPrimary else palette.appBg)
+                                .border(
+                                    1.dp,
+                                    if (isSelected) palette.textPrimary else palette.borderLight,
+                                    cellShape
                                 )
                                 .clickable { onSelectTense(tenseId) }
-                                .padding(vertical = 9.dp, horizontal = 4.dp),
+                                .padding(horizontal = 4.dp),
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
                                 text = shortLabel,
-                                color = if (isSelected) Color.White else palette.textPrimary,
+                                color = if (isSelected) palette.onInk else palette.textPrimary,
                                 fontSize = 12.sp,
-                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
+                                fontWeight = FontWeight.SemiBold,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -302,8 +321,8 @@ private fun TenseMatrixCard(
 
         val isPastFutureSelected = selectedTenseId == GrammarTenseId.PAST_FUTURE
         val pastFutureScale by animateFloatAsState(
-            targetValue = if (isPastFutureSelected) 1.03f else 1f,
-            animationSpec = tween(durationMillis = 160),
+            targetValue = if (isPastFutureSelected) 1.02f else 1f,
+            animationSpec = tween(durationMillis = 150),
             label = "pastFutureScale"
         )
         Row(
@@ -322,25 +341,18 @@ private fun TenseMatrixCard(
                 modifier = Modifier
                     .scale(pastFutureScale)
                     .clip(pillShape)
-                    .then(
-                        if (isPastFutureSelected) {
-                            Modifier.background(
-                                Brush.horizontalGradient(
-                                    listOf(Color(0xFFF59E0B), Color(0xFFEA580C))
-                                )
-                            )
-                        } else {
-                            Modifier
-                                .background(palette.amberLight)
-                                .border(1.dp, palette.amber.copy(alpha = 0.45f), pillShape)
-                        }
+                    .background(if (isPastFutureSelected) palette.gold else palette.goldTint)
+                    .border(
+                        1.dp,
+                        if (isPastFutureSelected) palette.gold else palette.goldBorder,
+                        pillShape
                     )
                     .clickable { onSelectTense(GrammarTenseId.PAST_FUTURE) }
                     .padding(horizontal = 12.dp, vertical = 6.dp)
             ) {
                 Text(
                     text = "过去将来时 (would do)",
-                    color = if (isPastFutureSelected) Color.White else if (palette.isDark) palette.amber else Color(0xFFB45309),
+                    color = if (isPastFutureSelected) Color.White else palette.goldDeep,
                     fontSize = 11.5.sp,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1
@@ -358,7 +370,7 @@ private fun TenseDetailCard(
     onSpeakSentence: (String) -> Unit,
     palette: GrammarPalette
 ) {
-    val cardShape = RoundedCornerShape(20.dp)
+    val cardShape = RoundedCornerShape(22.dp)
     AnimatedContent(
         targetState = spec,
         transitionSpec = {
@@ -372,7 +384,7 @@ private fun TenseDetailCard(
                 .clip(cardShape)
                 .background(palette.cardBg)
                 .border(1.dp, palette.borderLight, cardShape)
-                .padding(14.dp),
+                .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(11.dp)
         ) {
             // 公式等宽胶囊
@@ -384,17 +396,13 @@ private fun TenseDetailCard(
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(10.dp))
-                        .background(
-                            Brush.horizontalGradient(
-                                listOf(palette.formulaBgStart, palette.formulaBgEnd)
-                            )
-                        )
-                        .border(1.dp, palette.indigo.copy(alpha = 0.22f), RoundedCornerShape(10.dp))
-                        .padding(horizontal = 11.dp, vertical = 6.dp)
+                        .background(palette.goldTint)
+                        .border(1.dp, palette.goldBorder, RoundedCornerShape(10.dp))
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
                 ) {
                     Text(
                         text = activeSpec.formula,
-                        color = palette.formulaText,
+                        color = palette.goldDeep,
                         fontSize = 13.sp,
                         fontFamily = FontFamily.Monospace,
                         fontWeight = FontWeight.Bold
@@ -413,9 +421,47 @@ private fun TenseDetailCard(
                 text = activeSpec.usage,
                 color = palette.textPrimary,
                 fontSize = 13.5.sp,
-                lineHeight = 21.sp,
+                lineHeight = 22.sp,
                 fontWeight = FontWeight.Normal
             )
+
+            // 易混对比辨析框（暖纸浅底 + 左侧 3.dp 焦糖金竖条）
+            if (activeSpec.compareBody.isNotBlank()) {
+                val compareShape = RoundedCornerShape(topEnd = 10.dp, bottomEnd = 10.dp)
+                val compareText = buildAnnotatedString {
+                    if (activeSpec.compareTitle.isNotBlank()) {
+                        withStyle(SpanStyle(color = palette.goldDeep, fontWeight = FontWeight.Bold)) {
+                            append(activeSpec.compareTitle)
+                        }
+                    }
+                    withStyle(SpanStyle(color = palette.textSecondary, fontWeight = FontWeight.Normal)) {
+                        append(activeSpec.compareBody)
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(compareShape)
+                        .background(palette.cardSubtleBg)
+                        .border(1.dp, palette.borderLight, compareShape)
+                        .drawBehind {
+                            val barW = 3.dp.toPx()
+                            drawLine(
+                                color = palette.gold,
+                                start = Offset(barW / 2f, 0f),
+                                end = Offset(barW / 2f, size.height),
+                                strokeWidth = barW
+                            )
+                        }
+                        .padding(start = 12.dp, end = 11.dp, top = 8.dp, bottom = 8.dp)
+                ) {
+                    Text(
+                        text = compareText,
+                        fontSize = 12.sp,
+                        lineHeight = 18.5.sp
+                    )
+                }
+            }
 
             // 标志词胶囊
             if (activeSpec.markers.isNotEmpty()) {
@@ -428,13 +474,13 @@ private fun TenseDetailCard(
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(999.dp))
-                                .background(palette.markerBg)
-                                .border(1.dp, palette.markerBorder, RoundedCornerShape(999.dp))
-                                .padding(horizontal = 9.dp, vertical = 4.dp)
+                                .background(palette.appBg)
+                                .border(1.dp, palette.borderLight, RoundedCornerShape(999.dp))
+                                .padding(horizontal = 9.dp, vertical = 3.dp)
                         ) {
                             Text(
                                 text = marker,
-                                color = palette.markerText,
+                                color = palette.textSecondary,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 fontFamily = FontFamily.Monospace
@@ -448,14 +494,14 @@ private fun TenseDetailCard(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 activeSpec.examples.forEach { ex ->
                     val isSpeaking = playingSentence == ex.fullEnglish
-                    val exShape = RoundedCornerShape(12.dp)
+                    val exShape = RoundedCornerShape(topEnd = 13.dp, bottomEnd = 13.dp)
                     val annotated = buildAnnotatedString {
                         append(ex.prefix)
                         withStyle(
                             SpanStyle(
-                                color = palette.indigo,
+                                color = palette.goldDeep,
                                 fontWeight = FontWeight.Bold,
-                                background = palette.indigo.copy(alpha = 0.12f)
+                                background = palette.goldTint
                             )
                         ) {
                             append(ex.highlight)
@@ -466,23 +512,23 @@ private fun TenseDetailCard(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(exShape)
-                            .background(if (isSpeaking) palette.indigoLight else palette.cardSubtleBg)
+                            .background(if (isSpeaking) palette.goldTint.copy(alpha = 0.65f) else palette.cardSubtleBg)
                             .border(
                                 1.dp,
-                                if (isSpeaking) palette.indigo.copy(alpha = 0.45f) else palette.borderLight,
+                                if (isSpeaking) palette.goldBorder else palette.borderLight,
                                 exShape
                             )
                             .drawBehind {
                                 val barW = 3.dp.toPx()
                                 drawLine(
-                                    color = palette.indigo,
+                                    color = palette.textPrimary,
                                     start = Offset(barW / 2f, 0f),
                                     end = Offset(barW / 2f, size.height),
                                     strokeWidth = barW
                                 )
                             }
                             .clickable { onSpeakSentence(ex.fullEnglish) }
-                            .padding(start = 13.dp, end = 10.dp, top = 10.dp, bottom = 10.dp),
+                            .padding(start = 13.dp, end = 12.dp, top = 10.dp, bottom = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
@@ -494,8 +540,8 @@ private fun TenseDetailCard(
                                 text = annotated,
                                 color = palette.textPrimary,
                                 fontSize = 13.5.sp,
-                                lineHeight = 19.sp,
-                                fontWeight = FontWeight.Medium
+                                lineHeight = 20.sp,
+                                fontWeight = FontWeight.SemiBold
                             )
                             Text(
                                 text = ex.cn,
@@ -504,21 +550,21 @@ private fun TenseDetailCard(
                                 lineHeight = 17.sp
                             )
                         }
-                        Spacer(modifier = Modifier.width(8.dp))
+                        Spacer(modifier = Modifier.width(10.dp))
                         Box(
                             modifier = Modifier
-                                .size(30.dp)
+                                .size(32.dp)
                                 .clip(CircleShape)
-                                .background(if (isSpeaking) palette.indigo else palette.cardBg)
+                                .background(if (isSpeaking) palette.textPrimary else palette.cardBg)
                                 .border(
                                     1.dp,
-                                    if (isSpeaking) palette.indigo else palette.borderLight,
+                                    if (isSpeaking) palette.textPrimary else palette.borderLight,
                                     CircleShape
                                 ),
                             contentAlignment = Alignment.Center
                         ) {
                             GrammarSpeakerGlyph(
-                                color = if (isSpeaking) Color.White else palette.indigo,
+                                color = if (isSpeaking) palette.onInk else palette.textSecondary,
                                 active = isSpeaking
                             )
                         }
@@ -534,7 +580,7 @@ internal fun GrammarSpeakerGlyph(
     color: Color,
     active: Boolean
 ) {
-    Canvas(modifier = Modifier.size(14.dp)) {
+    Canvas(modifier = Modifier.size(15.dp)) {
         val w = size.width
         val h = size.height
         val cone = Path().apply {
