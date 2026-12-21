@@ -99,7 +99,8 @@ data class WordDictionaryDetail(
     val commonPhrases: List<CommonPhraseItem> = emptyList(),
     val confusables: List<ConfusableWordItem>,
     val synonyms: List<SynonymWordItem> = emptyList(),
-    val isAiVerified: Boolean = false
+    val isAiVerified: Boolean = false,
+    val irregularVerb: IrregularVerbInfo? = null
 )
 
 /**
@@ -1270,6 +1271,12 @@ object WordFamilyAndConfusableEngine {
             else -> emptyList()
         }
 
+        val irregularVerb = if (isSingleWord) {
+            IrregularVerbCatalog.lookup(displayWord)
+        } else {
+            null
+        }
+
         WordDictionaryDetail(
             word = displayWord,
             phonetic = formatSlashPhonetic(rawPhonetic),
@@ -1281,7 +1288,8 @@ object WordFamilyAndConfusableEngine {
             commonPhrases = commonPhrases,
             confusables = confusables,
             synonyms = synonyms,
-            isAiVerified = aiRecord != null
+            isAiVerified = aiRecord != null,
+            irregularVerb = irregularVerb
         )
     }
 

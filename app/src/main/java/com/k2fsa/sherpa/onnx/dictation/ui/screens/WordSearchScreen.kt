@@ -157,6 +157,7 @@ import com.k2fsa.sherpa.onnx.dictation.engine.BuiltinEcDictProvider
 import com.k2fsa.sherpa.onnx.dictation.engine.ClipboardImageReadResult
 import com.k2fsa.sherpa.onnx.dictation.engine.CommonPhraseItem
 import com.k2fsa.sherpa.onnx.dictation.engine.ConfusableWordItem
+import com.k2fsa.sherpa.onnx.dictation.engine.IrregularVerbInfo
 import com.k2fsa.sherpa.onnx.dictation.engine.LexiconSqliteEngine
 import com.k2fsa.sherpa.onnx.dictation.engine.SherpaTtsEngineManager
 import com.k2fsa.sherpa.onnx.dictation.engine.SynonymWordItem
@@ -1078,24 +1079,34 @@ fun WordSearchScreen(
                                     }
                                 }
 
-                                val metaLine = buildString {
-                                    if (currentDetail.phonetic.isNotBlank()) append(currentDetail.phonetic)
-                                    val loc = buildString {
-                                        if (currentDetail.unitCode.isNotBlank()) append(currentDetail.unitCode)
-                                        if (currentDetail.wordbookTitle.isNotBlank()) {
-                                            if (isNotEmpty()) append(" · ")
-                                            append(currentDetail.wordbookTitle)
+                                val irregularVerb = currentDetail.irregularVerb
+                                if (currentDetail.phonetic.isNotBlank() || irregularVerb != null) {
+                                    FlowRow(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        if (currentDetail.phonetic.isNotBlank()) {
+                                            Text(
+                                                text = currentDetail.phonetic,
+                                                color = palette.inkMuted,
+                                                fontSize = 12.5.sp,
+                                                fontFamily = FontFamily.Monospace,
+                                                modifier = Modifier.align(Alignment.CenterVertically)
+                                            )
                                         }
-                                    }.ifBlank { "离线总库" }
-                                    if (isNotEmpty()) append(" · ")
-                                    append(loc)
+                                        if (irregularVerb != null) {
+                                            IrregularVerbBadge(
+                                                info = irregularVerb,
+                                                palette = palette,
+                                                onSpeakForm = { form -> speakWord(form) },
+                                                onOpenBase = { base ->
+                                                    selectAndOpenWord(base, autoSpeak = true, recordHistory = true)
+                                                }
+                                            )
+                                        }
+                                    }
                                 }
-                                Text(
-                                    text = metaLine,
-                                    color = palette.inkMuted,
-                                    fontSize = 12.5.sp,
-                                    fontFamily = FontFamily.Monospace
-                                )
 
                                 Column(
                                     verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -1635,38 +1646,6 @@ private fun WordFamilyTreeSection(
     onSelectWord: (String) -> Unit
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Text(
-                text = "WORD FAMILY TREE · 多层家族树",
-                color = palette.inkMuted,
-                fontSize = 11.5.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = 0.8.sp
-            )
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(if (tree.isAiVerified) palette.greenSoft else palette.subtle)
-                    .border(
-                        1.dp,
-                        if (tree.isAiVerified) palette.greenBorder else palette.border,
-                        RoundedCornerShape(6.dp)
-                    )
-                    .padding(horizontal = 7.dp, vertical = 2.dp)
-            ) {
-                Text(
-                    text = if (tree.isAiVerified) "✓ AI 已精校 · 阶梯树" else "阶梯进化树 · 递归展开",
-                    color = if (tree.isAiVerified) palette.green else palette.inkMuted,
-                    fontSize = 10.sp,
-                    fontWeight = if (tree.isAiVerified) FontWeight.SemiBold else FontWeight.Medium
-                )
-            }
-        }
-
         // 上位母词回溯胶囊（点 commander 后上方保留 ↑ 源于词根：command，随时一键跳回）
         tree.parentAncestor?.let { ancestor ->
             Row(
@@ -1724,55 +1703,41 @@ private fun WordFamilyTreeSection(
             }
         }
 
-        // 中心黑底主节点行 + 右侧操作提示
+        // 中心黑底主节点胶囊
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .clip(RoundedCornerShape(10.dp))
+                .background(palette.ink)
+                .clickable { onSpeakCenter() }
+                .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            horizontalArrangement = Arrangement.spacedBy(7.dp)
         ) {
-            Row(
+            Box(
                 modifier = Modifier
-                    .weight(1f, fill = false)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(palette.ink)
-                    .clickable { onSpeakCenter() }
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(7.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(6.dp)
-                        .clip(CircleShape)
-                        .background(palette.gold)
-                )
-                Text(
-                    text = tree.centerWord,
-                    color = palette.pageBg,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Bold,
-                    fontFamily = FontFamily.Monospace
-                )
-                val centerDesc = listOf(tree.centerPos, tree.centerMeaning)
-                    .filter { it.isNotBlank() }
-                    .joinToString(" ")
-                if (centerDesc.isNotBlank()) {
-                    Text(
-                        text = centerDesc,
-                        color = palette.pageBg.copy(alpha = 0.72f),
-                        fontSize = 11.5.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-            Spacer(modifier = Modifier.width(8.dp))
-            Text(
-                text = if (tree.isSiblingFallback) "同根兄弟词" else "按住词缀看释义",
-                color = palette.inkMuted,
-                fontSize = 10.5.sp,
-                maxLines = 1
+                    .size(6.dp)
+                    .clip(CircleShape)
+                    .background(palette.gold)
             )
+            Text(
+                text = tree.centerWord,
+                color = palette.pageBg,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold,
+                fontFamily = FontFamily.Monospace
+            )
+            val centerDesc = listOf(tree.centerPos, tree.centerMeaning)
+                .filter { it.isNotBlank() }
+                .joinToString(" ")
+            if (centerDesc.isNotBlank()) {
+                Text(
+                    text = centerDesc,
+                    color = palette.pageBg.copy(alpha = 0.72f),
+                    fontSize = 11.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
 
         if (tree.branches.isNotEmpty()) {
@@ -2309,7 +2274,84 @@ private fun buildHighlightedPhrase(
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun IrregularVerbBadge(
+    info: IrregularVerbInfo,
+    palette: WordSearchPalette,
+    onSpeakForm: (String) -> Unit,
+    onOpenBase: (String) -> Unit
+) {
+    val chipShape = RoundedCornerShape(6.dp)
+    if (info.reverseNote.isNotBlank()) {
+        Box(
+            modifier = Modifier
+                .clip(chipShape)
+                .background(palette.subtle)
+                .border(1.dp, palette.border, chipShape)
+                .clickable { onOpenBase(info.base) }
+                .padding(horizontal = 8.dp, vertical = 3.dp)
+        ) {
+            Text(
+                text = info.reverseNote,
+                color = palette.inkSec,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1
+            )
+        }
+    } else {
+        Row(
+            modifier = Modifier
+                .clip(chipShape)
+                .background(palette.subtle)
+                .border(1.dp, palette.border, chipShape)
+                .padding(horizontal = 7.dp, vertical = 2.5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Text(
+                text = "过去",
+                color = palette.inkMuted,
+                fontSize = 10.5.sp,
+                fontWeight = FontWeight.Medium
+            )
+            Text(
+                text = info.past,
+                color = palette.ink,
+                fontSize = 12.sp,
+                fontFamily = FontFamily.Monospace,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(4.dp))
+                    .clickable { onSpeakForm(info.speakablePast) }
+                    .padding(horizontal = 3.dp, vertical = 1.dp)
+            )
+            Text(
+                text = "·",
+                color = palette.inkMuted,
+                fontSize = 11.sp
+            )
+            Text(
+                text = "分词",
+                color = palette.inkMuted,
+                fontSize = 10.5.sp,
+                fontWeight = FontWeight.Medium
+            )
+            Text(
+                text = info.pastParticiple,
+                color = palette.ink,
+                fontSize = 12.sp,
+                fontFamily = FontFamily.Monospace,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(4.dp))
+                    .clickable { onSpeakForm(info.speakablePastParticiple) }
+                    .padding(horizontal = 3.dp, vertical = 1.dp)
+            )
+        }
+    }
+}
+
 @Composable
 private fun ConfusableWordsSection(
     items: List<ConfusableWordItem>,
@@ -2332,7 +2374,7 @@ private fun ConfusableWordsSection(
                 letterSpacing = 0.8.sp
             )
             Text(
-                text = "蓝字标差异 · 点词发音",
+                text = "蓝字标差异 · 点词发音 · 点释义看详情",
                 color = palette.inkMuted,
                 fontSize = 11.sp
             )
@@ -2352,7 +2394,7 @@ private fun ConfusableWordsSection(
                     )
                 }
                 .padding(start = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             items.forEachIndexed { idx, item ->
                 val isSpeaking = playingWordKey == item.word.lowercase(Locale.US)
@@ -2365,53 +2407,66 @@ private fun ConfusableWordsSection(
                         diffColor = palette.blue
                     )
                 }
+                val meaningStr = listOf(item.pos, item.meaning)
+                    .filter { it.isNotBlank() }
+                    .joinToString(" ")
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(8.dp))
-                        .background(if (isSpeaking) palette.blueSoft.copy(alpha = 0.65f) else Color.Transparent)
-                        .combinedClickable(
-                            onClick = { onSpeakWord(item.word) },
-                            onLongClick = { onInspectWord(item.word) }
-                        )
-                        .padding(vertical = 3.dp),
-                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                        .background(if (isSpeaking) palette.blueSoft.copy(alpha = 0.65f) else Color.Transparent),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = annotated,
-                            fontSize = 16.sp,
-                            fontFamily = FontFamily.Monospace,
-                            maxLines = 1
-                        )
-                        Spacer(modifier = Modifier.weight(1f))
-                        val meaningStr = listOf(item.pos, item.meaning)
-                            .filter { it.isNotBlank() }
-                            .joinToString(" ")
-                        Text(
-                            text = meaningStr,
-                            color = palette.inkSec,
-                            fontSize = 13.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Box(
+                        Row(
                             modifier = Modifier
-                                .clip(CircleShape)
-                                .background(palette.subtle)
-                                .clickable { onInspectWord(item.word) }
-                                .padding(horizontal = 6.dp, vertical = 1.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { onSpeakWord(item.word) }
+                                .padding(end = 10.dp, top = 7.dp, bottom = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "›",
-                                color = palette.inkMuted,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold
+                                text = annotated,
+                                fontSize = 16.sp,
+                                fontFamily = FontFamily.Monospace,
+                                maxLines = 1
                             )
+                        }
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { onInspectWord(item.word) }
+                                .padding(start = 8.dp, top = 7.dp, bottom = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)
+                        ) {
+                            Text(
+                                text = meaningStr,
+                                color = palette.inkSec,
+                                fontSize = 13.sp,
+                                textAlign = TextAlign.End,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .clip(CircleShape)
+                                    .background(palette.subtle),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "›",
+                                    color = palette.inkSec,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
                         }
                     }
                     if (item.tipText.isNotBlank()) {
@@ -2419,7 +2474,8 @@ private fun ConfusableWordsSection(
                             text = item.tipText,
                             color = palette.inkMuted,
                             fontSize = 12.sp,
-                            lineHeight = 17.sp
+                            lineHeight = 17.sp,
+                            modifier = Modifier.padding(bottom = 3.dp)
                         )
                     }
                 }
@@ -2431,7 +2487,6 @@ private fun ConfusableWordsSection(
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun SynonymWordsSection(
     items: List<SynonymWordItem>,
@@ -2454,7 +2509,7 @@ private fun SynonymWordsSection(
                 letterSpacing = 0.8.sp
             )
             Text(
-                text = "中文同义 · 英文异形 · 点词发音",
+                text = "点词发音 · 点释义看详情",
                 color = palette.inkMuted,
                 fontSize = 11.sp
             )
@@ -2474,78 +2529,92 @@ private fun SynonymWordsSection(
                     )
                 }
                 .padding(start = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             @Composable
             fun SynonymEntryRow(item: SynonymWordItem, showDivider: Boolean) {
                 val isSpeaking = playingWordKey == item.word.lowercase(Locale.US)
                 val wordColor = if (isSpeaking) palette.green else palette.ink
+                val meaningStr = listOf(item.pos, item.meaning)
+                    .filter { it.isNotBlank() }
+                    .joinToString(" ")
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(8.dp))
-                        .background(if (isSpeaking) palette.greenSoft.copy(alpha = 0.70f) else Color.Transparent)
-                        .combinedClickable(
-                            onClick = { onSpeakWord(item.word) },
-                            onLongClick = { onInspectWord(item.word) }
-                        )
-                        .padding(vertical = 3.dp),
-                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                        .background(if (isSpeaking) palette.greenSoft.copy(alpha = 0.70f) else Color.Transparent),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = item.word,
-                            color = wordColor,
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.Bold,
-                            fontFamily = FontFamily.Monospace,
-                            maxLines = 1
-                        )
-                        if (item.unitCode.isNotBlank()) {
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(4.dp))
-                                    .background(palette.greenSoft)
-                                    .border(0.7.dp, palette.greenBorder, RoundedCornerShape(4.dp))
-                                    .padding(horizontal = 5.dp, vertical = 1.dp)
-                            ) {
-                                Text(
-                                    text = item.unitCode,
-                                    color = palette.green,
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontFamily = FontFamily.Monospace
-                                )
-                            }
-                        }
-                        Spacer(modifier = Modifier.weight(1f))
-                        val meaningStr = listOf(item.pos, item.meaning)
-                            .filter { it.isNotBlank() }
-                            .joinToString(" ")
-                        Text(
-                            text = meaningStr,
-                            color = palette.inkSec,
-                            fontSize = 13.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Box(
+                        Row(
                             modifier = Modifier
-                                .clip(CircleShape)
-                                .background(palette.subtle)
-                                .clickable { onInspectWord(item.word) }
-                                .padding(horizontal = 6.dp, vertical = 1.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { onSpeakWord(item.word) }
+                                .padding(end = 10.dp, top = 7.dp, bottom = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Text(
-                                text = "›",
-                                color = palette.inkMuted,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold
+                                text = item.word,
+                                color = wordColor,
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = FontFamily.Monospace,
+                                maxLines = 1
                             )
+                            if (item.unitCode.isNotBlank()) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .background(palette.greenSoft)
+                                        .border(0.7.dp, palette.greenBorder, RoundedCornerShape(4.dp))
+                                        .padding(horizontal = 5.dp, vertical = 1.dp)
+                                ) {
+                                    Text(
+                                        text = item.unitCode,
+                                        color = palette.green,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontFamily = FontFamily.Monospace
+                                    )
+                                }
+                            }
+                        }
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { onInspectWord(item.word) }
+                                .padding(start = 8.dp, top = 7.dp, bottom = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)
+                        ) {
+                            Text(
+                                text = meaningStr,
+                                color = palette.inkSec,
+                                fontSize = 13.sp,
+                                textAlign = TextAlign.End,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .clip(CircleShape)
+                                    .background(palette.subtle),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "›",
+                                    color = palette.inkSec,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
                         }
                     }
                     val subInfo = buildList {
@@ -2561,7 +2630,8 @@ private fun SynonymWordsSection(
                             fontSize = 12.sp,
                             lineHeight = 17.sp,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(bottom = 3.dp)
                         )
                     }
                 }
