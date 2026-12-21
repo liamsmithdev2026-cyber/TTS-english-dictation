@@ -1185,26 +1185,26 @@ object WordFamilyAndConfusableEngine {
         )
 
         val isSingleWord = !targetLower.contains(" ") && targetLower.length >= 2
-        val aiRecord = if (isSingleWord) LexiconSqliteEngine.getAiWordRelationSync(targetLower) else null
-
-        // 1. 构建以当前词为中心的无限级递归家族树（优先命中 AI 精校表，空数组显式压制旧规则误报）
-        val familyTree = if (isSingleWord) {
-            if (aiRecord != null) {
-                buildAiVerifiedFamilyTree(
-                    displayWord = displayWord,
-                    targetSegments = segments,
-                    aiRecord = aiRecord,
-                    activeByLower = activeByLower
-                )
-            } else {
-                buildWordFamilyTree(
-                    targetWord = displayWord,
-                    targetSegments = segments,
-                    activeByLower = activeByLower
-                )
-            }
+        val aiRecord = if (targetLower.length >= 2) {
+            LexiconSqliteEngine.getAiWordRelationSync(targetLower)
         } else {
             null
+        }
+
+        // 1. 构建以当前词为中心的无限级递归家族树（优先命中 AI 精校表，空数组显式压制旧规则误报；短语仅在命中 AI 记录时构树）
+        val familyTree = when {
+            aiRecord != null -> buildAiVerifiedFamilyTree(
+                displayWord = displayWord,
+                targetSegments = segments,
+                aiRecord = aiRecord,
+                activeByLower = activeByLower
+            )
+            isSingleWord -> buildWordFamilyTree(
+                targetWord = displayWord,
+                targetSegments = segments,
+                activeByLower = activeByLower
+            )
+            else -> null
         }
 
         // 2. 构建常用短语（词书短语优先 + SQLite phrases_dictionary + 内置搭配兜底）
@@ -1249,29 +1249,25 @@ object WordFamilyAndConfusableEngine {
             emptyList()
         }
 
-        // 5. 构建同义词（优先命中 AI 精校分组表，空对象显式压制旧规则误报）
-        val synonyms = if (isSingleWord) {
-            if (aiRecord != null) {
-                buildAiVerifiedSynonyms(
-                    aiRecord = aiRecord,
-                    activeBookTitle = activeBookTitle,
-                    activeByLower = activeByLower,
-                    unitCodeResolver = { unitCodeOf(it) }
-                )
-            } else {
-                findChineseSynonyms(
-                    targetWord = displayWord,
-                    targetSegments = segments,
-                    targetRawMeaning = rawMeaning.ifBlank { sqlEntry?.rawDefinition.orEmpty() },
-                    excludedKeys = familyExcludedKeys,
-                    activeBookTitle = activeBookTitle,
-                    activeWords = activeWords,
-                    activeByLower = activeByLower,
-                    unitCodeResolver = { unitCodeOf(it) }
-                )
-            }
-        } else {
-            emptyList()
+        // 5. 构建同义词（优先命中 AI 精校分组表，支持单词与短语；空对象显式压制旧规则误报）
+        val synonyms = when {
+            aiRecord != null -> buildAiVerifiedSynonyms(
+                aiRecord = aiRecord,
+                activeBookTitle = activeBookTitle,
+                activeByLower = activeByLower,
+                unitCodeResolver = { unitCodeOf(it) }
+            )
+            isSingleWord -> findChineseSynonyms(
+                targetWord = displayWord,
+                targetSegments = segments,
+                targetRawMeaning = rawMeaning.ifBlank { sqlEntry?.rawDefinition.orEmpty() },
+                excludedKeys = familyExcludedKeys,
+                activeBookTitle = activeBookTitle,
+                activeWords = activeWords,
+                activeByLower = activeByLower,
+                unitCodeResolver = { unitCodeOf(it) }
+            )
+            else -> emptyList()
         }
 
         WordDictionaryDetail(

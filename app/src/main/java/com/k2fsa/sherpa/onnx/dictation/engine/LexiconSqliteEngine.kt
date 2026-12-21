@@ -91,6 +91,19 @@ data class LexiconDbStats(
     val isIndexHealthy: Boolean = true
 )
 
+data class AiDbCoverageStats(
+    val wordsTotal: Int = 0,
+    val wordsVerified: Int = 0,
+    val phrasesTotal: Int = 0,
+    val phrasesVerified: Int = 0,
+    val relationsTableTotal: Int = 0
+) {
+    val wordsPending: Int get() = (wordsTotal - wordsVerified).coerceAtLeast(0)
+    val phrasesPending: Int get() = (phrasesTotal - phrasesVerified).coerceAtLeast(0)
+    val wordsRatio: Float get() = if (wordsTotal > 0) (wordsVerified.toFloat() / wordsTotal.toFloat()).coerceIn(0f, 1f) else 0f
+    val phrasesRatio: Float get() = if (phrasesTotal > 0) (phrasesVerified.toFloat() / phrasesTotal.toFloat()).coerceIn(0f, 1f) else 0f
+}
+
 /**
  * 工业级百万词库 SQLite 原生引擎 (lexicon_master.db)
  * 物理双表隔离 (words_dictionary & phrases_dictionary) + B-Tree COLLATE NOCASE 极速索引
@@ -2252,5 +2265,99 @@ object LexiconSqliteEngine {
             }
         }
         sb.toString().trimEnd()
+    }
+
+    /**
+     * 直接统计整个 lexicon_master.db 中 words_dictionary 与 phrases_dictionary 的 AI 校验覆盖率，
+     * 避免出现「统计仅限单本词书」或「关系表总数 > 主表总数」导致进度条超过 100%。
+     */
+    suspend fun getAiDbCoverageStats(): AiDbCoverageStats = withContext(Dispatchers.IO) {
+        val db = dbHelper?.readableDatabase ?: return@withContext AiDbCoverageStats()
+        fun querySingleInt(sql: String): Int =
+            runCatching {
+                db.rawQuery(sql, null).use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
+            }.getOrDefault(0)
+
+        val wordsTotal = querySingleInt("SELECT COUNT(*) FROM $TABLE_WORDS")
+        val wordsVerified = querySingleInt(
+            """
+            SELECT COUNT(*) FROM $TABLE_WORDS w
+            WHERE EXISTS (
+                SELECT 1 FROM $TABLE_AI_WORD_RELATIONS r
+                WHERE r.word_lower = LOWER(TRIM(w.$COL_WORD))
+            )
+            """.trimIndent()
+        )
+        val phrasesTotal = querySingleInt("SELECT COUNT(*) FROM $TABLE_PHRASES")
+        val phrasesVerified = querySingleInt(
+            """
+            SELECT COUNT(*) FROM $TABLE_PHRASES p
+            WHERE EXISTS (
+                SELECT 1 FROM $TABLE_AI_WORD_RELATIONS r
+                WHERE r.word_lower = LOWER(TRIM(p.$COL_PHRASE))
+            )
+            """.trimIndent()
+        )
+        val relationsTotal = querySingleInt("SELECT COUNT(*) FROM $TABLE_AI_WORD_RELATIONS")
+
+        AiDbCoverageStats(
+            wordsTotal = wordsTotal,
+            wordsVerified = wordsVerified,
+            phrasesTotal = phrasesTotal,
+            phrasesVerified = phrasesVerified,
+            relationsTableTotal = relationsTotal
+        )
+    }
+
+    /**
+     * 从整个 lexicon_master.db 扫描所有未经过 AI 校验的单词或词组，
+     * 按字母顺序 (COLLATE NOCASE) 流式写出为 UTF-8 纯文本 .txt：
+     * 每行格式：`词条 | 词性 释义`（若无词性/释义则只写词条）。
+     * @return 实际导出的未校验条目数
+     */
+    suspend fun exportUnverifiedEntriesAsTxt(
+        isPhrase: Boolean,
+        outputStream: OutputStream
+    ): Int = withContext(Dispatchers.IO) {
+        val db = dbHelper?.readableDatabase ?: return@withContext 0
+        val table = if (isPhrase) TABLE_PHRASES else TABLE_WORDS
+        val keyCol = if (isPhrase) COL_PHRASE else COL_WORD
+        var exportedCount = 0
+
+        val sql = """
+            SELECT $keyCol, $COL_POS, $COL_MEANING_ZH
+            FROM $table t
+            WHERE NOT EXISTS (
+                SELECT 1 FROM $TABLE_AI_WORD_RELATIONS r
+                WHERE r.word_lower = LOWER(TRIM(t.$keyCol))
+            )
+            ORDER BY t.$keyCol COLLATE NOCASE ASC
+        """.trimIndent()
+
+        outputStream.bufferedWriter(StandardCharsets.UTF_8).use { writer ->
+            db.rawQuery(sql, null).use { c ->
+                while (c.moveToNext()) {
+                    val term = c.getString(0)?.trim().orEmpty()
+                    if (term.isEmpty()) continue
+                    val pos = c.getString(1)?.trim().orEmpty()
+                    val meaning = c.getString(2)
+                        ?.replace("\r\n", " ")
+                        ?.replace("\n", " ")
+                        ?.replace("\r", " ")
+                        ?.trim()
+                        .orEmpty()
+                    val desc = listOf(pos, meaning).filter { it.isNotBlank() }.joinToString(" ")
+                    if (desc.isNotBlank()) {
+                        writer.write("$term | $desc")
+                    } else {
+                        writer.write(term)
+                    }
+                    writer.newLine()
+                    exportedCount++
+                }
+            }
+            writer.flush()
+        }
+        exportedCount
     }
 }

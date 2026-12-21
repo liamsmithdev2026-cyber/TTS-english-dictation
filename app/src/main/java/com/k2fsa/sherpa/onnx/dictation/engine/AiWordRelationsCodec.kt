@@ -36,13 +36,13 @@ data class AiJsonlImportSummary(
     val overwrittenCount: Int,
     val skippedLineCount: Int,
     val orphanParentFixedCount: Int,
-    val missingFromLastBatch: List<String>,
+    val missingFromLastBatch: List<String> = emptyList(),
     val errorSamples: List<String>
 )
 
 object AiWordRelationsCodec {
 
-    private val PURE_ASCII_TOKEN = Regex("^[a-zA-Z][a-zA-Z\\-' ]{0,48}$")
+    private val PURE_ASCII_TOKEN = Regex("^[a-zA-Z][a-zA-Z0-9\\-'.,()/ ]{0,80}$")
 
     /**
      * 快速检测字节流是否为明显二进制文件（防止用户误选图片/zip/db），
