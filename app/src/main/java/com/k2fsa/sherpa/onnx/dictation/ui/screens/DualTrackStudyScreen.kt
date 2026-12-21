@@ -1105,15 +1105,22 @@ fun DualTrackStudyScreen(
         wProxyStage2Session = null
         proxyCheckpointRefreshTick += 1L
         scope.launch {
-            val updated = repository.clearPendingStage1Flags(
+            val (clearedCount, updatedWrite) = repository.clearWriteProxyStage1Pending(wbId)
+            val updatedRead = repository.clearPendingStage1Flags(
                 wordbookId = wbId,
-                clearWriteProxy = true,
+                clearWriteProxy = false,
                 clearReadStage1 = true
             )
-            if (updated.isNotEmpty()) commitWordsUpdate(updated, refreshGlobal = true)
+            val finalWords = updatedRead.ifEmpty { updatedWrite }
+            if (finalWords.isNotEmpty()) commitWordsUpdate(finalWords, refreshGlobal = true)
             proxyCheckpointRefreshTick += 1L
+            val msg = if (clearedCount > 0) {
+                "已清除 $clearedCount 个未完成待清标记"
+            } else {
+                "已移除未完成的阅读代刷进度"
+            }
+            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
         }
-        Toast.makeText(context, "已移除未完成的阅读代刷进度", Toast.LENGTH_SHORT).show()
     }
 
     val confusionMap = remember(allMistakes) {
@@ -1840,29 +1847,49 @@ fun DualTrackStudyScreen(
                             }
 
                             if (activeProxyResumeRemainingCount > 0) {
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(5.dp))
-                                        .background(palette.surface)
-                                        .border(1.dp, palette.goldBorder, RoundedCornerShape(5.dp))
-                                        .combinedClickable(
-                                            onClick = {
-                                                pipelineActive = false
-                                                activePage = ReadingTabPage.W_PROXY_WORDBOOK
-                                            },
-                                            onLongClick = {
-                                                pendingClearResumeType = "PROXY"
-                                            }
-                                        )
-                                        .padding(horizontal = 7.dp, vertical = 2.dp)
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
                                 ) {
-                                    Text(
-                                        text = "上次未完 · 剩 $activeProxyResumeRemainingCount 词",
-                                        color = palette.gold,
-                                        fontSize = 10.5.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        style = TextStyle(fontFeatureSettings = "tnum")
-                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(5.dp))
+                                            .background(palette.surface)
+                                            .border(1.dp, palette.goldBorder, RoundedCornerShape(5.dp))
+                                            .combinedClickable(
+                                                onClick = {
+                                                    pipelineActive = false
+                                                    activePage = ReadingTabPage.W_PROXY_WORDBOOK
+                                                },
+                                                onLongClick = {
+                                                    pendingClearResumeType = "PROXY"
+                                                }
+                                            )
+                                            .padding(horizontal = 7.dp, vertical = 2.dp)
+                                    ) {
+                                        Text(
+                                            text = "上次未完 · 剩 $activeProxyResumeRemainingCount 词",
+                                            color = palette.gold,
+                                            fontSize = 10.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            style = TextStyle(fontFeatureSettings = "tnum")
+                                        )
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(5.dp))
+                                            .background(palette.redSoft)
+                                            .border(1.dp, palette.redBorder, RoundedCornerShape(5.dp))
+                                            .clickable { clearProxyResumeState() }
+                                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                                    ) {
+                                        Text(
+                                            text = "清除",
+                                            color = palette.red,
+                                            fontSize = 10.5.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -2752,6 +2779,16 @@ fun DualTrackStudyScreen(
                             proxyRemainingQueue = emptyList()
                             proxyCheckpointRefreshTick += 1L
                             activePage = ReadingTabPage.W_PROXY_WORDBOOK
+                            if (wbId.isNotBlank()) {
+                                scope.launch {
+                                    val freshBook = repository.getWords(wbId)
+                                    if (freshBook.isNotEmpty()) {
+                                        allWords = freshBook
+                                        DualTrackStudySnapshotCache.updateBookWordsOnly(wbId, freshBook)
+                                    }
+                                    proxyCheckpointRefreshTick += 1L
+                                }
+                            }
                         }
                     },
                     onStageFinished = { latestWords ->
@@ -3241,6 +3278,17 @@ private fun Step1EnToCnScreen(
         delay(autoAdvanceDelayMs)
         if (cursor + 1 >= queue.size) {
             activePersistJobs.toList().joinAll()
+            // 阅读代刷 Step 1 整组完成瞬间才原子批量写入 wProxyStage1Done，杜绝中途退出残留僵尸待清标记
+            if (mode == DrillTrackMode.PROXY_MIXED) {
+                val cleanPassedIds = passedBatchIds - failedInBatchIds
+                if (cleanPassedIds.isNotEmpty()) {
+                    val marked = repository.batchMarkWriteProxyStage1Done(wordbookId, cleanPassedIds, targetWriteStreak)
+                    if (marked.isNotEmpty()) {
+                        latestSnapshot = marked
+                        onWordsUpdated(marked)
+                    }
+                }
+            }
             flushStep1Telemetry()
             val fresh = repository.getWords(wordbookId)
             val finalList = fresh.ifEmpty { latestSnapshot }
@@ -3711,23 +3759,27 @@ private fun Step1EnToCnScreen(
                                     clearedCount += 1
                                     passedBatchIds = passedBatchIds + currentWord.id
                                     if (!useRBehavior) {
-                                        trackPersistJob {
-                                            val updated = repository.updateWordDualTrack(wordbookId, currentWord.id) { item ->
-                                                val alreadyFullOrMastered = item.studyStatus == 3 ||
-                                                    DualTrackQuizEngine.isWriteReadyForFinalCheck(item, targetWriteStreak)
-                                                if (alreadyFullOrMastered) {
-                                                    item.copy(lastStudiedTime = now)
-                                                } else {
-                                                    item.copy(
-                                                        wProxyStage1Done = true,
-                                                        studyStatus = if (item.studyStatus == 0) 1 else item.studyStatus,
-                                                        lastStudiedTime = now
-                                                    )
+                                        if (mode == DrillTrackMode.PROXY_MIXED) {
+                                            // 阅读代刷模式：英译汉单题答对仅在内存 passedBatchIds 记账，整组完成才原子落盘 wProxyStage1Done = true
+                                        } else {
+                                            trackPersistJob {
+                                                val updated = repository.updateWordDualTrack(wordbookId, currentWord.id) { item ->
+                                                    val alreadyFullOrMastered = item.studyStatus == 3 ||
+                                                        DualTrackQuizEngine.isWriteReadyForFinalCheck(item, targetWriteStreak)
+                                                    if (alreadyFullOrMastered) {
+                                                        item.copy(lastStudiedTime = now)
+                                                    } else {
+                                                        item.copy(
+                                                            wProxyStage1Done = true,
+                                                            studyStatus = if (item.studyStatus == 0) 1 else item.studyStatus,
+                                                            lastStudiedTime = now
+                                                        )
+                                                    }
                                                 }
-                                            }
-                                            if (updated.isNotEmpty()) {
-                                                latestSnapshot = updated
-                                                onWordsUpdated(updated)
+                                                if (updated.isNotEmpty()) {
+                                                    latestSnapshot = updated
+                                                    onWordsUpdated(updated)
+                                                }
                                             }
                                         }
                                     } else {
@@ -3977,6 +4029,16 @@ private fun Step1EnToCnScreen(
                                     if (isLast) {
                                         scope.launch {
                                             activePersistJobs.toList().joinAll()
+                                            if (mode == DrillTrackMode.PROXY_MIXED) {
+                                                val cleanPassedIds = passedBatchIds - failedInBatchIds
+                                                if (cleanPassedIds.isNotEmpty()) {
+                                                    val marked = repository.batchMarkWriteProxyStage1Done(wordbookId, cleanPassedIds, targetWriteStreak)
+                                                    if (marked.isNotEmpty()) {
+                                                        latestSnapshot = marked
+                                                        onWordsUpdated(marked)
+                                                    }
+                                                }
+                                            }
                                             flushStep1Telemetry()
                                             val fresh = repository.getWords(wordbookId)
                                             val finalList = fresh.ifEmpty { latestSnapshot }

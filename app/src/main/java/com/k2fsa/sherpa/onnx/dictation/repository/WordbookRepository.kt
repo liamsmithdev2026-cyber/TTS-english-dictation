@@ -775,20 +775,40 @@ class WordbookRepository(private val context: Context) {
             books.filter { it.id != excludeWordbookId }
                 .flatMap { wb -> readWordsFromDiskUnsynced(wb.id) }
         }
-        for (w in otherBookWords) {
-            val key = w.word.trim().lowercase(Locale.US)
-            if (key.isBlank() || w.meaning.isBlank()) continue
-            if (!merged.containsKey(key)) {
-                merged[key] = w
+        fun insertPreferCleaner(item: WordItem) {
+            val key = item.word.trim().lowercase(Locale.US)
+            if (key.isBlank() || item.meaning.isBlank()) return
+            val isPhrase = key.contains(" ")
+            val dedupKey = if (isPhrase) {
+                val sk = DualTrackQuizEngine.normalizePhraseSkeleton(key)
+                if (sk.isNotBlank()) "phr:$sk" else key
+            } else {
+                key
             }
+            val existing = merged[dedupKey]
+            if (existing == null) {
+                merged[dedupKey] = item
+            } else if (isPhrase) {
+                // 同一短语存在多种写法时，优先保留不含 do sth./sb./sth. 且更短更干净的版本
+                val existingHasTail = DualTrackQuizEngine.hasPhrasePlaceholderTail(existing.word)
+                val incomingHasTail = DualTrackQuizEngine.hasPhrasePlaceholderTail(item.word)
+                if ((existingHasTail && !incomingHasTail) ||
+                    (existingHasTail == incomingHasTail && item.word.trim().length < existing.word.trim().length)
+                ) {
+                    merged[dedupKey] = item
+                }
+            }
+        }
+        for (w in otherBookWords) {
+            insertPreferCleaner(w)
         }
 
         // 补充 DB 历史已学词（含删书沉淀的大纲词汇）
         val learnedEntries = runCatching { LexiconSqliteEngine.getLearnedEntries(0L) }.getOrDefault(emptyList())
         for (entry in learnedEntries) {
             val key = entry.text.trim().lowercase(Locale.US)
-            if (key.isBlank() || entry.meaningZh.isBlank() || merged.containsKey(key)) continue
-            merged[key] = dbEntryToArchivedWordItem(entry)
+            if (key.isBlank() || entry.meaningZh.isBlank()) continue
+            insertPreferCleaner(dbEntryToArchivedWordItem(entry))
         }
 
         merged.values.toList()
@@ -1531,6 +1551,89 @@ class WordbookRepository(private val context: Context) {
             LexiconSqliteEngine.batchSyncWordItemsToDb(touchedItems, wbTitle, allowStatusOverwrite = true)
         }
         updatedList
+    }
+
+    /**
+     * 阅读代刷 Step 1 整组完成时原子批量写入 wProxyStage1Done = true，
+     * 避免中途退出 Step 1 时在磁盘遗留半途僵尸待清标记。
+     */
+    suspend fun batchMarkWriteProxyStage1Done(
+        wordbookId: String,
+        passedWordIds: Set<String>,
+        targetStreak: Int = 2
+    ): List<WordItem> = withContext(Dispatchers.IO) {
+        if (wordbookId.isBlank() || passedWordIds.isEmpty()) return@withContext emptyList()
+        var wbTitle = ""
+        var updatedList: List<WordItem> = emptyList()
+        val touchedItems = mutableListOf<WordItem>()
+        val now = System.currentTimeMillis()
+        mutex.withLock {
+            val file = getWordsFile(wordbookId)
+            if (!file.exists()) return@withContext emptyList()
+            val words = readWordsFromDiskUnsynced(wordbookId)
+            updatedList = words.map { w ->
+                val eligible = w.id in passedWordIds &&
+                    DualTrackQuizEngine.effectiveTrack(w) == DualTrackQuizEngine.TRACK_WRITE &&
+                    w.studyStatus < 3 &&
+                    !DualTrackQuizEngine.isWriteReadyForFinalCheck(w, targetStreak)
+                if (eligible && !w.wProxyStage1Done) {
+                    val next = w.copy(
+                        wProxyStage1Done = true,
+                        studyStatus = maxOf(w.studyStatus, 1),
+                        lastStudiedTime = now
+                    )
+                    touchedItems.add(next)
+                    next
+                } else {
+                    w
+                }
+            }
+            if (touchedItems.isNotEmpty()) {
+                file.writeText(gson.toJson(updatedList))
+                updateWordbookProgress(wordbookId, updatedList)
+                wbTitle = _wordbooksFlow.value.firstOrNull { it.id == wordbookId }?.title ?: ""
+            }
+        }
+        if (touchedItems.isNotEmpty()) {
+            LexiconSqliteEngine.batchSyncWordItemsToDb(touchedItems, wbTitle, allowStatusOverwrite = true)
+        }
+        updatedList
+    }
+
+    /**
+     * 一键清除指定词书所有残留的阅读代刷「待清汉译英」标记（清理历史僵尸提示）。
+     * @return Pair(本次清理的词条数量, 更新后的最新词表)
+     */
+    suspend fun clearWriteProxyStage1Pending(
+        wordbookId: String
+    ): Pair<Int, List<WordItem>> = withContext(Dispatchers.IO) {
+        if (wordbookId.isBlank()) return@withContext (0 to emptyList())
+        var wbTitle = ""
+        var updatedList: List<WordItem> = emptyList()
+        val touchedItems = mutableListOf<WordItem>()
+        mutex.withLock {
+            val file = getWordsFile(wordbookId)
+            if (!file.exists()) return@withContext (0 to emptyList())
+            val words = readWordsFromDiskUnsynced(wordbookId)
+            updatedList = words.map { w ->
+                if (w.wProxyStage1Done) {
+                    val next = w.copy(wProxyStage1Done = false)
+                    touchedItems.add(next)
+                    next
+                } else {
+                    w
+                }
+            }
+            if (touchedItems.isNotEmpty()) {
+                file.writeText(gson.toJson(updatedList))
+                updateWordbookProgress(wordbookId, updatedList)
+                wbTitle = _wordbooksFlow.value.firstOrNull { it.id == wordbookId }?.title ?: ""
+            }
+        }
+        if (touchedItems.isNotEmpty()) {
+            LexiconSqliteEngine.batchSyncWordItemsToDb(touchedItems, wbTitle, allowStatusOverwrite = true)
+        }
+        touchedItems.size to updatedList
     }
 
     /**

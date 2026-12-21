@@ -857,9 +857,12 @@ fun WordListScreen(
 
     val isProxyQuizAction = isReadingProxyMode && onStartReadingProxyQuiz != null
     val isReadQuizAction = !isProxyQuizAction && trackFilter == DualTrackQuizEngine.TRACK_READ && onStartReadingQuiz != null
-    val effectiveResumeSummary = remember(proxyResumeSummary, isReadQuizAction, allWords) {
+        val effectiveResumeSummary = remember(proxyResumeSummary, isReadQuizAction, isProxyQuizAction, allWords, effectiveTargetStreak) {
         if (!proxyResumeSummary.isNullOrBlank()) {
             proxyResumeSummary
+        } else if (isProxyQuizAction) {
+            val pendingW = DualTrackQuizEngine.getWriteProxyPendingStage2Words(allWords, effectiveTargetStreak).size
+            if (pendingW > 0) "代刷待清汉译英 · 剩 $pendingW 词" else null
         } else if (isReadQuizAction) {
             val pendingStage2 = DualTrackQuizEngine.getStep2ReadingWords(allWords).size
             if (pendingStage2 > 0) "上次阅读未完 · 汉译英 剩 $pendingStage2 词" else null
@@ -1691,6 +1694,28 @@ fun WordListScreen(
                     modifier = Modifier.weight(1f)
                 )
                 Spacer(modifier = Modifier.width(8.dp))
+                if (onClearProxySession != null) {
+                    Text(
+                        text = "清除",
+                        color = palette.errFg,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(5.dp))
+                            .clickable {
+                                openPopover = null
+                                onClearProxySession()
+                                reloadWords()
+                                scope.launch {
+                                    delay(250L)
+                                    reloadWords()
+                                }
+                            }
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                }
                 Text(
                     text = "继续刷 ›",
                     color = palette.gold,

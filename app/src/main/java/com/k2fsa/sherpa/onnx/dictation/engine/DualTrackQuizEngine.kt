@@ -108,7 +108,11 @@ data class PreparedDistractorEntry(
     val posBucket: String,
     val primaryPosTag: String,
     val coreSenses: Set<String>,
-    val cjkChars: Set<Char>
+    val cjkChars: Set<Char>,
+    val phraseSkeleton: String = "",
+    val phraseCoreNoCopula: String = "",
+    val phraseTokens: List<String> = emptyList(),
+    val hasPlaceholderTail: Boolean = false
 )
 
 /**
@@ -744,6 +748,159 @@ object DualTrackQuizEngine {
     private val SPLIT_COMMA_REGEX = Regex("[，,]")
     private val SPLIT_COMPACT_SENSE_REGEX = Regex("[；;，,、]")
     private val WHITESPACE_COLLAPSE_REGEX = Regex("\\s+")
+    private val PHRASE_PAREN_REGEX = Regex("""\([^)]*\)|（[^）]*）""")
+    private val PHRASE_PUNCT_REGEX = Regex("""[.,;!?~…]+""")
+    private val PHRASE_PLACEHOLDER_TOKENS = setOf(
+        "sb", "sth", "somebody", "something", "someone", "anyone", "anybody",
+        "oneself", "one's", "ones", "his", "her", "your", "my", "their", "its", "one"
+    )
+    private val PHRASE_PREP_OR_TO = setOf(
+        "to", "from", "of", "in", "on", "at", "by", "for", "with", "about", "without", "into", "over", "after", "upon"
+    )
+    private val PHRASE_LEADING_LIGHT_VERBS = setOf("be", "is", "am", "are", "get", "become", "feel")
+    private val PHRASE_TRIVIAL_TAIL_TOKENS = setOf("be", "do", "doing", "done", "to", "a", "an", "the")
+    private val PHRASE_PLACEHOLDER_TAIL_REGEX = Regex(
+        """\b(?:do|doing|done)\s+(?:sth|something|sb|somebody)\b|\b(?:sb|sth|somebody|something|oneself|one's)\b""",
+        RegexOption.IGNORE_CASE
+    )
+
+    /**
+     * 短语骨架归一化：
+     * - 去除括号补充说明、省略号与尾部标点；
+     * - 剔除 sb./sth./one's 等语法占位词，以及跟在 to/介词 后的占位动词 do/doing/done；
+     * - 严格保留介词/副词小品词（保证 look up != look after != look for）。
+     */
+    fun normalizePhraseSkeleton(raw: String): String {
+        val cleaned = raw
+            .lowercase(Locale.US)
+            .replace(PHRASE_PAREN_REGEX, " ")
+            .replace("...", " ")
+            .replace("/", " ")
+            .replace(PHRASE_PUNCT_REGEX, " ")
+            .trim()
+        if (cleaned.isEmpty()) return ""
+
+        val rawTokens = cleaned.split(WHITESPACE_COLLAPSE_REGEX).filter { it.isNotBlank() }
+        val filtered = mutableListOf<String>()
+        for (i in rawTokens.indices) {
+            val tok = rawTokens[i]
+            if (tok in PHRASE_PLACEHOLDER_TOKENS) continue
+            val prev = filtered.lastOrNull()
+            val next = rawTokens.getOrNull(i + 1)
+            val isTrailingPlaceholderVerb =
+                filtered.isNotEmpty() &&
+                    (tok == "do" || tok == "doing" || tok == "done") &&
+                    (prev in PHRASE_PREP_OR_TO) &&
+                    (next == null || next in PHRASE_PLACEHOLDER_TOKENS)
+            if (isTrailingPlaceholderVerb) continue
+            filtered.add(tok)
+        }
+        return filtered.joinToString(" ").ifBlank { cleaned }
+    }
+
+    fun hasPhrasePlaceholderTail(raw: String): Boolean {
+        return PHRASE_PLACEHOLDER_TAIL_REGEX.containsMatchIn(raw)
+    }
+
+    private fun stripLeadingLightVerb(skeleton: String): String {
+        val parts = skeleton.split(" ").filter { it.isNotBlank() }
+        return if (parts.size >= 2 && parts.first() in PHRASE_LEADING_LIGHT_VERBS) {
+            parts.drop(1).joinToString(" ")
+        } else {
+            skeleton
+        }
+    }
+
+    /**
+     * 短语防同体硬拦截（目标 vs 候选、以及已选干扰项两两之间均强制调用）：
+     * 1. 骨架完全一致（如 "be supposed to" vs "be supposed to do sth."）-> 硬拦截；
+     * 2. 去句首轻系动词后一致（如 "be supposed to" vs "supposed to"、"be used to" vs "get used to"）-> 硬拦截；
+     * 3. 词边界冗余包含且多余词仅为虚词/系动词（如 "be supposed to" vs "be supposed to be"）-> 硬拦截。
+     */
+    private fun isPhraseEquivalentOrConflicting(
+        a: PreparedDistractorEntry,
+        b: PreparedDistractorEntry
+    ): Boolean {
+        if (!a.isPhrase || !b.isPhrase) return false
+        val skA = a.phraseSkeleton
+        val skB = b.phraseSkeleton
+        if (skA.isBlank() || skB.isBlank()) return false
+        if (skA == skB) return true
+        if (a.phraseCoreNoCopula.isNotBlank() && a.phraseCoreNoCopula == b.phraseCoreNoCopula) return true
+
+        val (shorter, longer) = if (a.phraseTokens.size <= b.phraseTokens.size) {
+            a.phraseTokens to b.phraseTokens
+        } else {
+            b.phraseTokens to a.phraseTokens
+        }
+        if (shorter.size >= 2 && longer.size > shorter.size && longer.take(shorter.size) == shorter) {
+            val extra = longer.drop(shorter.size)
+            if (extra.all { it in PHRASE_TRIVIAL_TAIL_TOKENS }) return true
+        }
+        return false
+    }
+
+    private fun isPhraseTextEquivalent(rawA: String, rawB: String): Boolean {
+        val skA = normalizePhraseSkeleton(rawA)
+        val skB = normalizePhraseSkeleton(rawB)
+        if (skA.isBlank() || skB.isBlank()) return false
+        if (skA == skB) return true
+        val coreA = stripLeadingLightVerb(skA)
+        val coreB = stripLeadingLightVerb(skB)
+        if (coreA.isNotBlank() && coreA == coreB) return true
+        val toksA = skA.split(" ")
+        val toksB = skB.split(" ")
+        val (shorter, longer) = if (toksA.size <= toksB.size) toksA to toksB else toksB to toksA
+        if (shorter.size >= 2 && longer.size > shorter.size && longer.take(shorter.size) == shorter) {
+            if (longer.drop(shorter.size).all { it in PHRASE_TRIVIAL_TAIL_TOKENS }) return true
+        }
+        return false
+    }
+
+    /**
+     * 短语专属干扰项打分（替代容易招来同体变体的纯字母前缀相似度）：
+     * - 同首尾结构框架换核心词（如 be ___ to / in ___ of）-> +38
+     * - 同核心动词换介词/小品词（如 look up <-> look after）-> +35
+     * - 尾介词相同 -> +14
+     * - 骨架词数接近（差 <= 1）-> +12
+     * - 占位符风格不匹配（目标干净无尾巴，候选却带 do sth./sb. 尾巴）-> -18
+     */
+    private fun scorePhraseDistractor(
+        target: PreparedDistractorEntry,
+        cand: PreparedDistractorEntry
+    ): Double {
+        var score = 0.0
+        val tToks = target.phraseTokens
+        val cToks = cand.phraseTokens
+
+        if (tToks.size >= 3 && cToks.size >= 3 &&
+            tToks.first() == cToks.first() && tToks.last() == cToks.last()
+        ) {
+            score += 38.0
+        }
+
+        if (tToks.size >= 2 && cToks.size >= 2 &&
+            tToks.first() == cToks.first() &&
+            tToks.first() !in PHRASE_LEADING_LIGHT_VERBS &&
+            tToks.last() != cToks.last()
+        ) {
+            score += 35.0
+        }
+
+        if (tToks.isNotEmpty() && cToks.isNotEmpty() && tToks.last() == cToks.last()) {
+            score += 14.0
+        }
+
+        val tokenDiff = abs(tToks.size - cToks.size)
+        if (tokenDiff <= 1) score += 12.0 else if (tokenDiff >= 3) score -= 10.0
+
+        if (!target.hasPlaceholderTail && cand.hasPlaceholderTail) {
+            score -= 18.0
+        }
+
+        score += similarityScore(target.phraseSkeleton, cand.phraseSkeleton) * 0.25
+        return score
+    }
 
     /**
      * 去掉释义中的全部词性标记（vt./v./n./adj. 等）并合并重复义项，防止「看词性秒选」
@@ -820,6 +977,10 @@ object DualTrackQuizEngine {
         val rawCleanForCjk = fullQuiz.replace(BRACKET_CONTENT_REGEX, "")
         val coreSenses = extractCoreChineseSensesFromText(rawClean)
         val cjkChars = extractCjkChars(rawCleanForCjk)
+        val skeleton = if (isPhrase) normalizePhraseSkeleton(wl) else ""
+        val coreNoCopula = if (isPhrase) stripLeadingLightVerb(skeleton) else ""
+        val pTokens = if (isPhrase && skeleton.isNotBlank()) skeleton.split(" ") else emptyList()
+        val hasTail = isPhrase && PHRASE_PLACEHOLDER_TAIL_REGEX.containsMatchIn(wl)
         return PreparedDistractorEntry(
             item = item,
             wordLower = wl,
@@ -830,7 +991,11 @@ object DualTrackQuizEngine {
             posBucket = posBucket,
             primaryPosTag = primaryPosTag,
             coreSenses = coreSenses,
-            cjkChars = cjkChars
+            cjkChars = cjkChars,
+            phraseSkeleton = skeleton,
+            phraseCoreNoCopula = coreNoCopula,
+            phraseTokens = pTokens,
+            hasPlaceholderTail = hasTail
         )
     }
 
@@ -872,6 +1037,7 @@ object DualTrackQuizEngine {
 
     private fun hasPreparedMeaningConflict(a: PreparedDistractorEntry, b: PreparedDistractorEntry): Boolean {
         if (a.wordLower == b.wordLower) return true
+        if (isPhraseEquivalentOrConflicting(a, b)) return true
         val sensesA = a.coreSenses
         val sensesB = b.coreSenses
         if (sensesA.isEmpty() || sensesB.isEmpty()) return false
@@ -1214,14 +1380,26 @@ object DualTrackQuizEngine {
         if (isPhrase) {
             val phraseBase = (primaryPrepared + crossPreparedAll)
                 .filter { it.isPhrase && it.wordLower != targetLower && it.item.id != target.id }
-                .distinctBy { it.wordLower }
-                .map { e -> e to scorePhrasePair(targetLower, e.wordLower, confusedSet) }
+                .distinctBy { it.phraseSkeleton.ifBlank { it.wordLower } }
+                .filter { e -> targetEntry == null || !isPhraseEquivalentOrConflicting(targetEntry, e) }
+                .map { e ->
+                    val confBonus = if (e.wordLower in confusedSet) 45.0 else 0.0
+                    val structScore = if (targetEntry != null) {
+                        scorePhraseDistractor(targetEntry, e)
+                    } else {
+                        scorePhrasePair(targetLower, e.wordLower, confusedSet)
+                    }
+                    e to (confBonus + structScore)
+                }
 
             fun fillPhrases(allowHardSkip: Boolean) {
                 while (pickedEntries.size < count) {
                     val scored = phraseBase
                         .filter { (e, _) ->
-                            (allowHardSkip || !(sessionTracker?.isInHardSkipWindow(e.wordLower) == true)) && isStrictValid(e)
+                            (allowHardSkip || !(sessionTracker?.isInHardSkipWindow(e.wordLower) == true)) &&
+                                (targetEntry == null || !isPhraseEquivalentOrConflicting(targetEntry, e)) &&
+                                pickedEntries.none { isPhraseEquivalentOrConflicting(it, e) } &&
+                                isStrictValid(e)
                         }
                         .map { (e, base) -> e to scoreWithCooldown(e.wordLower, base) }
                         .sortedByDescending { it.second }
@@ -1482,8 +1660,8 @@ object DualTrackQuizEngine {
         if (isPhrase) {
             val phraseStrict = (primaryPrepared + crossPreparedAll)
                 .filter { it.isPhrase && it.wordLower != targetLower && it.item.id != target.id }
-                .distinctBy { "${it.compactDisp}|${it.primaryPosTag}" }
-                .filter { !isMeaningOverlapFast(it) }
+                .distinctBy { it.phraseSkeleton.ifBlank { "${it.compactDisp}|${it.primaryPosTag}" } }
+                .filter { e -> (targetEntry == null || !isPhraseEquivalentOrConflicting(targetEntry, e)) && !isMeaningOverlapFast(e) }
                 .map { e ->
                     val lenDiff = abs(e.compactDisp.length - targetMeaningDisplay.length)
                     val lenBalance = when {
@@ -1491,7 +1669,13 @@ object DualTrackQuizEngine {
                         lenDiff > 8 -> -8.0
                         else -> 0.0
                     }
-                    e to (scorePhrasePair(targetLower, e.wordLower, confusedSet) + lenBalance)
+                    val confBonus = if (e.wordLower in confusedSet) 45.0 else 0.0
+                    val structScore = if (targetEntry != null) {
+                        scorePhraseDistractor(targetEntry, e)
+                    } else {
+                        scorePhrasePair(targetLower, e.wordLower, confusedSet)
+                    }
+                    e to (confBonus + structScore + lenBalance)
                 }
 
             fun fillPhrase(allowHardSkip: Boolean) {
@@ -1789,7 +1973,9 @@ object DualTrackQuizEngine {
         var fbIdx = 0
         while (rawChoices.size < 4 && fbIdx < fallbacks.size) {
             val (candWord, candMeaning) = fallbacks[fbIdx++]
-            if (rawChoices.none { it.text.equals(candWord, ignoreCase = true) } &&
+            val phraseClash = isPhrase && rawChoices.any { isPhraseTextEquivalent(it.text, candWord) }
+            if (!phraseClash &&
+                rawChoices.none { it.text.equals(candWord, ignoreCase = true) } &&
                 !areMeaningsOverlapping(candMeaning, targetQuizMeaning)
             ) {
                 rawChoices.add(QuizChoice(text = candWord, isCorrect = false))
@@ -2229,7 +2415,10 @@ object DualTrackQuizEngine {
     }
 
     fun getWriteProxyPendingStage2Words(words: List<WordItem>, targetStreak: Int): List<WordItem> {
-        return getWriteProxyNeedWords(words, targetStreak).filter { it.wProxyStage1Done }
+        val effectiveTarget = targetStreak.coerceAtLeast(2)
+        return getWriteProxyNeedWords(words, targetStreak).filter {
+            it.wProxyStage1Done && it.studyStatus < 3 && getEffectiveWriteStreak(it) < effectiveTarget
+        }
     }
 
     fun getWriteProxyReadyFinalWords(words: List<WordItem>, targetStreak: Int): List<WordItem> {
