@@ -258,6 +258,7 @@ fun WordListScreen(
     // 阅读错题数据源与子视图状态（仅纯 R 轨「错误单词」标签使用）
     val allReadingMistakes by ReadingMistakeRepository.mistakesFlow.collectAsState()
     val globalDemotedWords by repository.globalDemotedWordsFlow.collectAsState()
+    val demotedBucketPeaks by repository.demotedBucketPeaksFlow.collectAsState()
     val readingErrPalette = remember(palette.isDark) { readingErrorPalette(palette.isDark) }
     var mistakeSubTab by remember { mutableIntStateOf(0) } // 0: 今日错题, 1: 历史累计
     var mistakeStageFilter by remember { mutableStateOf(ReadingErrorFilterType.ALL) }
@@ -418,6 +419,7 @@ fun WordListScreen(
     val includeGlobalDemoted = trackFilter != DualTrackQuizEngine.TRACK_WRITE
     var demoted0DisplayCount by remember { mutableIntStateOf(0) }
     var transfer0DisplayCount by remember { mutableIntStateOf(0) }
+    var transfer0WordIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var seenActiveDemotedIds by remember(filterStateKey) { mutableStateOf<Set<String>>(emptySet()) }
 
     fun reloadWords() {
@@ -437,10 +439,10 @@ fun WordListScreen(
                 val demoted0Count = activeDemoted.count { it.chapterId == WordbookRepository.UNIT_ZERO_DEMOTED_ID }
 
                 val remainingBook = bookFiltered.filterNot { it.word.trim().lowercase(Locale.US) in demotedKeys }
-                var transfer0Count = 0
+                val transferIds = HashSet<String>()
                 val normalizedBookWords = remainingBook.map { w ->
                     if (WordbookRepository.isTransferUnitZeroChapter(w.chapterId, w.chapterName)) {
-                        transfer0Count++
+                        transferIds.add(w.id)
                         w.copy(
                             chapterId = WordbookRepository.UNIT_ZERO_DEMOTED_ID,
                             chapterName = WordbookRepository.UNIT_ZERO_DEMOTED_NAME
@@ -450,11 +452,13 @@ fun WordListScreen(
                     }
                 }
                 demoted0DisplayCount = demoted0Count
-                transfer0DisplayCount = transfer0Count
+                transfer0DisplayCount = transferIds.size
+                transfer0WordIds = transferIds
                 allWords = activeDemoted + normalizedBookWords
             } else {
                 demoted0DisplayCount = 0
                 transfer0DisplayCount = 0
+                transfer0WordIds = emptySet()
                 allWords = bookFiltered
             }
             isLoading = false
@@ -492,6 +496,7 @@ fun WordListScreen(
             } else {
                 DualTrackQuizEngine.isWriteReadyForFinalCheck(w, effectiveTargetStreak)
             }
+            w.id in transfer0WordIds && isRead -> DualTrackQuizEngine.isInReadingDay2OrDay3(w)
             else -> false
         }
     }
@@ -609,15 +614,46 @@ fun WordListScreen(
     }
 
     // 章节进度统计（阅读轨/代刷下已移交第二天/第三天的 R 词也计入已完成，实现“该谁的事谁就管”）
-    val chapterProgressMap = remember(allWords, mergedChapters, isPureReadingWordbook, isReadingProxyMode, effectiveTargetStreak) {
+    val chapterProgressMap = remember(
+        allWords,
+        mergedChapters,
+        demotedBucketPeaks,
+        demoted0DisplayCount,
+        transfer0DisplayCount,
+        transfer0WordIds,
+        isPureReadingWordbook,
+        isReadingProxyMode,
+        effectiveTargetStreak
+    ) {
         val groupedById = allWords.groupBy { it.chapterId }
         val groupedByName = allWords.groupBy { it.chapterName.trim() }
         mergedChapters.associate { ch ->
             val list = groupedById[ch.id].takeUnless { it.isNullOrEmpty() }
                 ?: groupedByName[ch.name.trim()].orEmpty()
-            val total = if (list.isNotEmpty()) list.size else ch.wordCount
-            val done = if (list.isNotEmpty()) list.count { isWordDoneForUnitBadge(it) } else ch.learnedCount.coerceAtMost(total)
-            ch.id to Pair(done, total)
+            val demotedIdx = if (includeGlobalDemoted) {
+                WordbookRepository.parseDemotedUnitIndex(ch.id)
+            } else {
+                null
+            }
+            if (demotedIdx != null) {
+                val activeCnt = if (demotedIdx == 0) demoted0DisplayCount else list.size
+                val demotedPeak = if (activeCnt > 0) {
+                    maxOf(demotedBucketPeaks[demotedIdx] ?: 0, activeCnt)
+                } else {
+                    0
+                }
+                val demotedDone = (demotedPeak - activeCnt).coerceAtLeast(0)
+                if (demotedIdx == 0 && transfer0DisplayCount > 0) {
+                    val transferDone = list.count { it.id in transfer0WordIds && isWordDoneForUnitBadge(it) }
+                    ch.id to Pair(demotedDone + transferDone, demotedPeak + transfer0DisplayCount)
+                } else {
+                    ch.id to Pair(demotedDone, demotedPeak)
+                }
+            } else {
+                val total = if (list.isNotEmpty()) list.size else ch.wordCount
+                val done = if (list.isNotEmpty()) list.count { isWordDoneForUnitBadge(it) } else ch.learnedCount.coerceAtMost(total)
+                ch.id to Pair(done, total)
+            }
         }
     }
 
@@ -2773,8 +2809,9 @@ private fun UnitAnchoredPopover(
             val remaining = (total - done).coerceAtLeast(0)
             val remainRatio = if (total > 0) (remaining.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
             return when {
+                total > 0 && remaining in 1..3 -> if (palette.isDark) Color(0xFF4ADE80) else Color(0xFF16A34A)
                 done == 0 -> if (palette.isDark) Color(0xFFF87171) else Color(0xFFDC2626)
-                remaining <= 3 || remainRatio <= 0.15f -> if (palette.isDark) Color(0xFF4ADE80) else Color(0xFF16A34A)
+                remainRatio <= 0.15f -> if (palette.isDark) Color(0xFF4ADE80) else Color(0xFF16A34A)
                 remainRatio <= 0.45f -> if (palette.isDark) Color(0xFF60A5FA) else Color(0xFF2563EB)
                 remainRatio <= 0.75f -> if (palette.isDark) Color(0xFFFB923C) else Color(0xFFEA580C)
                 else -> if (palette.isDark) Color(0xFFF87171) else Color(0xFFDC2626)
@@ -2807,7 +2844,6 @@ private fun UnitAnchoredPopover(
                         val remainRatio = if (total > 0) (remaining.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
                         val isFull = total > 0 && remaining == 0
                         val stageColor = resolveStageBarColor(done, total)
-                        val isDemotedUnit = WordbookRepository.isDemotedUnitId(ch.id)
                         val numLabel = WordbookRepository.formatUnitShortLabel(chapters, origIdx)
 
                         val tileBg = when {
@@ -2822,7 +2858,6 @@ private fun UnitAnchoredPopover(
                             isFull && isSel -> fullCellBorder
                             isFull -> fullCellBorder
                             isSel -> palette.pillActiveBg
-                            isDemotedUnit -> palette.errBorder
                             else -> palette.border
                         }
                         val tileTextColor = when {

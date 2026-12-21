@@ -48,6 +48,55 @@ class WordbookRepository(private val context: Context) {
     private val _globalDemotedWordsFlow = MutableStateFlow<List<WordItem>>(emptyList())
     val globalDemotedWordsFlow: StateFlow<List<WordItem>> = _globalDemotedWordsFlow.asStateFlow()
 
+    private val demotedPeaksPrefs = context.getSharedPreferences("demoted_bucket_peaks_prefs", Context.MODE_PRIVATE)
+    private val _demotedBucketPeaksFlow = MutableStateFlow<Map<Int, Int>>(readDemotedBucketPeaks())
+    val demotedBucketPeaksFlow: StateFlow<Map<Int, Int>> = _demotedBucketPeaksFlow.asStateFlow()
+
+    private fun readDemotedBucketPeaks(): Map<Int, Int> {
+        val out = HashMap<Int, Int>()
+        for ((k, v) in demotedPeaksPrefs.all) {
+            if (!k.startsWith("peak_")) continue
+            val bIdx = k.removePrefix("peak_").toIntOrNull() ?: continue
+            val peakVal = (v as? Int) ?: continue
+            if (peakVal > 0) out[bIdx] = peakVal
+        }
+        return out
+    }
+
+    /**
+     * 同步各打回桶峰值基线：
+     * - 活跃桶保留 maxOf(历史峰值, 当前词数)，确保逐词清空后分母不缩水，进度条能按 红->橙->蓝->绿 正常推进；
+     * - 已彻底清空归 0 的桶自动删除峰值记录，下次新建桶重新计基线。
+     */
+    private fun syncDemotedBucketPeaksLocked(activeList: List<WordItem>) {
+        val counts = activeList
+            .mapNotNull { parseDemotedUnitIndex(it.chapterId) }
+            .groupingBy { it }
+            .eachCount()
+        val oldPeaks = readDemotedBucketPeaks()
+        val nextPeaks = HashMap<Int, Int>(counts.size)
+        val editor = demotedPeaksPrefs.edit()
+        var dirty = false
+
+        for (oldKey in oldPeaks.keys) {
+            if ((counts[oldKey] ?: 0) == 0) {
+                editor.remove("peak_$oldKey")
+                dirty = true
+            }
+        }
+        for ((bIdx, cnt) in counts) {
+            val prev = oldPeaks[bIdx] ?: 0
+            val updatedPeak = maxOf(prev, cnt)
+            nextPeaks[bIdx] = updatedPeak
+            if (updatedPeak != prev) {
+                editor.putInt("peak_$bIdx", updatedPeak)
+                dirty = true
+            }
+        }
+        if (dirty) editor.apply()
+        _demotedBucketPeaksFlow.value = nextPeaks
+    }
+
     private val _transferStatsVersionFlow = MutableStateFlow(0L)
     val transferStatsVersionFlow: StateFlow<Long> = _transferStatsVersionFlow.asStateFlow()
 
@@ -1796,6 +1845,7 @@ class WordbookRepository(private val context: Context) {
         }
         globalDemotedFile.writeText(gson.toJson(activeOnly))
         _globalDemotedWordsFlow.value = activeOnly
+        syncDemotedBucketPeaksLocked(activeOnly)
     }
 
     suspend fun getGlobalDemotedWords(): List<WordItem> = withContext(Dispatchers.IO) {
@@ -1804,6 +1854,7 @@ class WordbookRepository(private val context: Context) {
                 it.studyStatus != 3 && !DualTrackQuizEngine.isInReadingDay2OrDay3(it)
             }
             _globalDemotedWordsFlow.value = list
+            syncDemotedBucketPeaksLocked(list)
             list
         }
     }
@@ -1953,6 +2004,7 @@ class WordbookRepository(private val context: Context) {
                 compactGlobalDemotedPoolLocked(activeOnly)
             } else {
                 _globalDemotedWordsFlow.value = activeOnly
+                syncDemotedBucketPeaksLocked(activeOnly)
             }
         }
     }
