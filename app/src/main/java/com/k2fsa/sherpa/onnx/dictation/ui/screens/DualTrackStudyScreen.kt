@@ -1,5 +1,6 @@
 package com.k2fsa.sherpa.onnx.dictation.ui.screens
 
+import android.content.Context
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
@@ -111,14 +112,20 @@ import com.k2fsa.sherpa.onnx.dictation.repository.StudyTelemetryConstants
 import com.k2fsa.sherpa.onnx.dictation.repository.StudyTelemetryRepository
 import com.k2fsa.sherpa.onnx.dictation.repository.WordbookRepository
 import com.k2fsa.sherpa.onnx.dictation.ui.theme.LocalAppColors
+import com.google.gson.Gson
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.util.Calendar
 import java.util.Locale
@@ -282,8 +289,40 @@ internal data class DualTrackStudySnapshot(
     val timestampMs: Long = System.currentTimeMillis()
 )
 
+internal data class DualTrackHomeSummary(
+    val wordbookId: String,
+    val bookTitle: String = "",
+    val heroPct: Int = 0,
+    val heroReviewTitle: String = "",
+    val heroReviewSubtitle: String = "",
+    val activeMistakeUniqueCount: Int = 0,
+    val readingChaptersCount: Int = 0,
+    val unfinishedReadingUnitCount: Int = 0,
+    val allActiveReadingBookCount: Int = 0,
+    val allReadingBookRatio: Float = 0f,
+    val allReadingWordsCount: Int = 0,
+    val dueD2Count: Int = 0,
+    val frozenD2Count: Int = 0,
+    val dueD3Count: Int = 0,
+    val frozenD3Count: Int = 0,
+    val timerSec: Int = 0,
+    val todayStudiedRCount: Int = 0,
+    val masteredRCount: Int = 0,
+    val writeUnmasteredCount: Int = 0,
+    val activeProxyResumeRemainingCount: Int = 0,
+    val activeReadingResumeSummary: String? = null,
+    val updatedAtMs: Long = 0L
+)
+
 internal object DualTrackStudySnapshotCache {
+    private const val SUMMARY_PREFS = "dual_track_home_summary_prefs"
+    private val summaryGson = Gson()
+    private val summaryCacheByBookId = ConcurrentHashMap<String, DualTrackHomeSummary>()
     private val cachedByBookId = ConcurrentHashMap<String, DualTrackStudySnapshot>()
+    private val cacheScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val warmUpLock = Mutex()
+    private val inFlightFast = HashMap<String, Deferred<DualTrackStudySnapshot>>()
+    private val inFlightPools = HashMap<String, Deferred<QuizDistractorPools>>()
 
     @Volatile
     private var lastGlobalReadingWords: List<WordItem> = emptyList()
@@ -293,6 +332,33 @@ internal object DualTrackStudySnapshotCache {
 
     @Volatile
     private var lastPreparedPools: QuizDistractorPools? = null
+
+    fun getHomeSummary(context: Context, wordbookId: String?): DualTrackHomeSummary? {
+        if (wordbookId.isNullOrBlank()) return null
+        summaryCacheByBookId[wordbookId]?.let { return it }
+        return runCatching {
+            val prefs = context.applicationContext.getSharedPreferences(SUMMARY_PREFS, Context.MODE_PRIVATE)
+            val json = prefs.getString("summary_$wordbookId", null) ?: return null
+            val parsed = summaryGson.fromJson(json, DualTrackHomeSummary::class.java) ?: return null
+            if (parsed.wordbookId == wordbookId) {
+                summaryCacheByBookId[wordbookId] = parsed
+                parsed
+            } else {
+                null
+            }
+        }.getOrNull()
+    }
+
+    fun saveHomeSummary(context: Context, summary: DualTrackHomeSummary) {
+        if (summary.wordbookId.isBlank()) return
+        summaryCacheByBookId[summary.wordbookId] = summary
+        runCatching {
+            val prefs = context.applicationContext.getSharedPreferences(SUMMARY_PREFS, Context.MODE_PRIVATE)
+            prefs.edit()
+                .putString("summary_${summary.wordbookId}", summaryGson.toJson(summary))
+                .apply()
+        }
+    }
 
     fun get(wordbookId: String?): DualTrackStudySnapshot? {
         if (!wordbookId.isNullOrBlank()) {
@@ -345,46 +411,98 @@ internal object DualTrackStudySnapshotCache {
         update(wordbookId, allWords, existingGlobal, existingCross, existingPrepared)
     }
 
-    suspend fun warmUp(repository: WordbookRepository): DualTrackStudySnapshot =
-        withContext(Dispatchers.IO) {
-            val wbId = repository.currentWordbookFlow.value?.id.orEmpty()
-            val (bookWords, globalR, crossWords) = coroutineScope {
-                val curDeferred = async {
-                    if (wbId.isNotBlank()) repository.getWords(wbId) else emptyList()
+    /**
+     * Stage 1 快路径（在途任务去重）：仅拉取当前词书 + 全局阅读池 + 全局打回词，单次扫描 DB，绝不阻塞首页渲染干扰池
+     */
+    suspend fun warmUpFast(repository: WordbookRepository): DualTrackStudySnapshot {
+        val wbId = repository.currentWordbookFlow.value?.id.orEmpty()
+        val deferred = warmUpLock.withLock {
+            inFlightFast[wbId]?.takeIf { it.isActive } ?: cacheScope.async {
+                try {
+                    val fast = repository.loadDualTrackFastData(wbId)
+                    val existing = if (wbId.isNotBlank()) cachedByBookId[wbId] else null
+                    val snap = DualTrackStudySnapshot(
+                        wordbookId = wbId,
+                        allWords = fast.bookWords,
+                        globalReadingWords = fast.globalReadingWords,
+                        crossBookWords = existing?.crossBookWords ?: lastCrossBookWords,
+                        preparedPools = existing?.preparedPools ?: lastPreparedPools,
+                        timestampMs = System.currentTimeMillis()
+                    )
+                    if (wbId.isNotBlank()) {
+                        cachedByBookId[wbId] = snap
+                    }
+                    lastGlobalReadingWords = fast.globalReadingWords
+                    snap
+                } finally {
+                    warmUpLock.withLock { inFlightFast.remove(wbId) }
                 }
-                val globalDeferred = async {
-                    repository.getAllGlobalReadingWords()
-                }
-                val crossDeferred = async {
-                    repository.getAllCrossBookDistractorPool(excludeWordbookId = wbId.ifBlank { null })
-                }
-                Triple(curDeferred.await(), globalDeferred.await(), crossDeferred.await())
-            }
-            val preparedPools = withContext(Dispatchers.Default) {
-                val mergedTier2 = (crossWords + globalR)
-                    .distinctBy { it.word.trim().lowercase(Locale.US) }
-                DualTrackQuizEngine.prepareDistractorPools(
-                    primaryBookWords = bookWords,
-                    crossBookWords = mergedTier2,
-                    enableDbTier3 = true
-                )
-            }
-            val snap = DualTrackStudySnapshot(
-                wordbookId = wbId,
-                allWords = bookWords,
-                globalReadingWords = globalR,
-                crossBookWords = crossWords,
-                preparedPools = preparedPools,
-                timestampMs = System.currentTimeMillis()
-            )
-            if (wbId.isNotBlank()) {
-                cachedByBookId[wbId] = snap
-            }
-            lastGlobalReadingWords = globalR
-            lastCrossBookWords = crossWords
-            lastPreparedPools = preparedPools
-            snap
+            }.also { inFlightFast[wbId] = it }
         }
+        return deferred.await()
+    }
+
+    /**
+     * Stage 2 后台慢路径（在途任务去重）：拉取跨书干扰池并在 Default 线程预建三级干扰池索引
+     */
+    suspend fun warmUpDistractorPools(
+        repository: WordbookRepository,
+        wordbookId: String,
+        bookWords: List<WordItem>,
+        globalReadingWords: List<WordItem>
+    ): QuizDistractorPools {
+        val deferred = warmUpLock.withLock {
+            inFlightPools[wordbookId]?.takeIf { it.isActive } ?: cacheScope.async {
+                try {
+                    val crossWords = repository.getAllCrossBookDistractorPool(
+                        excludeWordbookId = wordbookId.ifBlank { null }
+                    )
+                    val preparedPools = withContext(Dispatchers.Default) {
+                        val mergedTier2 = (crossWords + globalReadingWords)
+                            .distinctBy { it.word.trim().lowercase(Locale.US) }
+                        DualTrackQuizEngine.prepareDistractorPools(
+                            primaryBookWords = bookWords,
+                            crossBookWords = mergedTier2,
+                            enableDbTier3 = true
+                        )
+                    }
+                    val existing = if (wordbookId.isNotBlank()) cachedByBookId[wordbookId] else null
+                    val updated = DualTrackStudySnapshot(
+                        wordbookId = wordbookId,
+                        allWords = existing?.allWords ?: bookWords,
+                        globalReadingWords = existing?.globalReadingWords ?: globalReadingWords,
+                        crossBookWords = crossWords,
+                        preparedPools = preparedPools,
+                        timestampMs = System.currentTimeMillis()
+                    )
+                    if (wordbookId.isNotBlank()) {
+                        cachedByBookId[wordbookId] = updated
+                    }
+                    lastCrossBookWords = crossWords
+                    lastPreparedPools = preparedPools
+                    preparedPools
+                } finally {
+                    warmUpLock.withLock { inFlightPools.remove(wordbookId) }
+                }
+            }.also { inFlightPools[wordbookId] = it }
+        }
+        return deferred.await()
+    }
+
+    suspend fun warmUp(
+        repository: WordbookRepository,
+        includePools: Boolean = true
+    ): DualTrackStudySnapshot {
+        val fastSnap = warmUpFast(repository)
+        if (!includePools) return fastSnap
+        val pools = warmUpDistractorPools(
+            repository = repository,
+            wordbookId = fastSnap.wordbookId,
+            bookWords = fastSnap.allWords,
+            globalReadingWords = fastSnap.globalReadingWords
+        )
+        return cachedByBookId[fastSnap.wordbookId] ?: fastSnap.copy(preparedPools = pools)
+    }
 }
 
 /**
@@ -418,14 +536,32 @@ fun DualTrackStudyScreen(
     val initialSnapshot = remember(currentWordbook?.id) {
         DualTrackStudySnapshotCache.get(currentWordbook?.id)
     }
-    var allWords by remember { mutableStateOf(initialSnapshot?.allWords ?: emptyList()) }
+    val initialSummary = remember(currentWordbook?.id) {
+        DualTrackStudySnapshotCache.getHomeSummary(context, currentWordbook?.id)
+    }
+    var allWords by remember(currentWordbook?.id) {
+        mutableStateOf(
+            if (initialSnapshot != null && initialSnapshot.wordbookId == currentWordbook?.id) {
+                initialSnapshot.allWords
+            } else {
+                emptyList()
+            }
+        )
+    }
     var globalReadingWords by remember { mutableStateOf(initialSnapshot?.globalReadingWords ?: emptyList()) }
     var crossBookPoolWords by remember { mutableStateOf(initialSnapshot?.crossBookWords ?: emptyList()) }
-    var preparedDistractorPools by remember { mutableStateOf(initialSnapshot?.preparedPools) }
-    var isLoading by remember { mutableStateOf(initialSnapshot == null) }
+    var preparedDistractorPools by remember(currentWordbook?.id) {
+        mutableStateOf(
+            initialSnapshot?.takeIf { it.wordbookId == currentWordbook?.id }?.preparedPools
+        )
+    }
+    var isLoading by remember(currentWordbook?.id) {
+        mutableStateOf(initialSnapshot == null && initialSummary == null)
+    }
     var hasLoadedSnapshot by remember(currentWordbook?.id) {
         mutableStateOf(
             initialSnapshot != null &&
+                initialSnapshot.wordbookId == currentWordbook?.id &&
                 (initialSnapshot.allWords.isNotEmpty() || initialSnapshot.globalReadingWords.isNotEmpty())
         )
     }
@@ -539,7 +675,7 @@ fun DualTrackStudyScreen(
         }
     }
 
-    var loadedWordbookId by remember {
+    var loadedWordbookId by remember(currentWordbook?.id) {
         mutableStateOf(
             if (initialSnapshot != null && initialSnapshot.wordbookId == currentWordbook?.id) {
                 initialSnapshot.wordbookId
@@ -583,37 +719,38 @@ fun DualTrackStudyScreen(
                     }
                 }
             }
-            if (!hasLoadedSnapshot) {
+            if (!hasLoadedSnapshot && initialSummary == null) {
                 isLoading = true
             }
-            // 并发拉取当前词书、全局阅读轨词条、跨书干扰水池与最新全局打回池，随后后台预建轻量索引并原子提交
-            val (freshBookWords, freshGlobalWords, freshCrossWords) = coroutineScope {
-                val curDeferred = async(Dispatchers.IO) { repository.getWords(wb.id) }
-                val globalDeferred = async(Dispatchers.IO) { repository.getAllGlobalReadingWords() }
-                val crossDeferred = async(Dispatchers.IO) { repository.getAllCrossBookDistractorPool(excludeWordbookId = wb.id) }
-                val demotedDeferred = async(Dispatchers.IO) { repository.getGlobalDemotedWords() }
-                val result = Triple(curDeferred.await(), globalDeferred.await(), crossDeferred.await())
-                demotedDeferred.await()
-                result
-            }
-            val freshPrepared = withContext(Dispatchers.Default) {
-                val mergedTier2 = (freshCrossWords + freshGlobalWords)
-                    .distinctBy { it.word.trim().lowercase(Locale.US) }
-                DualTrackQuizEngine.prepareDistractorPools(
-                    primaryBookWords = freshBookWords,
-                    crossBookWords = mergedTier2,
-                    enableDbTier3 = true
-                )
-            }
-            allWords = freshBookWords
-            globalReadingWords = freshGlobalWords
-            crossBookPoolWords = freshCrossWords
-            preparedDistractorPools = freshPrepared
+            // Stage 1 快路径（与 MainScaffold.warmUpFast 共享在途任务）：拿到首页数字立刻渲染，绝不等待干扰池
+            val fastSnap = DualTrackStudySnapshotCache.warmUpFast(repository)
+            allWords = fastSnap.allWords
+            globalReadingWords = fastSnap.globalReadingWords
             loadedWordbookId = wb.id
             nowMs = System.currentTimeMillis()
             hasLoadedSnapshot = true
             isLoading = false
-            DualTrackStudySnapshotCache.update(wb.id, freshBookWords, freshGlobalWords, freshCrossWords, freshPrepared)
+
+            // Stage 2 后台慢路径：不阻塞首帧，异步拉取跨书干扰池并预建三级索引
+            launch(Dispatchers.IO) {
+                runCatching {
+                    val freshPrepared = DualTrackStudySnapshotCache.warmUpDistractorPools(
+                        repository = repository,
+                        wordbookId = wb.id,
+                        bookWords = fastSnap.allWords,
+                        globalReadingWords = fastSnap.globalReadingWords
+                    )
+                    val refreshed = DualTrackStudySnapshotCache.get(wb.id)
+                    withContext(Dispatchers.Main) {
+                        if (currentWordbook?.id == wb.id) {
+                            if (refreshed != null && refreshed.wordbookId == wb.id) {
+                                crossBookPoolWords = refreshed.crossBookWords
+                            }
+                            preparedDistractorPools = freshPrepared
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -1145,6 +1282,10 @@ fun DualTrackStudyScreen(
     }
 
     fun launchHeroFinalCheck() {
+        if (!hasLoadedSnapshot) {
+            Toast.makeText(context, "正在同步最新词条，请稍候…", Toast.LENGTH_SHORT).show()
+            return
+        }
         nowMs = System.currentTimeMillis()
         todayCompletedFinalIds = DualTrackQuizEngine.getTodayFinalCompletedIds(context, "GLOBAL_R_TRACK", DualTrackQuizEngine.todayDateKey(nowMs))
         val latestDue = DualTrackQuizEngine.getDueReadingFinalWords(globalReadingWords, nowMs)
@@ -1291,10 +1432,95 @@ fun DualTrackStudyScreen(
                     }
                 }
 
-                // 2. 主内容区（极端冷启动尚无任何快照时留纯背景占位，绝不闪出假 0 词与错误徽标）
-                if (!hasLoadedSnapshot && isLoading) {
-                    Spacer(modifier = Modifier.weight(1f))
+                val displaySummary = if (!hasLoadedSnapshot) {
+                    initialSummary?.takeIf { it.wordbookId == wbId }
                 } else {
+                    null
+                }
+                LaunchedEffect(
+                    hasLoadedSnapshot,
+                    wbId,
+                    heroPct,
+                    heroReviewTitle,
+                    heroReviewSubtitle,
+                    activeMistakeUniqueCount,
+                    readingChapters.size,
+                    unfinishedReadingUnitCount,
+                    allActiveReadingBookWords.size,
+                    allReadingBookRatio,
+                    dueD2Words.size,
+                    frozenD2Words.size,
+                    dueD3Words.size,
+                    frozenD3Words.size,
+                    timerSec,
+                    todayStudiedRWords.size,
+                    masteredRWords.size,
+                    writeUnmasteredWords.size,
+                    activeProxyResumeRemainingCount,
+                    activeReadingResumeSummary
+                ) {
+                    if (hasLoadedSnapshot && wbId.isNotBlank()) {
+                        DualTrackStudySnapshotCache.saveHomeSummary(
+                            context,
+                            DualTrackHomeSummary(
+                                wordbookId = wbId,
+                                bookTitle = currentWordbook?.title.orEmpty(),
+                                heroPct = heroPct,
+                                heroReviewTitle = heroReviewTitle,
+                                heroReviewSubtitle = heroReviewSubtitle,
+                                activeMistakeUniqueCount = activeMistakeUniqueCount,
+                                readingChaptersCount = readingChapters.size,
+                                unfinishedReadingUnitCount = unfinishedReadingUnitCount,
+                                allActiveReadingBookCount = allActiveReadingBookWords.size,
+                                allReadingBookRatio = allReadingBookRatio,
+                                allReadingWordsCount = allReadingWords.size,
+                                dueD2Count = dueD2Words.size,
+                                frozenD2Count = frozenD2Words.size,
+                                dueD3Count = dueD3Words.size,
+                                frozenD3Count = frozenD3Words.size,
+                                timerSec = timerSec,
+                                todayStudiedRCount = todayStudiedRWords.size,
+                                masteredRCount = masteredRWords.size,
+                                writeUnmasteredCount = writeUnmasteredWords.size,
+                                activeProxyResumeRemainingCount = activeProxyResumeRemainingCount,
+                                activeReadingResumeSummary = activeReadingResumeSummary,
+                                updatedAtMs = System.currentTimeMillis()
+                            )
+                        )
+                    }
+                }
+
+                // 2. 主内容区（冷启动有磁盘摘要时首帧直出上次真实布局与数字；首次无任何缓存时显示 1:1 骨架屏，彻底告别空白）
+                if (!hasLoadedSnapshot && displaySummary == null && isLoading) {
+                    ReadingHomeSkeleton(palette = palette)
+                } else {
+                    val useLive = hasLoadedSnapshot
+                    val effHeroPct = if (useLive) heroPct else (displaySummary?.heroPct ?: 0)
+                    val effHeroTitle = if (useLive) heroReviewTitle else displaySummary?.heroReviewTitle.orEmpty()
+                    val effHeroSubtitle = if (useLive) heroReviewSubtitle else displaySummary?.heroReviewSubtitle.orEmpty()
+                    val effMistakeCount = if (useLive) activeMistakeUniqueCount else (displaySummary?.activeMistakeUniqueCount ?: 0)
+                    val effChaptersCount = if (useLive) readingChapters.size else (displaySummary?.readingChaptersCount ?: 0)
+                    val effUnfinishedUnits = if (useLive) unfinishedReadingUnitCount else (displaySummary?.unfinishedReadingUnitCount ?: 0)
+                    val effActiveBookCount = if (useLive) allActiveReadingBookWords.size else (displaySummary?.allActiveReadingBookCount ?: 0)
+                    val effAllReadingRatio = if (useLive) allReadingBookRatio else (displaySummary?.allReadingBookRatio ?: 0f)
+                    val effAllReadingSize = if (useLive) allReadingWords.size else (displaySummary?.allReadingWordsCount ?: 0)
+                    val effDueD2 = if (useLive) dueD2Words.size else (displaySummary?.dueD2Count ?: 0)
+                    val effFrozenD2 = if (useLive) frozenD2Words.size else (displaySummary?.frozenD2Count ?: 0)
+                    val effAllD2 = effDueD2 + effFrozenD2
+                    val effDueD3 = if (useLive) dueD3Words.size else (displaySummary?.dueD3Count ?: 0)
+                    val effFrozenD3 = if (useLive) frozenD3Words.size else (displaySummary?.frozenD3Count ?: 0)
+                    val effAllD3 = effDueD3 + effFrozenD3
+                    val effTimerSec = if (useLive) timerSec else (displaySummary?.timerSec ?: timerSec)
+                    val effTodayStudiedR = if (useLive) todayStudiedRWords.size else (displaySummary?.todayStudiedRCount ?: 0)
+                    val effMasteredR = if (useLive) masteredRWords.size else (displaySummary?.masteredRCount ?: 0)
+                    val effWriteUnmastered = if (useLive) writeUnmasteredWords.size else (displaySummary?.writeUnmasteredCount ?: 0)
+                    val effProxyResumeRemain = if (useLive) activeProxyResumeRemainingCount else (displaySummary?.activeProxyResumeRemainingCount ?: 0)
+                    val effReadingResumeSummary = if (useLive) activeReadingResumeSummary else displaySummary?.activeReadingResumeSummary
+                    val effBookTitle = if (useLive) {
+                        currentWordbook?.title?.ifBlank { "当前词书" } ?: "当前词书"
+                    } else {
+                        displaySummary?.bookTitle?.ifBlank { currentWordbook?.title.orEmpty() }?.ifBlank { "当前词书" } ?: "当前词书"
+                    }
                 Column(
                     modifier = Modifier
                         .weight(1f)
@@ -1326,7 +1552,7 @@ fun DualTrackStudyScreen(
                                 horizontalArrangement = Arrangement.spacedBy(14.dp)
                             ) {
                                 Text(
-                                    text = "$heroPct%",
+                                    text = "$effHeroPct%",
                                     color = palette.heroText,
                                     fontSize = 34.sp,
                                     fontWeight = FontWeight.Bold,
@@ -1340,7 +1566,7 @@ fun DualTrackStudyScreen(
                                     verticalArrangement = Arrangement.spacedBy(5.dp)
                                 ) {
                                     Text(
-                                        text = heroReviewTitle,
+                                        text = effHeroTitle,
                                         color = palette.heroText,
                                         fontSize = 17.sp,
                                         fontWeight = FontWeight.Bold,
@@ -1350,7 +1576,7 @@ fun DualTrackStudyScreen(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
-                                        text = heroReviewSubtitle,
+                                        text = effHeroSubtitle,
                                         color = palette.heroMuted,
                                         fontSize = 12.sp,
                                         maxLines = 1,
@@ -1381,7 +1607,7 @@ fun DualTrackStudyScreen(
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .fillMaxWidth((heroPct / 100f).coerceIn(0f, 1f))
+                                    .fillMaxWidth((effHeroPct / 100f).coerceIn(0f, 1f))
                                     .fillMaxHeight()
                                     .background(palette.gold)
                             )
@@ -1416,11 +1642,11 @@ fun DualTrackStudyScreen(
                                     modifier = Modifier
                                         .size(6.dp)
                                         .clip(CircleShape)
-                                        .background(if (activeMistakeUniqueCount > 0) palette.red else palette.heroMuted)
+                                        .background(if (effMistakeCount > 0) palette.red else palette.heroMuted)
                                 )
                                 Text(
-                                    text = if (activeMistakeUniqueCount > 0) {
-                                        "今日错题 $activeMistakeUniqueCount 词"
+                                    text = if (effMistakeCount > 0) {
+                                        "今日错题 $effMistakeCount 词"
                                     } else {
                                         "今日零错题"
                                     },
@@ -1431,7 +1657,7 @@ fun DualTrackStudyScreen(
                                 )
                             }
 
-                            if (activeMistakeUniqueCount > 0) {
+                            if (effMistakeCount > 0) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(2.dp)
@@ -1469,9 +1695,9 @@ fun DualTrackStudyScreen(
                                 ) {
                                     Text(
                                         text = when {
-                                            readingChapters.isEmpty() -> "全部单元"
-                                            unfinishedReadingUnitCount > 0 -> "剩 $unfinishedReadingUnitCount/${readingChapters.size} 单元"
-                                            else -> "全部 ${readingChapters.size} 单元"
+                                            effChaptersCount == 0 -> "全部单元"
+                                            effUnfinishedUnits > 0 -> "剩 $effUnfinishedUnits/$effChaptersCount 单元"
+                                            else -> "全部 $effChaptersCount 单元"
                                         },
                                         color = palette.ink,
                                         fontSize = 11.sp,
@@ -1481,11 +1707,11 @@ fun DualTrackStudyScreen(
                                     )
                                 }
                             },
-                            count = allActiveReadingBookWords.size,
+                            count = effActiveBookCount,
                             countColor = palette.ink,
                             bottomIcon = { HubOpenBookIcon(color = palette.inkMuted, size = 18.dp) },
                             edgeBarColor = palette.gold,
-                            edgeBarProgress = allReadingBookRatio,
+                            edgeBarProgress = effAllReadingRatio,
                             palette = palette,
                             modifier = Modifier.weight(1f),
                             onClick = {
@@ -1498,13 +1724,13 @@ fun DualTrackStudyScreen(
                             title = "第二天",
                             topRight = {
                                 when {
-                                    dueD2Words.isNotEmpty() -> HubSmallTag(
-                                        text = if (timerSec > 0) "${timerSec}s" else "可测",
+                                    effDueD2 > 0 -> HubSmallTag(
+                                        text = if (effTimerSec > 0) "${effTimerSec}s" else "可测",
                                         bg = palette.greenSoft,
                                         border = palette.greenBorder,
                                         fg = palette.green
                                     )
-                                    frozenD2Words.isNotEmpty() -> HubSmallTag(
+                                    effFrozenD2 > 0 -> HubSmallTag(
                                         text = "冻结中",
                                         bg = palette.goldSoft,
                                         border = palette.goldBorder,
@@ -1515,8 +1741,8 @@ fun DualTrackStudyScreen(
                             },
                             midSlot = {
                                 Text(
-                                    text = if (allD2Count > 0) {
-                                        "待检 ${dueD2Words.size} · 冻 ${frozenD2Words.size}"
+                                    text = if (effAllD2 > 0) {
+                                        "待检 $effDueD2 · 冻 $effFrozenD2"
                                     } else {
                                         "无待检"
                                     },
@@ -1527,13 +1753,13 @@ fun DualTrackStudyScreen(
                                     overflow = TextOverflow.Ellipsis
                                 )
                             },
-                            count = allD2Count,
-                            countColor = if (dueD2Words.isNotEmpty()) palette.green else palette.ink,
+                            count = effAllD2,
+                            countColor = if (effDueD2 > 0) palette.green else palette.ink,
                             bottomIcon = { HubShuffleIcon(color = palette.inkMuted, size = 18.dp) },
-                            edgeBarColor = if (dueD2Words.isNotEmpty()) palette.green else palette.gold,
-                            edgeBarProgress = if (allD2Count == 0) 0f else {
-                                if (dueD2Words.isNotEmpty()) {
-                                    (dueD2Words.size.toFloat() / allD2Count).coerceIn(0.15f, 1f)
+                            edgeBarColor = if (effDueD2 > 0) palette.green else palette.gold,
+                            edgeBarProgress = if (effAllD2 == 0) 0f else {
+                                if (effDueD2 > 0) {
+                                    (effDueD2.toFloat() / effAllD2).coerceIn(0.15f, 1f)
                                 } else {
                                     0.22f
                                 }
@@ -1559,20 +1785,20 @@ fun DualTrackStudyScreen(
                             title = "第三天",
                             topRight = {
                                 when {
-                                    dueD3Words.isNotEmpty() -> HubSmallTag(
-                                        text = if (timerSec > 0) "${timerSec}s" else "可测",
+                                    effDueD3 > 0 -> HubSmallTag(
+                                        text = if (effTimerSec > 0) "${effTimerSec}s" else "可测",
                                         bg = palette.greenSoft,
                                         border = palette.greenBorder,
                                         fg = palette.green
                                     )
-                                    frozenD3Words.isNotEmpty() -> HubSmallTag(
+                                    effFrozenD3 > 0 -> HubSmallTag(
                                         text = "冻结中",
                                         bg = palette.goldSoft,
                                         border = palette.goldBorder,
                                         fg = palette.gold
                                     )
                                     else -> HubSmallTag(
-                                        text = if (timerSec > 0) "${timerSec}s" else "不限时",
+                                        text = if (effTimerSec > 0) "${effTimerSec}s" else "不限时",
                                         bg = palette.greenSoft,
                                         border = palette.greenBorder,
                                         fg = palette.green
@@ -1581,8 +1807,8 @@ fun DualTrackStudyScreen(
                             },
                             midSlot = {
                                 Text(
-                                    text = if (allD3Count > 0) {
-                                        "待检 ${dueD3Words.size} · 冻 ${frozenD3Words.size}"
+                                    text = if (effAllD3 > 0) {
+                                        "待检 $effDueD3 · 冻 $effFrozenD3"
                                     } else {
                                         "无待检"
                                     },
@@ -1593,13 +1819,13 @@ fun DualTrackStudyScreen(
                                     overflow = TextOverflow.Ellipsis
                                 )
                             },
-                            count = allD3Count,
-                            countColor = if (dueD3Words.isNotEmpty()) palette.green else palette.ink,
+                            count = effAllD3,
+                            countColor = if (effDueD3 > 0) palette.green else palette.ink,
                             bottomIcon = { HubShieldCheckIcon(color = palette.inkMuted, size = 18.dp) },
                             edgeBarColor = palette.green,
-                            edgeBarProgress = if (allD3Count == 0) 0f else {
-                                if (dueD3Words.isNotEmpty()) {
-                                    (dueD3Words.size.toFloat() / allD3Count).coerceIn(0.15f, 1f)
+                            edgeBarProgress = if (effAllD3 == 0) 0f else {
+                                if (effDueD3 > 0) {
+                                    (effDueD3.toFloat() / effAllD3).coerceIn(0.15f, 1f)
                                 } else {
                                     0.22f
                                 }
@@ -1620,12 +1846,12 @@ fun DualTrackStudyScreen(
                             title = "错题集合",
                             topRight = { HubChevronRightIcon(color = palette.inkMuted, size = 14.dp) },
                             midSlot = null,
-                            count = activeMistakeUniqueCount,
-                            countColor = if (activeMistakeUniqueCount > 0) palette.red else palette.ink,
+                            count = effMistakeCount,
+                            countColor = if (effMistakeCount > 0) palette.red else palette.ink,
                             bottomIcon = { HubRetryCycleIcon(color = palette.inkMuted, size = 18.dp) },
                             edgeBarColor = palette.red,
-                            edgeBarProgress = if (activeMistakeUniqueCount == 0) 0f else {
-                                (activeMistakeUniqueCount.toFloat() / maxOf(allReadingWords.size.coerceAtMost(25), activeMistakeUniqueCount, 1)).coerceIn(0.12f, 1f)
+                            edgeBarProgress = if (effMistakeCount == 0) 0f else {
+                                (effMistakeCount.toFloat() / maxOf(effAllReadingSize.coerceAtMost(25), effMistakeCount, 1)).coerceIn(0.12f, 1f)
                             },
                             palette = palette,
                             modifier = Modifier.weight(1f),
@@ -1637,7 +1863,7 @@ fun DualTrackStudyScreen(
                     }
 
                     // 中途退出续刷提醒方框（与阅读代刷同款体验：R 轨未完成时可一键接着续）
-                    if (!activeReadingResumeSummary.isNullOrBlank()) {
+                    if (!effReadingResumeSummary.isNullOrBlank()) {
                         val resumeBoxShape = RoundedCornerShape(12.dp)
                         Row(
                             modifier = Modifier
@@ -1647,11 +1873,13 @@ fun DualTrackStudyScreen(
                                 .border(1.dp, palette.goldBorder, resumeBoxShape)
                                 .combinedClickable(
                                     onClick = {
-                                        pipelineActive = false
-                                        resumeReadingSession()
+                                        if (hasLoadedSnapshot) {
+                                            pipelineActive = false
+                                            resumeReadingSession()
+                                        }
                                     },
                                     onLongClick = {
-                                        pendingClearResumeType = "READING"
+                                        if (hasLoadedSnapshot) pendingClearResumeType = "READING"
                                     }
                                 )
                                 .padding(horizontal = 14.dp, vertical = 10.dp),
@@ -1659,7 +1887,7 @@ fun DualTrackStudyScreen(
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Text(
-                                text = activeReadingResumeSummary,
+                                text = effReadingResumeSummary,
                                 color = palette.gold,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
@@ -1709,7 +1937,7 @@ fun DualTrackStudyScreen(
                                     fontSize = 11.sp
                                 )
                                 Text(
-                                    text = "${todayStudiedRWords.size} 词",
+                                    text = "$effTodayStudiedR 词",
                                     color = palette.ink,
                                     fontSize = 18.sp,
                                     fontWeight = FontWeight.Bold,
@@ -1745,7 +1973,7 @@ fun DualTrackStudyScreen(
                                     fontSize = 11.sp
                                 )
                                 Text(
-                                    text = "${masteredRWords.size} 词",
+                                    text = "$effMasteredR 词",
                                     color = palette.green,
                                     fontSize = 18.sp,
                                     fontWeight = FontWeight.Bold,
@@ -1838,7 +2066,7 @@ fun DualTrackStudyScreen(
                                     .padding(horizontal = 7.dp, vertical = 2.dp)
                             ) {
                                 Text(
-                                    text = "${currentWordbook?.title?.ifBlank { "当前词书" } ?: "当前词书"} · 全词书 W/R",
+                                    text = "$effBookTitle · 全词书 W/R",
                                     color = if (palette.isDark) Color(0xFFE9C37E) else Color(0xFF6E4D14),
                                     fontSize = 10.5.sp,
                                     fontWeight = FontWeight.Bold,
@@ -1846,7 +2074,7 @@ fun DualTrackStudyScreen(
                                 )
                             }
 
-                            if (activeProxyResumeRemainingCount > 0) {
+                            if (effProxyResumeRemain > 0) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(5.dp)
@@ -1862,13 +2090,13 @@ fun DualTrackStudyScreen(
                                                     activePage = ReadingTabPage.W_PROXY_WORDBOOK
                                                 },
                                                 onLongClick = {
-                                                    pendingClearResumeType = "PROXY"
+                                                    if (hasLoadedSnapshot) pendingClearResumeType = "PROXY"
                                                 }
                                             )
                                             .padding(horizontal = 7.dp, vertical = 2.dp)
                                     ) {
                                         Text(
-                                            text = "上次未完 · 剩 $activeProxyResumeRemainingCount 词",
+                                            text = "上次未完 · 剩 $effProxyResumeRemain 词",
                                             color = palette.gold,
                                             fontSize = 10.5.sp,
                                             fontWeight = FontWeight.SemiBold,
@@ -1880,7 +2108,9 @@ fun DualTrackStudyScreen(
                                             .clip(RoundedCornerShape(5.dp))
                                             .background(palette.redSoft)
                                             .border(1.dp, palette.redBorder, RoundedCornerShape(5.dp))
-                                            .clickable { clearProxyResumeState() }
+                                            .clickable {
+                                                if (hasLoadedSnapshot) clearProxyResumeState()
+                                            }
                                             .padding(horizontal = 6.dp, vertical = 2.dp)
                                     ) {
                                         Text(
@@ -1895,7 +2125,7 @@ fun DualTrackStudyScreen(
                         }
 
                         Text(
-                            text = "同步听写 ${writeUnmasteredWords.size} 词 · W词通关顺序+1(满${effectiveWriteM}次进终检) · R词按阅读轨流转",
+                            text = "同步听写 $effWriteUnmastered 词 · W词通关顺序+1(满${effectiveWriteM}次进终检) · R词按阅读轨流转",
                             color = palette.inkSec,
                             fontSize = 11.5.sp,
                             style = TextStyle(fontFeatureSettings = "tnum"),
@@ -2899,6 +3129,146 @@ fun DualTrackStudyScreen(
 // ============================================================================
 // 2×2 等高紧凑卡片 & 标签组件
 // ============================================================================
+
+@Composable
+private fun ReadingHomeSkeleton(palette: ReadingHubPalette) {
+    val infinite = rememberInfiniteTransition(label = "readingHomeSkeleton")
+    val pulseAlpha by infinite.animateFloat(
+        initialValue = 0.50f,
+        targetValue = 0.92f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 850, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "skeletonPulse"
+    )
+    val blockColor = palette.subtle.copy(alpha = pulseAlpha)
+    val cardColor = palette.surface
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .navigationBarsPadding()
+            .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 92.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        // Hero 占位卡（120.dp）
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(120.dp)
+                .clip(RoundedCornerShape(18.dp))
+                .background(palette.heroBg)
+                .border(1.dp, palette.heroBorder, RoundedCornerShape(18.dp))
+                .padding(16.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(64.dp)
+                            .height(34.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(palette.heroTrack.copy(alpha = pulseAlpha))
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .width(116.dp)
+                                .height(16.dp)
+                                .clip(RoundedCornerShape(5.dp))
+                                .background(palette.heroTrack.copy(alpha = pulseAlpha))
+                        )
+                        Box(
+                            modifier = Modifier
+                                .width(148.dp)
+                                .height(12.dp)
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(palette.heroTrack.copy(alpha = pulseAlpha * 0.85f))
+                        )
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .size(46.dp)
+                        .clip(CircleShape)
+                        .background(palette.gold.copy(alpha = 0.45f * pulseAlpha))
+                )
+            }
+        }
+
+        // 2×2 卡片占位（118.dp）
+        repeat(2) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                repeat(2) {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(118.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(cardColor)
+                            .border(1.dp, palette.border, RoundedCornerShape(16.dp))
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .width(68.dp)
+                                .height(15.dp)
+                                .clip(RoundedCornerShape(5.dp))
+                                .background(blockColor)
+                        )
+                        Box(
+                            modifier = Modifier
+                                .width(84.dp)
+                                .height(13.dp)
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(blockColor)
+                        )
+                        Box(
+                            modifier = Modifier
+                                .width(52.dp)
+                                .height(26.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(blockColor)
+                        )
+                    }
+                }
+            }
+        }
+
+        // 底部 64.dp 统计条占位
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(64.dp)
+                .clip(RoundedCornerShape(16.dp))
+                .background(cardColor)
+                .border(1.dp, palette.border, RoundedCornerShape(16.dp))
+        )
+
+        // 阅读代刷卡片占位（110.dp）
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(110.dp)
+                .clip(RoundedCornerShape(18.dp))
+                .background(cardColor)
+                .border(1.dp, palette.border, RoundedCornerShape(18.dp))
+        )
+    }
+}
 
 @Composable
 private fun CompactModuleCard(

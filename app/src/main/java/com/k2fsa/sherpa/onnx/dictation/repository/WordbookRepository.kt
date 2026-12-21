@@ -35,6 +35,29 @@ class WordbookRepository(private val context: Context) {
     private val gson = Gson()
     private val mutex = Mutex()
 
+    private data class CachedWordbookWords(
+        val lastModified: Long,
+        val fileSize: Long,
+        val targetStreak: Int,
+        val words: List<WordItem>
+    )
+
+    data class DualTrackFastLoadResult(
+        val bookWords: List<WordItem>,
+        val globalReadingWords: List<WordItem>,
+        val demotedWords: List<WordItem>
+    )
+
+    private val wordsMemoryCache = java.util.concurrent.ConcurrentHashMap<String, CachedWordbookWords>()
+
+    fun invalidateWordsCache(wordbookId: String? = null) {
+        if (wordbookId.isNullOrBlank()) {
+            wordsMemoryCache.clear()
+        } else {
+            wordsMemoryCache.remove(wordbookId)
+        }
+    }
+
     private val wordbooksFile = File(context.filesDir, "wordbooks_meta.json")
     private val globalDemotedFile = File(context.filesDir, "global_demoted_reading_words.json")
     private val coversDir = File(context.filesDir, "covers").apply { mkdirs() }
@@ -180,10 +203,17 @@ class WordbookRepository(private val context: Context) {
                 listOf(defaultWordbook)
             } else {
                 _wordbooksFlow.value = list
+                val hasCurrent = list.any { it.isCurrent }
                 val current = list.firstOrNull { it.isCurrent } ?: list.first()
                 _currentWordbookFlow.value = current
-                persistWordbooksToDisk(list)
-                list
+                if (!hasCurrent) {
+                    val fixed = list.mapIndexed { idx, wb -> wb.copy(isCurrent = idx == 0) }
+                    _wordbooksFlow.value = fixed
+                    persistWordbooksToDisk(fixed)
+                    fixed
+                } else {
+                    list
+                }
             }
         }
 
@@ -686,7 +716,35 @@ class WordbookRepository(private val context: Context) {
      * 聚合「当前词书 + 其他所有现存词书（含 wb_learned_archive）+ SQLite 永久库」中的全部 R 轨词条，
      * 按 word.trim().lowercase(Locale.US) 合并去重，换书/删书后 Day 2 / Day 3 / 今日已阅 / 已标熟永不归零。
      */
+    suspend fun loadDualTrackFastData(wordbookId: String): DualTrackFastLoadResult = withContext(Dispatchers.IO) {
+        val dbEntries = runCatching { LexiconSqliteEngine.getLearnedEntries(0L) }.getOrDefault(emptyList())
+        val (bookWords, demotedWords) = mutex.withLock {
+            val bw = if (wordbookId.isNotBlank()) readWordsFromDiskUnsynced(wordbookId) else emptyList()
+            val dw = readGlobalDemotedUnsynced().filter {
+                it.studyStatus != 3 && !DualTrackQuizEngine.isInReadingDay2OrDay3(it)
+            }
+            bw to dw
+        }
+        _globalDemotedWordsFlow.value = demotedWords
+        val globalReading = getAllGlobalReadingWordsInternal(
+            prefetchedDbEntries = dbEntries,
+            prefetchedDemoted = demotedWords
+        )
+        DualTrackFastLoadResult(
+            bookWords = bookWords,
+            globalReadingWords = globalReading,
+            demotedWords = demotedWords
+        )
+    }
+
     suspend fun getAllGlobalReadingWords(): List<WordItem> = withContext(Dispatchers.IO) {
+        getAllGlobalReadingWordsInternal(prefetchedDbEntries = null, prefetchedDemoted = null)
+    }
+
+    private suspend fun getAllGlobalReadingWordsInternal(
+        prefetchedDbEntries: List<com.k2fsa.sherpa.onnx.dictation.engine.LexiconSqliteEntry>?,
+        prefetchedDemoted: List<WordItem>?
+    ): List<WordItem> = withContext(Dispatchers.IO) {
         val books = getAllWordbooks()
         val currentBook = _currentWordbookFlow.value ?: books.firstOrNull { it.isCurrent }
         val currentId = currentBook?.id
@@ -774,7 +832,8 @@ class WordbookRepository(private val context: Context) {
         }
 
         // 兜底扫一遍 SQLite 永久库：若某些已学/终检 R 词不在任何 JSON 中，自动补入全局记忆池
-        val dbEntries = runCatching { LexiconSqliteEngine.getLearnedEntries(0L) }.getOrDefault(emptyList())
+        val dbEntries = prefetchedDbEntries
+            ?: runCatching { LexiconSqliteEngine.getLearnedEntries(0L) }.getOrDefault(emptyList())
         for (entry in dbEntries) {
             val key = entry.text.trim().lowercase(Locale.US)
             if (key.isBlank()) continue
@@ -787,7 +846,7 @@ class WordbookRepository(private val context: Context) {
         }
 
         // 合并全局独立打回池中的待重学词（保持 ch_unit_0/-1/-2 标签，不混入已通关词）
-        val globalDemotedActive = mutex.withLock {
+        val globalDemotedActive = prefetchedDemoted ?: mutex.withLock {
             readGlobalDemotedUnsynced().filter {
                 it.studyStatus != 3 && !DualTrackQuizEngine.isInReadingDay2OrDay3(it)
             }
@@ -986,13 +1045,26 @@ class WordbookRepository(private val context: Context) {
 
     private fun readWordsFromDiskUnsynced(wordbookId: String): List<WordItem> {
         val file = getWordsFile(wordbookId)
-        if (!file.exists()) return emptyList()
+        if (!file.exists()) {
+            wordsMemoryCache.remove(wordbookId)
+            return emptyList()
+        }
+        val targetStreak = DisplaySettingsRepository.getTargetConsecutiveCorrect(context).coerceAtLeast(2)
+        val lastMod = file.lastModified()
+        val fileLen = file.length()
+        wordsMemoryCache[wordbookId]?.let { cached ->
+            if (cached.lastModified == lastMod &&
+                cached.fileSize == fileLen &&
+                cached.targetStreak == targetStreak
+            ) {
+                return cached.words
+            }
+        }
         return try {
             val json = file.readText()
             val type = object : TypeToken<List<WordItem>>() {}.type
             val raw = gson.fromJson<List<WordItem>>(json, type) ?: emptyList()
-            val targetStreak = DisplaySettingsRepository.getTargetConsecutiveCorrect(context).coerceAtLeast(2)
-            raw.mapIndexed { idx, it ->
+            val parsed = raw.mapIndexed { idx, it ->
                 val resolvedPos = when {
                     !it.pos.isNullOrBlank() -> it.pos
                     !it.partOfSpeech.isNullOrBlank() -> it.partOfSpeech
@@ -1088,6 +1160,13 @@ class WordbookRepository(private val context: Context) {
                     wProxyStage1Done = if (safeStudyStatus == 3 || safeStudyStatus == 2 || resolvedTrack != "WRITE") false else it.wProxyStage1Done
                 )
             }
+            wordsMemoryCache[wordbookId] = CachedWordbookWords(
+                lastModified = file.lastModified(),
+                fileSize = file.length(),
+                targetStreak = targetStreak,
+                words = parsed
+            )
+            parsed
         } catch (e: Exception) {
             android.util.Log.e("WordbookRepository", "Failed to read words_$wordbookId.json", e)
             emptyList()
@@ -2565,6 +2644,7 @@ class WordbookRepository(private val context: Context) {
         mutex.withLock {
             val list = _wordbooksFlow.value.filter { it.id != wordbookId }.toMutableList()
             getWordsFile(wordbookId).delete()
+            wordsMemoryCache.remove(wordbookId)
 
             if (shouldArchiveIntoBook) {
                 val archiveChapterId = "ch_arch_${wordbookId.take(10)}"
@@ -2712,6 +2792,7 @@ class WordbookRepository(private val context: Context) {
         val file = getWordsFile(wordbook.id)
         val normalizedWords = words.map { com.k2fsa.sherpa.onnx.dictation.engine.DatabasePosNormalizer.normalizeWordItem(it, dbLookupFallback = true) }
         file.writeText(gson.toJson(normalizedWords))
+        wordsMemoryCache.remove(wordbook.id)
         val currentList = loadWordbooksFromDisk().filter { it.id != wordbook.id }.toMutableList()
         currentList.add(wordbook)
         persistWordbooksToDisk(currentList)

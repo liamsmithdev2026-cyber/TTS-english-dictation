@@ -114,6 +114,11 @@ object DatabasePosNormalizer {
         "成语" to "phr."
     )
 
+    // 类加载期一次性预编译，避免冷启动数千词构建干扰池时重复编译 22 * N 个 Regex
+    private val CHINESE_ALIAS_REGEX_LIST: List<Pair<Regex, String>> = CHINESE_ALIAS_MAP.map { (cn, std) ->
+        Regex("""(?:^|[\s\[(（【；;\n])""" + Regex.escape(cn) + """(?:[:：\s\])）】;,；，]|$)""") to std
+    }
+
     // 匹配带点词性标记（用前瞻防止吞掉 "/" 导致 n./v. 漏掉第二个词性）或带括号的词性标记
     private val EN_DOTTED_POS_REGEX = Regex(
         """(?i)(?:^|(?<=[\s\[(（【；;、,/|&：:\n]))([a-zA-Z]{1,6}\.)(?=$|[\s\]）)】/；;,，、|&：:.\u4e00-\u9fa5(（\[【])"""
@@ -319,8 +324,7 @@ object DatabasePosNormalizer {
         val combinedText = listOf(meaningInput, defInput).filter { it.isNotBlank() }.joinToString("\n")
         if (combinedText.isNotBlank()) {
             // 2.1 检查中文别名 (例如 "名词: 气候", "动: 习惯")
-            for ((cn, std) in CHINESE_ALIAS_MAP) {
-                val pattern = Regex("""(?:^|[\s\[(（【；;\n])""" + Regex.escape(cn) + """(?:[:：\s\])）】;,；，]|$)""")
+            for ((pattern, std) in CHINESE_ALIAS_REGEX_LIST) {
                 if (pattern.containsMatchIn(combinedText)) {
                     extractedSet.add(std)
                 }

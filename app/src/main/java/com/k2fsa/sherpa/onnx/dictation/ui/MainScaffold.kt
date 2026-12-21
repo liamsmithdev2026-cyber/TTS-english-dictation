@@ -171,13 +171,14 @@ fun MainScaffold(repository: WordbookRepository) {
     LaunchedEffect(Unit) {
         NetworkAudioSettingsRepository.initialize(context)
         ExternalTtsEngineManager.preloadFast(context)
+        // 先同步创建 SQLite Helper（极轻量），消除 warmUp 启动瞬间 dbHelper == null 返回空列表的竞态
+        LexiconSqliteEngine.initialize(context)
         launch(kotlinx.coroutines.Dispatchers.IO) { repository.initialize() }
         launch(kotlinx.coroutines.Dispatchers.IO) { DictationHistoryRepository.initialize(context) }
         launch(kotlinx.coroutines.Dispatchers.IO) { ReadingMistakeRepository.initialize(context) }
         launch(kotlinx.coroutines.Dispatchers.IO) { PromptTemplatesRepository.initialize(context) }
         launch(kotlinx.coroutines.Dispatchers.IO) { OfflineDictionaryEngine.init(context) }
         launch(kotlinx.coroutines.Dispatchers.IO) { LexiconDatabaseRepository.initialize(context) }
-        launch(kotlinx.coroutines.Dispatchers.IO) { LexiconSqliteEngine.initialize(context) }
         launch(kotlinx.coroutines.Dispatchers.IO) { WordVisualRepository.initialize(context) }
         launch(kotlinx.coroutines.Dispatchers.IO) {
             com.k2fsa.sherpa.onnx.dictation.engine.TtsPlaybackCoordinator.initialize(context)
@@ -185,14 +186,25 @@ fun MainScaffold(repository: WordbookRepository) {
         }
     }
 
-    // 预热「听写」与「词书(R轨)」首页数字快照，避免首次或来回切 Tab 时从 0 跳变
+    // 预热「听写」与「词书(R轨)」首页数字快照：先走快路径出首帧，再后台错峰构建答题干扰池
     LaunchedEffect(currentWordbook?.id, currentWordbook?.totalWords, allWordbooks.size) {
         if (currentWordbook != null) {
             launch(kotlinx.coroutines.Dispatchers.IO) {
                 runCatching { WordbookHubSnapshotCache.warmUp(context, repository) }
             }
             launch(kotlinx.coroutines.Dispatchers.IO) {
-                runCatching { DualTrackStudySnapshotCache.warmUp(repository) }
+                runCatching {
+                    val fastSnap = DualTrackStudySnapshotCache.warmUpFast(repository)
+                    if (fastSnap.wordbookId.isNotBlank()) {
+                        kotlinx.coroutines.delay(250L)
+                        DualTrackStudySnapshotCache.warmUpDistractorPools(
+                            repository = repository,
+                            wordbookId = fastSnap.wordbookId,
+                            bookWords = fastSnap.allWords,
+                            globalReadingWords = fastSnap.globalReadingWords
+                        )
+                    }
+                }
             }
         }
     }
