@@ -1,0 +1,147 @@
+package com.k2fsa.sherpa.onnx.dictation.engine
+
+import com.k2fsa.sherpa.onnx.dictation.model.WordItem
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class DualTrackStage2HandoffTest {
+
+    private fun word(index: Int, track: String = DualTrackQuizEngine.TRACK_WRITE, wProxyDone: Boolean = false): WordItem {
+        return WordItem(
+            id = "id_$index",
+            word = "word_$index",
+            meaning = "释义$index",
+            trackType = track,
+            wProxyStage1Done = wProxyDone
+        )
+    }
+
+    @Test
+    fun resumedBatch30_after22PassedBeforeExitAnd8PassedAfterResume_handoffsAll30Words() {
+        val fullBatch = (1..30).map { word(it) }
+        val preExitPassed = fullBatch.take(22)
+        val resumedQueue = fullBatch.drop(22) // 仅剩 8 个词
+        val latestSnapshot = fullBatch.map { it.copy(wProxyStage1Done = true) }
+
+        val passedBatchIds = (preExitPassed + resumedQueue).map { it.id }.toSet()
+        val handoff = DualTrackQuizEngine.resolveStage2HandoffWords(
+            passedBatchIds = passedBatchIds,
+            failedBatchIds = emptySet(),
+            initialPassedWords = preExitPassed,
+            sessionQueue = resumedQueue,
+            latestSnapshot = latestSnapshot,
+            fallbackPool = fullBatch
+        )
+
+        assertEquals(30, handoff.size)
+        assertEquals((1..30).map { "id_$it" }.toSet(), handoff.map { it.id }.toSet())
+        assertTrue(handoff.all { it.wProxyStage1Done })
+    }
+
+    @Test
+    fun resumedBatch30_all8ResumedFail_stillHandoffs22PreExitPassedWords() {
+        val fullBatch = (1..30).map { word(it) }
+        val preExitPassed = fullBatch.take(22)
+        val resumedQueue = fullBatch.drop(22)
+        val failedIds = resumedQueue.map { it.id }.toSet()
+
+        val handoff = DualTrackQuizEngine.resolveStage2HandoffWords(
+            passedBatchIds = preExitPassed.map { it.id }.toSet(),
+            failedBatchIds = failedIds,
+            initialPassedWords = preExitPassed,
+            sessionQueue = resumedQueue + resumedQueue, // 错词队尾巩固后
+            latestSnapshot = fullBatch,
+            fallbackPool = fullBatch
+        )
+
+        assertEquals(22, handoff.size)
+        assertEquals((1..22).map { "id_$it" }.toSet(), handoff.map { it.id }.toSet())
+    }
+
+    @Test
+    fun resumedBatch30_withMixedFailuresBeforeAndAfterExit_excludesAllFailedAndIncludesAllCleanPassed() {
+        val fullBatch = (1..30).map { word(it, track = if (it % 2 == 0) DualTrackQuizEngine.TRACK_READ else DualTrackQuizEngine.TRACK_WRITE) }
+        // 退出前：1..20 通过，21..22 失败入队尾
+        val preExitPassed = fullBatch.subList(0, 20)
+        val preExitFailed = setOf("id_21", "id_22")
+        // 续刷队列：[23..30, 21, 22]，其中 25 失败，其余 7 个新词通过
+        val resumedQueue = fullBatch.subList(22, 30) + fullBatch.subList(20, 22) + listOf(fullBatch[24])
+        val allFailed = preExitFailed + "id_25"
+        val allPassed = preExitPassed.map { it.id }.toSet() +
+            fullBatch.subList(22, 30).map { it.id }.filter { it != "id_25" }
+
+        val handoff = DualTrackQuizEngine.resolveStage2HandoffWords(
+            passedBatchIds = allPassed,
+            failedBatchIds = allFailed,
+            initialPassedWords = preExitPassed,
+            sessionQueue = resumedQueue,
+            latestSnapshot = fullBatch,
+            fallbackPool = fullBatch
+        )
+
+        assertEquals(27, handoff.size)
+        assertTrue(handoff.none { it.id in allFailed })
+        assertEquals(allPassed, handoff.map { it.id }.toSet())
+    }
+
+    @Test
+    fun fallbackToSnapshotAndPool_whenInitialPassedWordsNotProvided() {
+        val fullBatch = (1..30).map { word(it) }
+        val resumedQueue = fullBatch.drop(22)
+
+        val handoff = DualTrackQuizEngine.resolveStage2HandoffWords(
+            passedBatchIds = fullBatch.map { it.id }.toSet(),
+            failedBatchIds = emptySet(),
+            initialPassedWords = emptyList(),
+            sessionQueue = resumedQueue,
+            latestSnapshot = fullBatch,
+            fallbackPool = fullBatch
+        )
+
+        assertEquals(30, handoff.size)
+        assertEquals((1..30).map { "id_$it" }.toSet(), handoff.map { it.id }.toSet())
+    }
+
+    @Test
+    fun inheritedMasteryRouting_rMasteredToWriteWord_routesToWriteFinalCheckOnly() {
+        val freshWriteWord = word(1, track = DualTrackQuizEngine.TRACK_WRITE)
+        val routed = DualTrackQuizEngine.applyInheritedMasteryForTrack(
+            item = freshWriteWord,
+            targetStreak = 3,
+            inheritedLastStudiedTime = 123456L
+        )
+
+        assertEquals(2, routed.studyStatus)
+        assertTrue(routed.isInFinalCheck)
+        assertTrue(routed.isInheritedMasteryCheck)
+        assertEquals(3, routed.seqCorrectStreak)
+        assertEquals(0, routed.consecutiveCorrectCount)
+        assertEquals(false, routed.stage1Done)
+        assertEquals(false, routed.stage2Done)
+        assertEquals(0, routed.finalStreak)
+        assertEquals(false, DualTrackQuizEngine.isInReadingDay2OrDay3(routed))
+        assertTrue(DualTrackQuizEngine.isWriteReadyForFinalCheck(routed, 3))
+    }
+
+    @Test
+    fun inheritedMasteryRouting_masteredToReadWord_routesToReadingDay3WithoutWriteFlags() {
+        val freshReadWord = word(2, track = DualTrackQuizEngine.TRACK_READ)
+        val routed = DualTrackQuizEngine.applyInheritedMasteryForTrack(
+            item = freshReadWord,
+            targetStreak = 3,
+            inheritedLastStudiedTime = 654321L
+        )
+
+        assertEquals(1, routed.studyStatus)
+        assertEquals(false, routed.isInFinalCheck)
+        assertEquals(false, routed.isInheritedMasteryCheck)
+        assertTrue(routed.stage1Done)
+        assertTrue(routed.stage2Done)
+        assertEquals(1, routed.finalStreak)
+        assertEquals(0L, routed.unlockAt)
+        assertTrue(DualTrackQuizEngine.isInReadingDay2OrDay3(routed))
+        assertEquals(1, DualTrackQuizEngine.getDueDay3ReadingWords(listOf(routed), nowMs = 999999L).size)
+        assertEquals(false, DualTrackQuizEngine.isWriteReadyForFinalCheck(routed, 3))
+    }
+}

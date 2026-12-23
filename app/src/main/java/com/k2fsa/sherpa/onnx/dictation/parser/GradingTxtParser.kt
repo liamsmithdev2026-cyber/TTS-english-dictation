@@ -1091,7 +1091,11 @@ object GradingTxtParser {
         // 若本轮有新晋升【已标熟】的词，同步推进其他未学词书里的同名空白词条直入【熟词终检】
         val newlyMasteredWords = updatedItems.filter { it.isNewlyPromotedToFamiliar }.map { it.word }.distinct()
         for (mw in newlyMasteredWords) {
-            repository.syncMasteredWordAcrossOtherWordbooks(wordbookId, mw)
+            repository.syncMasteredWordAcrossOtherWordbooks(
+                excludeWordbookId = wordbookId,
+                wordText = mw,
+                sourceTrack = com.k2fsa.sherpa.onnx.dictation.engine.DualTrackQuizEngine.TRACK_WRITE
+            )
         }
 
         // 真实数据埋点：新学与复习实时写入 SQLite daily_study_logs

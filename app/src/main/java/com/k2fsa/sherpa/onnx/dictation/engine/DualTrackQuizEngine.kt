@@ -358,7 +358,10 @@ object DualTrackQuizEngine {
 
     fun saveProxyCheckpoint(context: Context, checkpoint: ReadingProxyCheckpoint) {
         if (checkpoint.wordbookId.isBlank()) return
-        if (checkpoint.remainingWordIds.isEmpty() && checkpoint.nextBatchesWordIds.isEmpty()) {
+        if (checkpoint.remainingWordIds.isEmpty() &&
+            checkpoint.passedBatchIds.isEmpty() &&
+            checkpoint.nextBatchesWordIds.isEmpty()
+        ) {
             clearProxyCheckpoint(context, checkpoint.wordbookId)
             return
         }
@@ -386,7 +389,12 @@ object DualTrackQuizEngine {
             .getString(key, null) ?: return null
         return try {
             val parsed = checkpointGson.fromJson(raw, ReadingProxyCheckpoint::class.java)?.let { sanitizeCheckpoint(it) }
-            if (parsed == null || (parsed.remainingWordIds.isEmpty() && parsed.nextBatchesWordIds.isEmpty())) {
+            if (parsed == null || (
+                    parsed.remainingWordIds.isEmpty() &&
+                        parsed.passedBatchIds.isEmpty() &&
+                        parsed.nextBatchesWordIds.isEmpty()
+                    )
+            ) {
                 null
             } else {
                 parsed
@@ -407,7 +415,10 @@ object DualTrackQuizEngine {
 
     fun saveReadingCheckpoint(context: Context, checkpoint: ReadingProxyCheckpoint) {
         if (checkpoint.wordbookId.isBlank()) return
-        if (checkpoint.remainingWordIds.isEmpty() && checkpoint.nextBatchesWordIds.isEmpty()) {
+        if (checkpoint.remainingWordIds.isEmpty() &&
+            checkpoint.passedBatchIds.isEmpty() &&
+            checkpoint.nextBatchesWordIds.isEmpty()
+        ) {
             clearReadingCheckpoint(context, checkpoint.wordbookId)
             return
         }
@@ -425,13 +436,106 @@ object DualTrackQuizEngine {
             .getString(key, null) ?: return null
         return try {
             val parsed = checkpointGson.fromJson(raw, ReadingProxyCheckpoint::class.java)?.let { sanitizeCheckpoint(it) }
-            if (parsed == null || (parsed.remainingWordIds.isEmpty() && parsed.nextBatchesWordIds.isEmpty())) {
+            if (parsed == null || (
+                    parsed.remainingWordIds.isEmpty() &&
+                        parsed.passedBatchIds.isEmpty() &&
+                        parsed.nextBatchesWordIds.isEmpty()
+                    )
+            ) {
                 null
             } else {
                 parsed
             }
         } catch (_: Exception) {
             null
+        }
+    }
+
+    /**
+     * 汇总 Stage 1 整组通关并可进入 Stage 2（汉译英）的词条列表：
+     * 以整组累计 passedBatchIds（扣除 failedBatchIds）为唯一真源，
+     * 避免中途退出续刷（如 30 词先刷 22 词退出，再续刷剩余 8 词）时只过滤当前续刷 queue
+     * 而丢掉退出前已通过的 22 词、导致 Stage 2 仅剩 8 词且余下 22 词被迫滞后单独再刷。
+     */
+    fun resolveStage2HandoffWords(
+        passedBatchIds: Collection<String>,
+        failedBatchIds: Set<String>,
+        initialPassedWords: List<WordItem> = emptyList(),
+        sessionQueue: List<WordItem> = emptyList(),
+        latestSnapshot: List<WordItem> = emptyList(),
+        fallbackPool: List<WordItem> = emptyList()
+    ): List<WordItem> {
+        val cleanPassedIds = LinkedHashSet<String>()
+        for (id in passedBatchIds) {
+            if (id.isNotBlank() && id !in failedBatchIds) {
+                cleanPassedIds.add(id)
+            }
+        }
+        if (cleanPassedIds.isEmpty()) return emptyList()
+
+        val snapshotById = latestSnapshot.associateBy { it.id }
+        val snapshotByWord = latestSnapshot.associateBy { it.word.trim().lowercase(Locale.US) }
+        val initialById = initialPassedWords.associateBy { it.id }
+        val queueById = sessionQueue.associateBy { it.id }
+        val fallbackById = fallbackPool.associateBy { it.id }
+
+        val result = ArrayList<WordItem>(cleanPassedIds.size)
+        val seenIds = HashSet<String>(cleanPassedIds.size)
+        for (id in cleanPassedIds) {
+            if (!seenIds.add(id)) continue
+            val base = initialById[id]
+                ?: queueById[id]
+                ?: snapshotById[id]
+                ?: fallbackById[id]
+                ?: continue
+            val latest = snapshotById[base.id]
+                ?: snapshotByWord[base.word.trim().lowercase(Locale.US)]
+                ?: base
+            result.add(latest)
+        }
+        return result
+    }
+
+    /**
+     * 跨词书 / 跨单元熟词继承分流（严格按目标词条所属轨道分流，杜绝 R/W 轨串台）：
+     * - 目标词属于 W 听写轨：无论此前是在 R 阅读终检还是 W 熟词终检标熟，均推入 W 轨【熟词终检】做 1 遍听写验收
+     *   （绝不跳过听写直接标熟，也绝不塞入 R 阅读终检）。
+     * - 目标词属于 R 阅读轨：推入 R 轨【阅读终检 · 第三天毕业关】做 1 遍认读验收
+     *   （绝不污染 W 轨 isInFinalCheck / isInheritedMasteryCheck 标记）。
+     */
+    fun applyInheritedMasteryForTrack(
+        item: WordItem,
+        targetStreak: Int,
+        inheritedLastStudiedTime: Long = 0L,
+        inheritedSeqStreak: Int = 0
+    ): WordItem {
+        val safeTarget = targetStreak.coerceAtLeast(2)
+        return if (effectiveTrack(item) == TRACK_READ) {
+            item.copy(
+                studyStatus = 1,
+                isInFinalCheck = false,
+                isInheritedMasteryCheck = false,
+                stage1Done = true,
+                stage2Done = true,
+                finalStreak = 1,
+                unlockAt = 0L,
+                wProxyStage1Done = false,
+                lastStudiedTime = maxOf(item.lastStudiedTime, inheritedLastStudiedTime)
+            )
+        } else {
+            item.copy(
+                studyStatus = 2,
+                isInFinalCheck = true,
+                isInheritedMasteryCheck = true,
+                seqCorrectStreak = maxOf(safeTarget, inheritedSeqStreak, item.seqCorrectStreak),
+                consecutiveCorrectCount = 0,
+                stage1Done = false,
+                stage2Done = false,
+                finalStreak = 0,
+                unlockAt = 0L,
+                wProxyStage1Done = false,
+                lastStudiedTime = maxOf(item.lastStudiedTime, inheritedLastStudiedTime)
+            )
         }
     }
 
