@@ -703,7 +703,13 @@ fun MainScaffold(repository: WordbookRepository) {
             visible = showWordSearchScreen,
             enter = fadeIn(animationSpec = tween(durationMillis = 150)),
             exit = fadeOut(animationSpec = tween(durationMillis = 120)),
-            modifier = Modifier.fillMaxSize()
+            modifier = Modifier
+                .fillMaxSize()
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {}
+                )
         ) {
             WordSearchScreen(
                 repository = repository,
@@ -720,7 +726,13 @@ fun MainScaffold(repository: WordbookRepository) {
             visible = showBasicGrammarScreen,
             enter = slideInHorizontally(initialOffsetX = { it }) + fadeIn(),
             exit = slideOutHorizontally(targetOffsetX = { it }) + fadeOut(),
-            modifier = Modifier.fillMaxSize()
+            modifier = Modifier
+                .fillMaxSize()
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {}
+                )
         ) {
             BasicGrammarScreen(
                 onBack = { showBasicGrammarScreen = false }

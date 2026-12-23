@@ -1991,6 +1991,58 @@ object LexiconSqliteEngine {
         out
     }
 
+    /**
+     * 通过中文核心释义词反查离线短语库 (phrases_dictionary) 中的同义短语候选
+     */
+    suspend fun queryPhraseSynonymCandidatesByChinese(
+        chineseTokens: List<String>,
+        excludePhrase: String,
+        limit: Int = 60
+    ): List<LexiconSqliteEntry> = withContext(Dispatchers.IO) {
+        val cleanTokens = chineseTokens
+            .map { it.trim() }
+            .filter { it.length >= 2 }
+            .distinct()
+            .take(6)
+        if (cleanTokens.isEmpty()) return@withContext emptyList()
+        val db = dbHelper?.readableDatabase ?: return@withContext emptyList()
+        val excludeLower = excludePhrase.trim().lowercase(java.util.Locale.US)
+        val out = mutableListOf<LexiconSqliteEntry>()
+        val seen = HashSet<String>()
+
+        runCatching {
+            val whereParts = cleanTokens.map { "$COL_MEANING_ZH LIKE ?" }
+            val whereSql = "(${whereParts.joinToString(" OR ")})"
+            val args = cleanTokens.map { "%$it%" }.toTypedArray()
+            val commonOrder = "CASE WHEN $COL_SOURCE IN ('ecdict_core','wordbook_learned','mastered_sync','ai_grading_learned') OR $COL_STUDY_STATUS > 0 THEN 0 ELSE 1 END ASC, $COL_WORD_ERROR_COUNT DESC, LENGTH($COL_PHRASE) ASC"
+            val c = db.query(
+                TABLE_PHRASES,
+                null,
+                whereSql,
+                args,
+                null,
+                null,
+                commonOrder,
+                (limit * 2).toString()
+            )
+            while (c.moveToNext() && out.size < limit) {
+                val entry = readEntryFromCursor(c, TABLE_PHRASES)
+                val pLower = entry.text.trim().lowercase(java.util.Locale.US)
+                if (pLower.length >= 3 &&
+                    pLower != excludeLower &&
+                    entry.meaningZh.isNotBlank() &&
+                    seen.add(pLower)
+                ) {
+                    out.add(entry)
+                }
+            }
+            c.close()
+        }.onFailure { e ->
+            Log.w(TAG, "queryPhraseSynonymCandidatesByChinese failed for '$excludePhrase': ${e.message}")
+        }
+        out
+    }
+
     private val PURE_LOWER_COMMON_WORD = Regex("^[a-z]{3,16}$")
 
     /**

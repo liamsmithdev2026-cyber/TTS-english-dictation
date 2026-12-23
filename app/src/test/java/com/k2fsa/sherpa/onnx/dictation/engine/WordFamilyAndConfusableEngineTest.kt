@@ -153,4 +153,27 @@ class WordFamilyAndConfusableEngineTest {
         assertFalse("Inflection tending should be excluded", "tending" in words)
         assertFalse("Unrelated dist=2 prefix=2 word team should be excluded", "team" in words)
     }
+
+    @Test
+    fun tokenizePhraseForPeek_extractsLookupableWordsAndSkipsPlaceholders() {
+        val tokens = WordFamilyAndConfusableEngine.tokenizePhraseForPeek("as never before")
+        assertEquals(3, tokens.size)
+        assertEquals(listOf("as", "never", "before"), tokens.map { it.lookupWord })
+        assertTrue(tokens.all { it.isLookupable })
+
+        val withPlaceholder = WordFamilyAndConfusableEngine.tokenizePhraseForPeek("make up one's mind, sb.")
+        assertEquals(listOf("make", "up", "one", "mind", ""), withPlaceholder.map { it.lookupWord })
+        assertEquals(listOf(true, true, true, true, false), withPlaceholder.map { it.isLookupable })
+    }
+
+    @Test
+    fun curatedPhraseSynonyms_coversAsNeverBeforeAndHighFrequencyPhrases() {
+        val syns = WordFamilyAndConfusableEngine.getCuratedPhraseSynonymsFor("as never before")
+        assertTrue("like never before" in syns)
+        assertTrue("unprecedentedly" in syns)
+
+        val accountSyns = WordFamilyAndConfusableEngine.getCuratedPhraseSynonymsFor("take into account")
+        assertTrue("consider" in accountSyns)
+        assertTrue("take into consideration" in accountSyns)
+    }
 }

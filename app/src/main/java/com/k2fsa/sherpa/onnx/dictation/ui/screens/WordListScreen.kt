@@ -103,7 +103,11 @@ import androidx.compose.ui.window.PopupProperties
 import com.k2fsa.sherpa.onnx.dictation.engine.DatabasePosNormalizer
 import com.k2fsa.sherpa.onnx.dictation.engine.DictionaryAudioFallback
 import com.k2fsa.sherpa.onnx.dictation.engine.DualTrackQuizEngine
+import com.k2fsa.sherpa.onnx.dictation.engine.QuickWordPeekResult
 import com.k2fsa.sherpa.onnx.dictation.engine.SherpaTtsEngineManager
+import com.k2fsa.sherpa.onnx.dictation.engine.WordFamilyAndConfusableEngine
+import com.k2fsa.sherpa.onnx.dictation.ui.components.PhraseInteractiveWordFlow
+import com.k2fsa.sherpa.onnx.dictation.ui.components.QuickWordPeekBubble
 import com.k2fsa.sherpa.onnx.dictation.model.ChapterInfo
 import com.k2fsa.sherpa.onnx.dictation.model.DictationConfig
 import com.k2fsa.sherpa.onnx.dictation.model.DisplaySettingsRepository
@@ -889,6 +893,13 @@ fun WordListScreen(
                 hasScrolledToInitialAnchor = true
             }
         }
+    }
+
+    var activePeekRowWordId by remember { mutableStateOf<String?>(null) }
+    var activePeekResult by remember { mutableStateOf<QuickWordPeekResult?>(null) }
+    var activePeekTick by remember { mutableStateOf(0L) }
+    val allWordsByLower = remember(allWords) {
+        allWords.associateBy { it.word.trim().lowercase(Locale.US) }
     }
 
     val isProxyQuizAction = isReadingProxyMode && onStartReadingProxyQuiz != null
@@ -1680,10 +1691,30 @@ fun WordListScreen(
                                 onDoubleClick = onOpenWordDictionary?.let { openDict ->
                                     {
                                         expandedVisualWordId = null
+                                        activePeekRowWordId = null
+                                        activePeekResult = null
                                         currentPlayJob?.cancel()
                                         SherpaTtsEngineManager.stopPlayback()
                                         playingWordId = null
                                         openDict(wordItem.word.trim())
+                                    }
+                                },
+                                activePhrasePeek = if (activePeekRowWordId == wordItem.id) activePeekResult else null,
+                                activePhrasePeekTick = activePeekTick,
+                                onPhraseWordLongPress = { tokenWord ->
+                                    scope.launch {
+                                        activePeekResult = WordFamilyAndConfusableEngine.quickLookupWordPeek(
+                                            wordRaw = tokenWord,
+                                            activeByLower = allWordsByLower
+                                        )
+                                        activePeekRowWordId = wordItem.id
+                                        activePeekTick += 1L
+                                    }
+                                },
+                                onDismissPhrasePeek = {
+                                    if (activePeekRowWordId == wordItem.id) {
+                                        activePeekRowWordId = null
+                                        activePeekResult = null
                                     }
                                 },
                                 showAnchorStripe = false,
@@ -3186,6 +3217,10 @@ private fun MinimalDictionaryRow(
     onSpeakerClick: () -> Unit,
     onLongClick: () -> Unit,
     onDoubleClick: (() -> Unit)? = null,
+    activePhrasePeek: QuickWordPeekResult? = null,
+    activePhrasePeekTick: Long = 0L,
+    onPhraseWordLongPress: ((String) -> Unit)? = null,
+    onDismissPhrasePeek: (() -> Unit)? = null,
     showAnchorStripe: Boolean = true,
     showDivider: Boolean = true
 ) {
@@ -3245,17 +3280,40 @@ private fun MinimalDictionaryRow(
             verticalArrangement = Arrangement.spacedBy(5.dp)
         ) {
             // Line 1: 词目 + 音标 + 微小单元标签 + 条件错题微章 (零「已听」字样)
+            val isPhraseEntry = wordText.contains(" ") && onPhraseWordLongPress != null
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                Text(
-                    text = wordText,
-                    color = if (isPlaying) palette.gold else palette.inkPrimary,
-                    fontSize = 17.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    lineHeight = 22.sp
-                )
+                if (isPhraseEntry) {
+                    PhraseInteractiveWordFlow(
+                        phrase = wordText,
+                        textColor = if (isPlaying) palette.gold else palette.inkPrimary,
+                        fontSize = 17.sp,
+                        lineHeight = 22.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        activePeekWordLower = activePhrasePeek?.displayWord?.lowercase(Locale.US),
+                        highlightBg = palette.goldTint,
+                        highlightTextColor = palette.gold,
+                        wordSpacing = 5.dp,
+                        lineSpacing = 2.dp,
+                        onTokenClick = { onRowClick() },
+                        onTokenLongPress = { token ->
+                            if (token.lookupWord.isNotBlank()) {
+                                onPhraseWordLongPress?.invoke(token.lookupWord)
+                            }
+                        },
+                        onTokenDoubleClick = onDoubleClick?.let { dbl -> { dbl() } }
+                    )
+                } else {
+                    Text(
+                        text = wordText,
+                        color = if (isPlaying) palette.gold else palette.inkPrimary,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        lineHeight = 22.sp
+                    )
+                }
                 if (phoneticText.isNotBlank()) {
                     val formattedIpa = if (phoneticText.startsWith("[") && phoneticText.endsWith("]")) {
                         phoneticText
@@ -3321,6 +3379,19 @@ private fun MinimalDictionaryRow(
                         )
                     }
                 }
+            }
+
+            if (isPhraseEntry) {
+                QuickWordPeekBubble(
+                    peek = activePhrasePeek,
+                    peekTick = activePhrasePeekTick,
+                    hintText = if (onDoubleClick != null) "双击短语看详情 ›" else "",
+                    onDismiss = { onDismissPhrasePeek?.invoke() },
+                    onBubbleActionClick = {
+                        onDismissPhrasePeek?.invoke()
+                        onDoubleClick?.invoke()
+                    }
+                )
             }
 
             // Line 2: 5 色克制词性胶囊 + 释义 (或纯净默写模式偷看条)

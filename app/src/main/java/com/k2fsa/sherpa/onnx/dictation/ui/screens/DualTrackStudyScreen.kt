@@ -96,9 +96,13 @@ import com.k2fsa.sherpa.onnx.dictation.engine.DistractorSessionTracker
 import com.k2fsa.sherpa.onnx.dictation.engine.DualTrackQuestion
 import com.k2fsa.sherpa.onnx.dictation.engine.DualTrackQuizEngine
 import com.k2fsa.sherpa.onnx.dictation.engine.FocusLockManager
+import com.k2fsa.sherpa.onnx.dictation.engine.QuickWordPeekResult
 import com.k2fsa.sherpa.onnx.dictation.engine.QuizDistractorPools
 import com.k2fsa.sherpa.onnx.dictation.engine.ReadingProxyCheckpoint
 import com.k2fsa.sherpa.onnx.dictation.engine.SherpaTtsEngineManager
+import com.k2fsa.sherpa.onnx.dictation.engine.WordFamilyAndConfusableEngine
+import com.k2fsa.sherpa.onnx.dictation.ui.components.PhraseInteractiveWordFlow
+import com.k2fsa.sherpa.onnx.dictation.ui.components.QuickWordPeekBubble
 import com.k2fsa.sherpa.onnx.dictation.model.ChapterInfo
 import com.k2fsa.sherpa.onnx.dictation.model.DictationConfig
 import com.k2fsa.sherpa.onnx.dictation.model.DisplaySettingsRepository
@@ -8022,6 +8026,10 @@ private fun RealWordInspectCard(
     }
     val posText = norm.pos.ifBlank { item.pos.ifBlank { item.partOfSpeech } }.trim()
     val cnText = norm.meaning.ifBlank { item.meaning }.trim()
+    val cardScope = rememberCoroutineScope()
+    var cardWordPeek by remember(item.id) { mutableStateOf<QuickWordPeekResult?>(null) }
+    var cardWordPeekTick by remember(item.id) { mutableLongStateOf(0L) }
+    val isPhraseCard = item.word.trim().contains(" ")
 
     Row(
         modifier = Modifier
@@ -8081,12 +8089,43 @@ private fun RealWordInspectCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Text(
-                    text = highlightedWord,
-                    color = baseWordColor,
-                    fontSize = 16.5.sp,
-                    fontWeight = if (hasConfusableDiff) FontWeight.SemiBold else FontWeight.Bold
-                )
+                if (isPhraseCard && !hasConfusableDiff) {
+                    PhraseInteractiveWordFlow(
+                        phrase = item.word.trim(),
+                        textColor = baseWordColor,
+                        fontSize = 16.5.sp,
+                        lineHeight = 22.sp,
+                        fontWeight = FontWeight.Bold,
+                        activePeekWordLower = cardWordPeek?.displayWord?.lowercase(Locale.US),
+                        highlightBg = palette.goldSoft,
+                        highlightTextColor = palette.gold,
+                        wordSpacing = 5.dp,
+                        lineSpacing = 2.dp,
+                        onTokenClick = { onSpeak(item) },
+                        onTokenLongPress = { token ->
+                            if (token.lookupWord.isNotBlank()) {
+                                cardScope.launch {
+                                    cardWordPeek = WordFamilyAndConfusableEngine.quickLookupWordPeek(token.lookupWord)
+                                    cardWordPeekTick += 1L
+                                }
+                            }
+                        },
+                        onTokenDoubleClick = onInspectDictionary?.let { openDict ->
+                            {
+                                cardWordPeek = null
+                                val clean = item.word.trim()
+                                if (clean.isNotEmpty()) openDict(clean)
+                            }
+                        }
+                    )
+                } else {
+                    Text(
+                        text = highlightedWord,
+                        color = baseWordColor,
+                        fontSize = 16.5.sp,
+                        fontWeight = if (hasConfusableDiff) FontWeight.SemiBold else FontWeight.Bold
+                    )
+                }
                 if (item.phonetic.isNotBlank()) {
                     Text(
                         text = item.phonetic.trim(),
@@ -8095,6 +8134,19 @@ private fun RealWordInspectCard(
                         fontFamily = FontFamily.Monospace
                     )
                 }
+            }
+            if (isPhraseCard) {
+                QuickWordPeekBubble(
+                    peek = cardWordPeek,
+                    peekTick = cardWordPeekTick,
+                    hintText = if (onInspectDictionary != null) "双击短语看详情 ›" else "",
+                    onDismiss = { cardWordPeek = null },
+                    onBubbleActionClick = {
+                        cardWordPeek = null
+                        val clean = item.word.trim()
+                        if (clean.isNotEmpty()) onInspectDictionary?.invoke(clean)
+                    }
+                )
             }
             if (posText.isNotBlank() || cnText.isNotBlank()) {
                 Row(

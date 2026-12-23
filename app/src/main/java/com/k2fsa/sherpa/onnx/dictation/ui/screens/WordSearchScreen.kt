@@ -31,6 +31,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -93,6 +94,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -159,6 +161,7 @@ import com.k2fsa.sherpa.onnx.dictation.engine.CommonPhraseItem
 import com.k2fsa.sherpa.onnx.dictation.engine.ConfusableWordItem
 import com.k2fsa.sherpa.onnx.dictation.engine.IrregularVerbInfo
 import com.k2fsa.sherpa.onnx.dictation.engine.LexiconSqliteEngine
+import com.k2fsa.sherpa.onnx.dictation.engine.QuickWordPeekResult
 import com.k2fsa.sherpa.onnx.dictation.engine.SherpaTtsEngineManager
 import com.k2fsa.sherpa.onnx.dictation.engine.SynonymWordItem
 import com.k2fsa.sherpa.onnx.dictation.engine.VisualImageCodec
@@ -171,6 +174,8 @@ import com.k2fsa.sherpa.onnx.dictation.model.WordItem
 import com.k2fsa.sherpa.onnx.dictation.repository.WordVisualEntry
 import com.k2fsa.sherpa.onnx.dictation.repository.WordVisualRepository
 import com.k2fsa.sherpa.onnx.dictation.repository.WordbookRepository
+import com.k2fsa.sherpa.onnx.dictation.ui.components.PhraseInteractiveWordFlow
+import com.k2fsa.sherpa.onnx.dictation.ui.components.QuickWordPeekBubble
 import com.k2fsa.sherpa.onnx.dictation.ui.theme.LocalAppColors
 import com.k2fsa.sherpa.onnx.dictation.util.SafePickImageContract
 import kotlinx.coroutines.Dispatchers
@@ -680,10 +685,25 @@ fun WordSearchScreen(
         }
     }
 
+    var phraseWordPeek by remember { mutableStateOf<QuickWordPeekResult?>(null) }
+    var phraseWordPeekTick by remember { mutableLongStateOf(0L) }
+    val activeWordsByLower = remember(activeWords) {
+        activeWords.associateBy { it.word.trim().lowercase(Locale.US) }
+    }
+
+    LaunchedEffect(activePage?.entryId) {
+        phraseWordPeek = null
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(palette.pageBg)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = { phraseWordPeek = null }
+            )
             .statusBarsPadding()
     ) {
         // 1. 顶部搜索栏（仅主动搜索态展示；从词表双击单词直达时彻底隐藏，使用系统返回手势/键回词表）
@@ -1036,20 +1056,59 @@ fun WordSearchScreen(
                                     bottom = 0.dp
                                 )
                             ) {
+                                val isPhraseHeader = currentDetail.word.trim().contains(" ")
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
-                                    Text(
-                                        text = currentDetail.word,
-                                        color = palette.ink,
-                                        fontSize = 30.sp,
-                                        lineHeight = 36.sp,
-                                        fontFamily = FontFamily.Serif,
-                                        fontWeight = FontWeight.Bold,
-                                        modifier = Modifier.weight(1f)
-                                    )
+                                    if (isPhraseHeader) {
+                                        PhraseInteractiveWordFlow(
+                                            phrase = currentDetail.word,
+                                            textColor = palette.ink,
+                                            fontSize = 28.sp,
+                                            lineHeight = 35.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            fontFamily = FontFamily.Serif,
+                                            activePeekWordLower = phraseWordPeek?.displayWord?.lowercase(Locale.US),
+                                            highlightBg = palette.goldSoft,
+                                            highlightTextColor = palette.gold,
+                                            wordSpacing = 7.dp,
+                                            lineSpacing = 3.dp,
+                                            modifier = Modifier.weight(1f),
+                                            onTokenClick = { token ->
+                                                phraseWordPeek = null
+                                                if (token.lookupWord.isNotBlank()) speakWord(token.lookupWord)
+                                            },
+                                            onTokenLongPress = { token ->
+                                                if (token.lookupWord.isNotBlank()) {
+                                                    scope.launch {
+                                                        phraseWordPeek = WordFamilyAndConfusableEngine.quickLookupWordPeek(
+                                                            wordRaw = token.lookupWord,
+                                                            activeByLower = activeWordsByLower
+                                                        )
+                                                        phraseWordPeekTick += 1L
+                                                    }
+                                                }
+                                            },
+                                            onTokenDoubleClick = { token ->
+                                                if (token.lookupWord.isNotBlank()) {
+                                                    phraseWordPeek = null
+                                                    selectAndOpenWord(token.lookupWord, autoSpeak = true, recordHistory = true)
+                                                }
+                                            }
+                                        )
+                                    } else {
+                                        Text(
+                                            text = currentDetail.word,
+                                            color = palette.ink,
+                                            fontSize = 30.sp,
+                                            lineHeight = 36.sp,
+                                            fontFamily = FontFamily.Serif,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
                                     Spacer(modifier = Modifier.width(10.dp))
                                     val isHeadSpeaking = playingWordKey == currentDetail.word.lowercase(Locale.US)
                                     Row(
@@ -1077,6 +1136,27 @@ fun WordSearchScreen(
                                             fontWeight = FontWeight.SemiBold
                                         )
                                     }
+                                }
+
+                                if (isPhraseHeader) {
+                                    Text(
+                                        text = "长按短语内单词看释义 · 双击单词查详情",
+                                        color = palette.inkMuted,
+                                        fontSize = 11.sp
+                                    )
+                                    QuickWordPeekBubble(
+                                        peek = phraseWordPeek,
+                                        peekTick = phraseWordPeekTick,
+                                        hintText = "点此或双击查详 ›",
+                                        onDismiss = { phraseWordPeek = null },
+                                        onBubbleActionClick = {
+                                            val target = phraseWordPeek?.queryWord?.ifBlank { phraseWordPeek?.displayWord.orEmpty() }.orEmpty()
+                                            phraseWordPeek = null
+                                            if (target.isNotBlank()) {
+                                                selectAndOpenWord(target, autoSpeak = true, recordHistory = true)
+                                            }
+                                        }
+                                    )
                                 }
 
                                 val irregularVerb = currentDetail.irregularVerb
@@ -1156,7 +1236,8 @@ fun WordSearchScreen(
                                 currentPage = pagePagerState.currentPage,
                                 hasVisual = pageSnap.visualEntry != null,
                                 phraseCount = currentDetail.commonPhrases.size,
-                                relatedCount = currentDetail.confusables.size + currentDetail.synonyms.size,
+                                confusableCount = currentDetail.confusables.size,
+                                synonymCount = currentDetail.synonyms.size,
                                 palette = palette,
                                 onSelectTab = { targetPage ->
                                     scope.launch { pagePagerState.animateScrollToPage(targetPage) }
@@ -2774,10 +2855,12 @@ private fun WordDetailPagerTabBar(
     currentPage: Int,
     hasVisual: Boolean,
     phraseCount: Int,
-    relatedCount: Int,
+    confusableCount: Int,
+    synonymCount: Int,
     palette: WordSearchPalette,
     onSelectTab: (Int) -> Unit
 ) {
+    val relatedCount = confusableCount + synonymCount
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
@@ -2791,7 +2874,11 @@ private fun WordDetailPagerTabBar(
                     WordDetailTabType.VISUAL -> "图解"
                     WordDetailTabType.FAMILY -> "家族树"
                     WordDetailTabType.PHRASES -> "短语 $phraseCount"
-                    WordDetailTabType.RELATED -> "形近·同义 $relatedCount"
+                    WordDetailTabType.RELATED -> when {
+                        confusableCount > 0 && synonymCount > 0 -> "形近·同义 $relatedCount"
+                        synonymCount > 0 -> "同义 $synonymCount"
+                        else -> "形近 $confusableCount"
+                    }
                 }
                 Column(
                     modifier = Modifier

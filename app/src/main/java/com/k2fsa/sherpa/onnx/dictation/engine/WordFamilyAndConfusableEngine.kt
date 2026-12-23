@@ -88,6 +88,21 @@ data class SynonymWordItem(
     val senseGroup: String = ""     // AI 精校按中文义项分组标题（如 "春天" / "弹簧"）
 )
 
+data class PhraseWordToken(
+    val displayText: String,
+    val lookupWord: String,         // 清洗标点后的纯英文词（空串表示纯标点/占位符不可点查）
+    val isLookupable: Boolean
+)
+
+data class QuickWordPeekResult(
+    val displayWord: String,
+    val queryWord: String,
+    val phonetic: String,
+    val pos: String,
+    val meaning: String,
+    val found: Boolean
+)
+
 data class WordDictionaryDetail(
     val word: String,
     val phonetic: String,
@@ -425,6 +440,167 @@ object WordFamilyAndConfusableEngine {
             }
         }
         map
+    }
+
+    private val CURATED_PHRASE_SYNONYM_GROUPS: List<List<String>> = listOf(
+        listOf("as never before", "like never before", "unprecedentedly", "unprecedented"),
+        listOf("take into account", "take into consideration", "consider", "allow for", "factor in"),
+        listOf("give rise to", "lead to", "result in", "bring about", "cause", "trigger"),
+        listOf("in terms of", "with respect to", "regarding", "concerning", "as for"),
+        listOf("in accordance with", "in line with", "conform to", "comply with", "follow"),
+        listOf("on account of", "because of", "due to", "owing to", "as a result of"),
+        listOf("in addition to", "apart from", "besides", "as well as", "on top of"),
+        listOf("carry out", "implement", "execute", "conduct", "perform"),
+        listOf("deal with", "cope with", "handle", "tackle", "address"),
+        listOf("make up for", "compensate for", "offset", "counterbalance"),
+        listOf("result from", "stem from", "arise from", "originate from"),
+        listOf("come up with", "put forward", "propose", "devise"),
+        listOf("get rid of", "eliminate", "remove", "do away with", "discard"),
+        listOf("in spite of", "despite", "regardless of", "notwithstanding"),
+        listOf("at the expense of", "at the cost of", "at the sacrifice of"),
+        listOf("be aware of", "be conscious of", "realize", "recognize"),
+        listOf("be composed of", "consist of", "be made up of", "comprise"),
+        listOf("in favor of", "in support of", "approve of", "endorse", "back"),
+        listOf("in contrast to", "compared with", "as opposed to", "unlike"),
+        listOf("for the sake of", "for the purpose of", "in order to"),
+        listOf("by means of", "through", "via", "by way of"),
+        listOf("in advance", "ahead of time", "beforehand", "previously"),
+        listOf("at random", "randomly", "arbitrarily", "haphazardly"),
+        listOf("in particular", "especially", "specifically", "particularly"),
+        listOf("in general", "generally", "on the whole", "by and large"),
+        listOf("as a result", "consequently", "therefore", "thus", "hence"),
+        listOf("sooner or later", "eventually", "ultimately", "in the long run"),
+        listOf("at once", "immediately", "right away", "instantly", "promptly"),
+        listOf("all of a sudden", "suddenly", "abruptly", "unexpectedly"),
+        listOf("little by little", "gradually", "step by step", "bit by bit"),
+        listOf("on the contrary", "conversely", "by contrast", "in contrast"),
+        listOf("in brief", "in short", "briefly", "in a word", "to sum up"),
+        listOf("out of date", "outdated", "obsolete", "old-fashioned"),
+        listOf("up to date", "modern", "current", "cutting-edge"),
+        listOf("in vain", "fruitlessly", "to no avail", "unsuccessfully"),
+        listOf("take advantage of", "make use of", "utilize", "exploit", "leverage"),
+        listOf("pay attention to", "focus on", "concentrate on", "attend to"),
+        listOf("rely on", "depend on", "count on", "bank on"),
+        listOf("break out", "erupt", "flare up", "burst out"),
+        listOf("put off", "postpone", "delay", "defer", "suspend"),
+        listOf("turn down", "reject", "refuse", "decline", "dismiss"),
+        listOf("figure out", "work out", "solve", "understand", "fathom"),
+        listOf("point out", "indicate", "highlight", "specify"),
+        listOf("look forward to", "anticipate", "expect", "await"),
+        listOf("be bound to", "be certain to", "inevitably", "surely"),
+        listOf("prior to", "before", "previous to", "ahead of"),
+        listOf("as long as", "provided that", "on condition that"),
+        listOf("even though", "although", "though", "albeit"),
+        listOf("a great deal of", "a large amount of", "plenty of", "abundant"),
+        listOf("in charge of", "responsible for", "in command of", "oversee"),
+        listOf("bear in mind", "keep in mind", "remember", "commit to memory"),
+        listOf("break down", "collapse", "fail", "decompose", "analyze"),
+        listOf("cut down on", "reduce", "curtail", "slash", "trim"),
+        listOf("come across", "encounter", "run into", "stumble upon"),
+        listOf("call off", "cancel", "abort", "scrap"),
+        listOf("account for", "explain", "justify", "make up", "constitute"),
+        listOf("be concerned with", "relate to", "involve", "deal with"),
+        listOf("on a regular basis", "regularly", "routinely", "periodically"),
+        listOf("at ease", "relaxed", "comfortable", "unworried"),
+        listOf("by chance", "by accident", "accidentally", "coincidentally"),
+        listOf("on purpose", "deliberately", "intentionally", "purposely")
+    )
+
+    private val CURATED_PHRASE_SYNONYM_INDEX: Map<String, Set<String>> by lazy {
+        val map = HashMap<String, LinkedHashSet<String>>()
+        for (group in CURATED_PHRASE_SYNONYM_GROUPS) {
+            val clean = group.map { it.trim().lowercase(Locale.US) }.filter { it.length >= 2 }.distinct()
+            for (item in clean) {
+                val bucket = map.getOrPut(item) { LinkedHashSet() }
+                for (other in clean) {
+                    if (other != item) bucket.add(other)
+                }
+            }
+        }
+        map
+    }
+
+    private val PHRASE_NON_LOOKUP_PLACEHOLDERS = setOf("sb", "sth", "etc")
+
+    /**
+     * 将短语拆分为可交互词元列表（保留原标点展示，同时提取清洗后的查询词，供长按气泡释义与双击查详）
+     */
+    fun tokenizePhraseForPeek(phrase: String): List<PhraseWordToken> {
+        val rawTokens = phrase.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+        return rawTokens.map { raw ->
+            val stripped = raw
+                .trim { ch -> ch !in 'a'..'z' && ch !in 'A'..'Z' && ch != '\'' && ch != '-' }
+                .replace(Regex("(?i)'s$"), "")
+                .trim('\'', '-')
+            val lower = stripped.lowercase(Locale.US)
+            val isWord = lower.length >= 2 &&
+                lower !in PHRASE_NON_LOOKUP_PLACEHOLDERS &&
+                lower.any { it in 'a'..'z' }
+            PhraseWordToken(
+                displayText = raw,
+                lookupWord = if (isWord) stripped else "",
+                isLookupable = isWord
+            )
+        }
+    }
+
+    /**
+     * 离线瞬时单点查词（供短语内长按任意单词弹释义气泡使用，含不规则动词与常见曲折词形还原）
+     */
+    suspend fun quickLookupWordPeek(
+        wordRaw: String,
+        activeByLower: Map<String, WordItem> = emptyMap()
+    ): QuickWordPeekResult = withContext(Dispatchers.IO) {
+        val clean = wordRaw.trim()
+            .trim { ch -> ch !in 'a'..'z' && ch !in 'A'..'Z' && ch != '\'' && ch != '-' }
+            .replace(Regex("(?i)'s$"), "")
+            .trim('\'', '-')
+        val lower = clean.lowercase(Locale.US)
+        if (lower.isEmpty()) {
+            return@withContext QuickWordPeekResult(wordRaw.trim(), "", "", "", "无法识别词条", false)
+        }
+
+        val probes = LinkedHashSet<String>()
+        probes.add(lower)
+        IrregularVerbCatalog.lookup(lower)?.base?.lowercase(Locale.US)?.let { probes.add(it) }
+        if (lower.endsWith("ies") && lower.length > 4) probes.add(lower.dropLast(3) + "y")
+        if (lower.endsWith("ied") && lower.length > 4) probes.add(lower.dropLast(3) + "y")
+        if (lower.endsWith("es") && lower.length > 3) probes.add(lower.dropLast(2))
+        if (lower.endsWith("s") && lower.length > 3 && !lower.endsWith("ss")) probes.add(lower.dropLast(1))
+        if (lower.endsWith("ed") && lower.length > 4) {
+            probes.add(lower.dropLast(2))
+            probes.add(lower.dropLast(1))
+        }
+        if (lower.endsWith("ing") && lower.length > 5) {
+            val stem = lower.dropLast(3)
+            probes.add(stem)
+            probes.add(stem + "e")
+            if (stem.length >= 3 && stem[stem.length - 1] == stem[stem.length - 2]) {
+                probes.add(stem.dropLast(1))
+            }
+        }
+
+        for (probe in probes) {
+            lookupCandidateMeta(probe, activeByLower)?.let { meta ->
+                return@withContext QuickWordPeekResult(
+                    displayWord = clean,
+                    queryWord = meta.word.ifBlank { probe },
+                    phonetic = formatSlashPhonetic(meta.phonetic),
+                    pos = meta.pos,
+                    meaning = meta.meaning,
+                    found = true
+                )
+            }
+        }
+
+        QuickWordPeekResult(
+            displayWord = clean,
+            queryWord = clean,
+            phonetic = "",
+            pos = "",
+            meaning = "本地词库暂未收录，双击可完整检索",
+            found = false
+        )
     }
 
     private val SYNONYM_CHINESE_STOPWORDS = setOf(
@@ -1269,6 +1445,15 @@ object WordFamilyAndConfusableEngine {
                 targetSegments = segments,
                 targetRawMeaning = rawMeaning.ifBlank { sqlEntry?.rawDefinition.orEmpty() },
                 excludedKeys = familyExcludedKeys,
+                activeBookTitle = activeBookTitle,
+                activeWords = activeWords,
+                activeByLower = activeByLower,
+                unitCodeResolver = { unitCodeOf(it) }
+            )
+            targetLower.contains(" ") && targetLower.length >= 3 -> findPhraseSynonyms(
+                targetPhrase = displayWord,
+                targetSegments = segments,
+                targetRawMeaning = rawMeaning.ifBlank { sqlEntry?.rawDefinition.orEmpty() },
                 activeBookTitle = activeBookTitle,
                 activeWords = activeWords,
                 activeByLower = activeByLower,
@@ -2668,6 +2853,207 @@ object WordFamilyAndConfusableEngine {
                     sc.reverseAiSense.isNotBlank() -> "义项：${sc.reverseAiSense}"
                     sc.sharedGlosses.isNotEmpty() -> "同义：${sc.sharedGlosses.take(2).joinToString(" / ")}"
                     sc.fromCurated -> "核心近义词"
+                    else -> ""
+                }
+                SynonymWordItem(
+                    word = sc.meta.word,
+                    pos = sc.meta.pos,
+                    meaning = sc.meta.meaning,
+                    phonetic = formatSlashPhonetic(sc.meta.phonetic),
+                    sharedGloss = sharedText,
+                    inUserWordbook = activeItem != null,
+                    wordbookTitle = if (activeItem != null) activeBookTitle else "",
+                    unitCode = uCode,
+                    senseGroup = sc.reverseAiSense
+                )
+            }
+    }
+
+    /**
+     * 短语同义表达召回（支持短语 <-> 短语 与 短语 <-> 同义单词）：
+     * 层 0：反向复用 AI 精校同义词组；
+     * 层 1：内置四六级/雅思高频同义短语簇（如 as never before <-> like never before / unprecedentedly）；
+     * 层 2：当前词书内共享中文核心义项的短语与单词；
+     * 层 3：离线 SQLite phrases_dictionary + words_dictionary 按中文核心义反查（优先常见大纲词）。
+     */
+    internal fun getCuratedPhraseSynonymsFor(phraseRaw: String): Set<String> {
+        val key = phraseRaw.trim().lowercase(Locale.US).replace(Regex("\\s+"), " ")
+        return CURATED_PHRASE_SYNONYM_INDEX[key].orEmpty()
+    }
+
+    private suspend fun findPhraseSynonyms(
+        targetPhrase: String,
+        targetSegments: List<DatabasePosNormalizer.PosMeaningSegment>,
+        targetRawMeaning: String,
+        activeBookTitle: String,
+        activeWords: List<WordItem>,
+        activeByLower: Map<String, WordItem>,
+        unitCodeResolver: (WordItem?) -> String
+    ): List<SynonymWordItem> {
+        val targetLower = targetPhrase.trim().lowercase(Locale.US).replace(Regex("\\s+"), " ")
+        if (targetLower.length < 3 || !targetLower.contains(" ")) return emptyList()
+
+        val targetGlosses = extractChineseCoreGlosses(targetRawMeaning, targetSegments)
+        val targetGlossSet = targetGlosses.toSet()
+
+        data class RawPhraseSyn(
+            val keyLower: String,
+            var fromReverseAi: Boolean = false,
+            var reverseAiSense: String = "",
+            var fromCurated: Boolean = false,
+            var fromWordbook: Boolean = false,
+            var sqlEntry: LexiconSqliteEntry? = null
+        )
+
+        val candMap = LinkedHashMap<String, RawPhraseSyn>()
+
+        fun isExcluded(keyLower: String): Boolean {
+            if (keyLower.length < 2 || keyLower == targetLower) return true
+            if (keyLower.any { it !in 'a'..'z' && it != ' ' && it != '-' && it != '\'' && it != '.' }) return true
+            return false
+        }
+
+        // 层 0：反向复用其他词条已导入的 AI 精校同义词组
+        LexiconSqliteEngine.findReverseAiSynonymsSync(targetLower, limit = 8).forEach { (sense, peers) ->
+            for (peer in peers) {
+                val pl = peer.trim().lowercase(Locale.US).replace(Regex("\\s+"), " ")
+                if (!isExcluded(pl)) {
+                    val h = candMap.getOrPut(pl) { RawPhraseSyn(pl) }
+                    h.fromReverseAi = true
+                    if (h.reverseAiSense.isBlank()) h.reverseAiSense = sense
+                }
+            }
+        }
+
+        // 层 1：内置高频同义短语/单词对照簇
+        getCuratedPhraseSynonymsFor(targetLower).forEach { synKey ->
+            if (!isExcluded(synKey)) {
+                candMap.getOrPut(synKey) { RawPhraseSyn(synKey) }.fromCurated = true
+            }
+        }
+
+        // 层 2：当前词书内共享中文核心义项的短语与单词
+        if (targetGlossSet.isNotEmpty()) {
+            for (item in activeWords) {
+                val wl = item.word.trim().lowercase(Locale.US).replace(Regex("\\s+"), " ")
+                if (isExcluded(wl)) continue
+                val glosses = extractChineseCoreGlosses(item.meaning)
+                if (glosses.any { it in targetGlossSet }) {
+                    candMap.getOrPut(wl) { RawPhraseSyn(wl) }.fromWordbook = true
+                }
+            }
+
+            // 层 3a：SQLite 短语库反查中文核心义
+            val sqlPhrases = LexiconSqliteEngine.queryPhraseSynonymCandidatesByChinese(
+                chineseTokens = targetGlosses.take(5),
+                excludePhrase = targetLower,
+                limit = 60
+            )
+            for (entry in sqlPhrases) {
+                val pl = entry.text.trim().lowercase(Locale.US).replace(Regex("\\s+"), " ")
+                if (isExcluded(pl)) continue
+                val h = candMap.getOrPut(pl) { RawPhraseSyn(pl) }
+                if (h.sqlEntry == null) h.sqlEntry = entry
+            }
+
+            // 层 3b：SQLite 单词库反查中文核心义（短语常有精准的单字同义词，如 as never before -> unprecedentedly）
+            val sqlWords = LexiconSqliteEngine.querySynonymCandidatesByChinese(
+                chineseTokens = targetGlosses.take(5),
+                excludeWord = targetLower,
+                limit = 80
+            )
+            for (entry in sqlWords) {
+                val wl = entry.text.trim().lowercase(Locale.US)
+                if (isExcluded(wl)) continue
+                val h = candMap.getOrPut(wl) { RawPhraseSyn(wl) }
+                if (h.sqlEntry == null) h.sqlEntry = entry
+            }
+        }
+
+        if (candMap.isEmpty()) return emptyList()
+
+        data class ScoredPhraseSyn(
+            val meta: CandidateMeta,
+            val sharedGlosses: List<String>,
+            val fromCurated: Boolean,
+            val reverseAiSense: String,
+            val score: Int
+        )
+
+        val scored = mutableListOf<ScoredPhraseSyn>()
+        for ((keyLower, raw) in candMap) {
+            val meta = lookupCandidateMeta(keyLower, activeByLower) ?: raw.sqlEntry?.let { sql ->
+                val (p, m) = toShortMeaning(sql.text, sql.pos, sql.meaningZh)
+                if (m.isNotBlank()) {
+                    CandidateMeta(
+                        word = sql.text.trim(),
+                        phonetic = sql.phoneticUs.ifBlank { sql.phoneticUk }.trim(),
+                        pos = p,
+                        meaning = m,
+                        inUserWordbook = activeByLower.containsKey(keyLower),
+                        isCommonLexicon = activeByLower.containsKey(keyLower) || isCommonLexiconSource(sql)
+                    )
+                } else null
+            } ?: if (raw.fromCurated || raw.fromReverseAi) {
+                CandidateMeta(
+                    word = keyLower,
+                    phonetic = "",
+                    pos = if (keyLower.contains(" ")) "phr." else "",
+                    meaning = targetGlosses.take(2).joinToString("，"),
+                    inUserWordbook = false,
+                    isCommonLexicon = true
+                )
+            } else null
+            if (meta == null) continue
+
+            val activeItem = activeByLower[keyLower]
+            val fullMeaning = activeItem?.meaning?.ifBlank { null }
+                ?: raw.sqlEntry?.meaningZh?.ifBlank { null }
+                ?: meta.meaning
+            val candGlosses = extractChineseCoreGlosses(fullMeaning)
+            val shared = if (targetGlossSet.isNotEmpty()) {
+                candGlosses.filter { it in targetGlossSet }.distinct()
+            } else {
+                emptyList()
+            }
+
+            if (!raw.fromCurated && !raw.fromReverseAi && shared.isEmpty()) continue
+
+            var score = 0
+            if (raw.fromReverseAi) score += 68
+            if (raw.fromCurated) score += 60
+            score += shared.size.coerceAtMost(3) * 30
+            if (meta.inUserWordbook || raw.fromWordbook) score += 18
+            if (meta.isCommonLexicon) score += 10 else score -= 8
+            if (keyLower.contains(" ")) score += 6 // 同为短语表达略有加分
+            if (score >= 26) {
+                scored.add(
+                    ScoredPhraseSyn(
+                        meta = meta,
+                        sharedGlosses = shared,
+                        fromCurated = raw.fromCurated,
+                        reverseAiSense = raw.reverseAiSense,
+                        score = score
+                    )
+                )
+            }
+        }
+
+        return scored
+            .sortedWith(
+                compareByDescending<ScoredPhraseSyn> { it.score }
+                    .thenByDescending { it.meta.inUserWordbook }
+                    .thenBy { it.meta.word.length }
+            )
+            .take(8)
+            .map { sc ->
+                val wl = sc.meta.word.lowercase(Locale.US)
+                val activeItem = activeByLower[wl]
+                val uCode = unitCodeResolver(activeItem)
+                val sharedText = when {
+                    sc.reverseAiSense.isNotBlank() -> "义项：${sc.reverseAiSense}"
+                    sc.sharedGlosses.isNotEmpty() -> "同义：${sc.sharedGlosses.take(2).joinToString(" / ")}"
+                    sc.fromCurated -> "高频同义表达"
                     else -> ""
                 }
                 SynonymWordItem(
