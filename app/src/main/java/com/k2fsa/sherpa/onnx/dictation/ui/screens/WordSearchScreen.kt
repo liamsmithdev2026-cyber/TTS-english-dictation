@@ -549,7 +549,7 @@ fun WordSearchScreen(
                 detail = builtDetail,
                 selectedTab = null,
                 scrollOffsets = emptyMap(),
-                collapsedNodeIds = emptySet(),
+                collapsedNodeIds = computeDefaultCollapsedFamilyNodeIds(builtDetail.familyTree),
                 visualEntry = visualPair?.first,
                 visualBitmap = visualPair?.second
             )
@@ -593,6 +593,7 @@ fun WordSearchScreen(
             if (cur != null && cur.entryId == initEntryId) {
                 activePage = cur.copy(
                     detail = built,
+                    collapsedNodeIds = computeDefaultCollapsedFamilyNodeIds(built.familyTree),
                     visualEntry = visualPair?.first,
                     visualBitmap = visualPair?.second
                 )
@@ -661,7 +662,12 @@ fun WordSearchScreen(
         )
         val latest = activePage
         if (latest != null && latest.entryId == cur.entryId) {
-            activePage = latest.copy(detail = refreshed)
+            val nextCollapsed = if (latest.detail == null) {
+                computeDefaultCollapsedFamilyNodeIds(refreshed.familyTree)
+            } else {
+                latest.collapsedNodeIds
+            }
+            activePage = latest.copy(detail = refreshed, collapsedNodeIds = nextCollapsed)
         }
     }
 
@@ -1318,6 +1324,12 @@ fun WordSearchScreen(
                                                             activePage = curPage.copy(collapsedNodeIds = nextCollapsed)
                                                         }
                                                     },
+                                                    onSetCollapsedIds = { nextIds ->
+                                                        val curPage = activePage
+                                                        if (curPage != null && curPage.entryId == pageSnap.entryId) {
+                                                            activePage = curPage.copy(collapsedNodeIds = nextIds)
+                                                        }
+                                                    },
                                                     onSpeakCenter = { speakWord(tree.centerWord) },
                                                     onSpeakWord = { speakWord(it) },
                                                     onSelectWord = { nextWord ->
@@ -1649,11 +1661,10 @@ private fun SearchHistoryCapsulesSection(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Text(
-                text = "RECENT SEARCHES · 历史搜索",
+                text = "历史搜索",
                 color = palette.inkMuted,
-                fontSize = 11.5.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = 0.8.sp
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold
             )
             if (recentHistory.isNotEmpty()) {
                 Text(
@@ -1706,8 +1717,42 @@ private fun SearchHistoryCapsulesSection(
     }
 }
 
+private fun countFamilySubtreeNodes(nodes: List<WordFamilyNode>): Int {
+    var total = 0
+    for (n in nodes) {
+        total += 1 + countFamilySubtreeNodes(n.children)
+    }
+    return total
+}
+
+private fun collectExpandableFamilyNodeIds(nodes: List<WordFamilyNode>): Set<String> {
+    val out = LinkedHashSet<String>()
+    fun walk(list: List<WordFamilyNode>) {
+        for (n in list) {
+            if (n.children.isNotEmpty()) {
+                out.add(n.id)
+                walk(n.children)
+            }
+        }
+    }
+    walk(nodes)
+    return out
+}
+
 /**
- * 方案 ④：无限层级递归阶梯进化树（1级实线暖金 · 2级虚线柔绿 · 3+级点线靛蓝 · 右侧独立 −/+ 折叠 · 按住词缀弹释义气泡）
+ * 家族树默认折叠策略：
+ * - 小树（<= 7 词）：全展开，一目了然；
+ * - 大树（> 7 词）：默认仅展开一级主干、折叠各子分支并显示派生数量，避免满屏交错杂乱。
+ */
+private fun computeDefaultCollapsedFamilyNodeIds(tree: WordFamilyTree?): Set<String> {
+    if (tree == null) return emptySet()
+    val totalNodes = countFamilySubtreeNodes(tree.branches)
+    if (totalNodes <= 7) return emptySet()
+    return collectExpandableFamilyNodeIds(tree.branches)
+}
+
+/**
+ * 瑞士编辑风无限层级家族树（清爽两行词卡 · 等宽右齐 · 词缀为空自动隐藏 · 大树默认收起子分支可一键全展）
  */
 @Composable
 private fun WordFamilyTreeSection(
@@ -1716,10 +1761,14 @@ private fun WordFamilyTreeSection(
     playingWordKey: String?,
     palette: WordSearchPalette,
     onToggleCollapse: (String) -> Unit,
+    onSetCollapsedIds: (Set<String>) -> Unit,
     onSpeakCenter: () -> Unit,
     onSpeakWord: (String) -> Unit,
     onSelectWord: (String) -> Unit
 ) {
+    val expandableIds = remember(tree) { collectExpandableFamilyNodeIds(tree.branches) }
+    val hasCollapsedBranches = expandableIds.any { it in collapsedNodeIds }
+
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         // 上位母词回溯胶囊（点 commander 后上方保留 ↑ 源于词根：command，随时一键跳回）
         tree.parentAncestor?.let { ancestor ->
@@ -1778,40 +1827,73 @@ private fun WordFamilyTreeSection(
             }
         }
 
-        // 中心黑底主节点胶囊
+        // 中心主节点胶囊 + 右侧一键全部展开/收起分支
         Row(
-            modifier = Modifier
-                .clip(RoundedCornerShape(10.dp))
-                .background(palette.ink)
-                .clickable { onSpeakCenter() }
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+            modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(7.dp)
+            horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Box(
+            Row(
                 modifier = Modifier
-                    .size(6.dp)
-                    .clip(CircleShape)
-                    .background(palette.gold)
-            )
-            Text(
-                text = tree.centerWord,
-                color = palette.pageBg,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Bold,
-                fontFamily = FontFamily.Monospace
-            )
-            val centerDesc = listOf(tree.centerPos, tree.centerMeaning)
-                .filter { it.isNotBlank() }
-                .joinToString(" ")
-            if (centerDesc.isNotBlank()) {
-                Text(
-                    text = centerDesc,
-                    color = palette.pageBg.copy(alpha = 0.72f),
-                    fontSize = 11.5.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    .weight(1f, fill = false)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(palette.ink)
+                    .clickable { onSpeakCenter() }
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(palette.gold)
                 )
+                Text(
+                    text = tree.centerWord,
+                    color = palette.pageBg,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.Monospace,
+                    maxLines = 1
+                )
+                val centerDesc = listOf(tree.centerPos, tree.centerMeaning)
+                    .filter { it.isNotBlank() }
+                    .joinToString(" ")
+                if (centerDesc.isNotBlank()) {
+                    Text(
+                        text = centerDesc,
+                        color = palette.pageBg.copy(alpha = 0.72f),
+                        fontSize = 11.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            if (expandableIds.isNotEmpty()) {
+                Spacer(modifier = Modifier.width(8.dp))
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(7.dp))
+                        .background(palette.subtle)
+                        .border(0.8.dp, palette.border, RoundedCornerShape(7.dp))
+                        .clickable {
+                            if (hasCollapsedBranches) {
+                                onSetCollapsedIds(emptySet())
+                            } else {
+                                onSetCollapsedIds(expandableIds)
+                            }
+                        }
+                        .padding(horizontal = 9.dp, vertical = 5.dp)
+                ) {
+                    Text(
+                        text = if (hasCollapsedBranches) "全部展开" else "收起分支",
+                        color = palette.inkSec,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
             }
         }
 
@@ -1849,13 +1931,14 @@ private fun CladogramTreeLevel(
     onSpeakWord: (String) -> Unit,
     onSelectWord: (String) -> Unit
 ) {
-    val indentStart = if (depth == 1) 12.dp else 20.dp
+    val indentStart = if (depth == 1) 8.dp else 14.dp
+    val connectorWidth = 11.dp
     val lineColor = when (depth) {
-        1 -> palette.treeLineSolid
-        2 -> palette.treeLineWarm
-        else -> palette.treeLineBlue
+        1 -> palette.treeLineSolid.copy(alpha = 0.65f)
+        2 -> palette.green.copy(alpha = 0.45f)
+        else -> palette.indigo.copy(alpha = 0.45f)
     }
-    val lineStrokeDp = if (depth <= 2) 1.4.dp else 1.1.dp
+    val lineStrokeDp = 1.2.dp
     val pillBg = when (depth) {
         1 -> palette.goldSoft
         2 -> palette.greenSoft
@@ -1871,11 +1954,15 @@ private fun CladogramTreeLevel(
         2 -> palette.green
         else -> palette.indigo
     }
-    val cardBg = if (depth >= 3) palette.indigoCardBg else palette.surface
+    val cardBg = when (depth) {
+        1 -> palette.surface
+        2 -> if (palette.isDark) Color(0xFF191D1A) else Color(0xFFFCFDFB)
+        else -> palette.indigoCardBg
+    }
     val cardBorderColor = when (depth) {
         1 -> palette.border
-        2 -> palette.treeLineWarm.copy(alpha = 0.65f)
-        else -> palette.indigoBorder
+        2 -> palette.greenBorder.copy(alpha = 0.72f)
+        else -> palette.indigoBorder.copy(alpha = 0.78f)
     }
 
     Column(
@@ -1884,205 +1971,223 @@ private fun CladogramTreeLevel(
             .padding(start = indentStart)
             .drawBehind {
                 val strokePx = lineStrokeDp.toPx()
-                val effect = when (depth) {
-                    1 -> null
-                    2 -> PathEffect.dashPathEffect(floatArrayOf(6.dp.toPx(), 4.dp.toPx()), 0f)
-                    else -> PathEffect.dashPathEffect(floatArrayOf(2.5.dp.toPx(), 3.dp.toPx()), 0f)
-                }
                 drawLine(
                     color = lineColor,
                     start = Offset(strokePx / 2f, 0f),
-                    end = Offset(strokePx / 2f, size.height - 16.dp.toPx().coerceAtMost(size.height)),
+                    end = Offset(strokePx / 2f, size.height - 20.dp.toPx().coerceAtMost(size.height)),
                     strokeWidth = strokePx,
-                    pathEffect = effect
+                    cap = StrokeCap.Round
                 )
             },
-        verticalArrangement = Arrangement.spacedBy(6.dp)
+        verticalArrangement = Arrangement.spacedBy(7.dp)
     ) {
         nodes.forEach { node ->
             val hasChildren = node.children.isNotEmpty()
             val isCollapsed = node.id in collapsedNodeIds
+            val descendantCount = remember(node) { countFamilySubtreeNodes(node.children) }
 
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(IntrinsicSize.Min),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    // 水平连接支线 + 实心节点圆点
+                    // 简洁细实线支线 + 节点圆点
                     Canvas(
                         modifier = Modifier
-                            .width(16.dp)
+                            .width(connectorWidth)
                             .fillMaxHeight()
                     ) {
                         val strokePx = lineStrokeDp.toPx()
-                        val midY = size.height / 2f
-                        val effect = when (depth) {
-                            1 -> null
-                            2 -> PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 3.dp.toPx()), 0f)
-                            else -> PathEffect.dashPathEffect(floatArrayOf(2.dp.toPx(), 2.5.dp.toPx()), 0f)
-                        }
+                        val midY = 20.dp.toPx().coerceAtMost(size.height / 2f)
                         drawLine(
                             color = lineColor,
                             start = Offset(0f, midY),
-                            end = Offset(size.width - 3.dp.toPx(), midY),
+                            end = Offset(size.width - 2.5.dp.toPx(), midY),
                             strokeWidth = strokePx,
-                            pathEffect = effect
+                            cap = StrokeCap.Round
                         )
                         drawCircle(
                             color = pillFg,
-                            radius = 2.4.dp.toPx(),
-                            center = Offset(size.width - 3.dp.toPx(), midY)
+                            radius = 2.1.dp.toPx(),
+                            center = Offset(size.width - 2.5.dp.toPx(), midY)
                         )
                     }
 
-                    // 节点主卡：单击原地朗读不改顶部主词；长按才跳转为新中心词
+                    // 节点主卡：两行舒展排布（第一行：词缀 + 单词 + 内嵌折叠徽标；第二行：完整中文释义不挤压截断）
                     val cardShape = RoundedCornerShape(10.dp)
                     val isNodeSpeaking = playingWordKey == node.word.lowercase(Locale.US)
-                    Row(
+                    val meaningStr = listOf(node.pos, node.meaning)
+                        .filter { it.isNotBlank() }
+                        .joinToString(" ")
+                    val cleanAffix = node.affixTag.trim()
+
+                    Column(
                         modifier = Modifier
                             .weight(1f)
                             .clip(cardShape)
                             .background(if (isNodeSpeaking) palette.goldSoft.copy(alpha = 0.55f) else cardBg)
-                            .drawBehind {
-                                val strokeW = 1.dp.toPx()
-                                val cr = 10.dp.toPx()
-                                val effect = when (depth) {
-                                    1 -> null
-                                    2 -> PathEffect.dashPathEffect(floatArrayOf(5.dp.toPx(), 3.5.dp.toPx()), 0f)
-                                    else -> PathEffect.dashPathEffect(floatArrayOf(2.5.dp.toPx(), 3.dp.toPx()), 0f)
-                                }
-                                drawRoundRect(
-                                    color = if (isNodeSpeaking) palette.gold else cardBorderColor,
-                                    cornerRadius = CornerRadius(cr, cr),
-                                    style = Stroke(width = strokeW, pathEffect = effect)
-                                )
-                            }
+                            .border(
+                                width = if (isNodeSpeaking) 1.1.dp else 0.85.dp,
+                                color = if (isNodeSpeaking) palette.gold else cardBorderColor,
+                                shape = cardShape
+                            )
                             .combinedClickable(
                                 onClick = { onSpeakWord(node.word) },
                                 onLongClick = { onSelectWord(node.word) }
                             )
-                            .padding(horizontal = 10.dp, vertical = 9.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(7.dp)
+                            .padding(horizontal = 11.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        val density = LocalDensity.current
-                        var isHoldingAffix by remember(node.id, node.affixTag) { mutableStateOf(false) }
-                        val affixExplain = remember(node.affixTag, parentWord, node.word, node.pos) {
-                            WordFamilyAndConfusableEngine.explainAffix(
-                                affixTag = node.affixTag,
-                                parentWord = parentWord,
-                                derivedWord = node.word,
-                                derivedPos = node.pos
-                            )
-                        }
-                        val tooltipPositionProvider = remember(density) {
-                            val gapPx = with(density) { 8.dp.roundToPx() }
-                            val marginPx = with(density) { 12.dp.roundToPx() }
-                            object : PopupPositionProvider {
-                                override fun calculatePosition(
-                                    anchorBounds: IntRect,
-                                    windowSize: IntSize,
-                                    layoutDirection: LayoutDirection,
-                                    popupContentSize: IntSize
-                                ): IntOffset {
-                                    val desiredX = anchorBounds.left - with(density) { 6.dp.roundToPx() }
-                                    val maxX = (windowSize.width - popupContentSize.width - marginPx).coerceAtLeast(marginPx)
-                                    val x = desiredX.coerceIn(marginPx, maxX)
-                                    val aboveY = anchorBounds.top - popupContentSize.height - gapPx
-                                    val y = if (aboveY >= marginPx) aboveY else anchorBounds.bottom + gapPx
-                                    return IntOffset(x, y)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(7.dp)
+                        ) {
+                            if (cleanAffix.isNotEmpty()) {
+                                val density = LocalDensity.current
+                                var isHoldingAffix by remember(node.id, cleanAffix) { mutableStateOf(false) }
+                                val affixExplain = remember(cleanAffix, parentWord, node.word, node.pos) {
+                                    WordFamilyAndConfusableEngine.explainAffix(
+                                        affixTag = cleanAffix,
+                                        parentWord = parentWord,
+                                        derivedWord = node.word,
+                                        derivedPos = node.pos
+                                    )
                                 }
-                            }
-                        }
-
-                        Box {
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(5.dp))
-                                    .background(if (isHoldingAffix) pillFg else pillBg)
-                                    .border(1.dp, if (isHoldingAffix) pillFg else pillBorder, RoundedCornerShape(5.dp))
-                                    .pointerInput(node.id, node.affixTag) {
-                                        awaitEachGesture {
-                                            val down = awaitFirstDown(requireUnconsumed = false)
-                                            down.consume()
-                                            isHoldingAffix = true
-                                            try {
-                                                waitForUpOrCancellation()
-                                            } finally {
-                                                isHoldingAffix = false
-                                            }
+                                val tooltipPositionProvider = remember(density) {
+                                    val gapPx = with(density) { 8.dp.roundToPx() }
+                                    val marginPx = with(density) { 12.dp.roundToPx() }
+                                    object : PopupPositionProvider {
+                                        override fun calculatePosition(
+                                            anchorBounds: IntRect,
+                                            windowSize: IntSize,
+                                            layoutDirection: LayoutDirection,
+                                            popupContentSize: IntSize
+                                        ): IntOffset {
+                                            val desiredX = anchorBounds.left - with(density) { 6.dp.roundToPx() }
+                                            val maxX = (windowSize.width - popupContentSize.width - marginPx).coerceAtLeast(marginPx)
+                                            val x = desiredX.coerceIn(marginPx, maxX)
+                                            val aboveY = anchorBounds.top - popupContentSize.height - gapPx
+                                            val y = if (aboveY >= marginPx) aboveY else anchorBounds.bottom + gapPx
+                                            return IntOffset(x, y)
                                         }
                                     }
-                                    .padding(horizontal = 6.dp, vertical = 2.dp)
-                            ) {
-                                Text(
-                                    text = node.affixTag,
-                                    color = if (isHoldingAffix) palette.surface else pillFg,
-                                    fontSize = 10.5.sp,
-                                    fontFamily = FontFamily.Monospace,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1
-                                )
+                                }
+
+                                Box {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(5.dp))
+                                            .background(if (isHoldingAffix) pillFg else pillBg)
+                                            .border(0.9.dp, if (isHoldingAffix) pillFg else pillBorder, RoundedCornerShape(5.dp))
+                                            .pointerInput(node.id, cleanAffix) {
+                                                awaitEachGesture {
+                                                    val down = awaitFirstDown(requireUnconsumed = false)
+                                                    down.consume()
+                                                    isHoldingAffix = true
+                                                    try {
+                                                        waitForUpOrCancellation()
+                                                    } finally {
+                                                        isHoldingAffix = false
+                                                    }
+                                                }
+                                            }
+                                            .padding(horizontal = 6.dp, vertical = 1.5.dp)
+                                    ) {
+                                        Text(
+                                            text = cleanAffix,
+                                            color = if (isHoldingAffix) palette.surface else pillFg,
+                                            fontSize = 10.5.sp,
+                                            fontFamily = FontFamily.Monospace,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1
+                                        )
+                                    }
+
+                                    if (isHoldingAffix) {
+                                        Popup(
+                                            popupPositionProvider = tooltipPositionProvider,
+                                            properties = PopupProperties(
+                                                focusable = false,
+                                                dismissOnBackPress = false,
+                                                dismissOnClickOutside = false
+                                            )
+                                        ) {
+                                            AffixSpeechBubbleTooltip(
+                                                explanation = affixExplain,
+                                                palette = palette
+                                            )
+                                        }
+                                    }
+                                }
                             }
 
-                            if (isHoldingAffix) {
-                                Popup(
-                                    popupPositionProvider = tooltipPositionProvider,
-                                    properties = PopupProperties(
-                                        focusable = false,
-                                        dismissOnBackPress = false,
-                                        dismissOnClickOutside = false
-                                    )
+                            Text(
+                                text = node.word,
+                                color = if (isNodeSpeaking) palette.gold else palette.ink,
+                                fontSize = if (depth >= 3) 13.5.sp else 14.5.sp,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+
+                            if (hasChildren) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(if (isCollapsed) pillBg else palette.subtle)
+                                        .border(
+                                            0.8.dp,
+                                            if (isCollapsed) pillBorder else palette.border,
+                                            RoundedCornerShape(6.dp)
+                                        )
+                                        .clickable { onToggleCollapse(node.id) }
+                                        .padding(horizontal = 7.dp, vertical = 2.dp),
+                                    contentAlignment = Alignment.Center
                                 ) {
-                                    AffixSpeechBubbleTooltip(
-                                        explanation = affixExplain,
-                                        palette = palette
+                                    Text(
+                                        text = if (isCollapsed) "+$descendantCount ▾" else "收起 ▴",
+                                        color = if (isCollapsed) pillFg else palette.inkMuted,
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1
                                     )
                                 }
                             }
                         }
-                        Text(
-                            text = node.word,
-                            color = if (isNodeSpeaking) palette.gold else palette.ink,
-                            fontSize = if (depth >= 3) 13.sp else 14.sp,
-                            fontFamily = FontFamily.Monospace,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Spacer(modifier = Modifier.weight(1f))
-                        val meaningStr = listOf(node.pos, node.meaning)
-                            .filter { it.isNotBlank() }
-                            .joinToString(" ")
-                        Text(
-                            text = meaningStr,
-                            color = palette.inkSec,
-                            fontSize = 12.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
 
-                    // 右侧独立 26.dp 方形 −/+ 折叠按钮（仅在存在下级子派生时展示，点击绝不跳页）
-                    if (hasChildren) {
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Box(
-                            modifier = Modifier
-                                .size(26.dp)
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(if (isCollapsed) palette.subtle else palette.surface)
-                                .border(1.dp, palette.border, RoundedCornerShape(6.dp))
-                                .clickable { onToggleCollapse(node.id) },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = if (isCollapsed) "+" else "−",
-                                color = palette.inkSec,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Bold
-                            )
+                        if (meaningStr.isNotBlank()) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.Top,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                if (node.pos.isNotBlank()) {
+                                    Text(
+                                        text = node.pos,
+                                        color = palette.inkMuted,
+                                        fontSize = 12.sp,
+                                        fontStyle = FontStyle.Italic,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontFamily = FontFamily.Serif
+                                    )
+                                }
+                                if (node.meaning.isNotBlank()) {
+                                    Text(
+                                        text = node.meaning,
+                                        color = palette.inkSec,
+                                        fontSize = 12.5.sp,
+                                        lineHeight = 17.sp,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -2107,19 +2212,19 @@ private fun CladogramTreeLevel(
 }
 
 /**
- * 按住词缀小胶囊时正上方弹出的纯平瑞士风对话气泡（松手即销毁）
+ * 按住词缀小胶囊时正上方弹出的暖金主题对话气泡（松手即销毁）
  */
 @Composable
 private fun AffixSpeechBubbleTooltip(
     explanation: AffixExplanation,
     palette: WordSearchPalette
 ) {
-    val bubbleBg = if (palette.isDark) Color(0xFF282520) else Color(0xFF1A1917)
-    val bubbleBorder = if (palette.isDark) palette.goldBorder else Color(0xFF2F2D29)
-    val titleColor = palette.gold
-    val categoryColor = Color(0xFFDCD6CC)
-    val bodyColor = Color(0xFFF6F2EA)
-    val formulaColor = Color(0xFFA8A095)
+    val bubbleBg = if (palette.isDark) Color(0xFF2B2419) else Color(0xFFF3E7CF)
+    val bubbleBorder = if (palette.isDark) Color(0xFF5A4627) else Color(0xFFDDBB80)
+    val titleColor = if (palette.isDark) Color(0xFFE5B55A) else Color(0xFF9E6A1A)
+    val categoryColor = if (palette.isDark) Color(0xFFDCD3C2) else Color(0xFF6B5C45)
+    val bodyColor = if (palette.isDark) Color(0xFFF6F2EA) else Color(0xFF2B241A)
+    val formulaColor = if (palette.isDark) Color(0xFFA89C88) else Color(0xFF8A7A62)
 
     Column(
         horizontalAlignment = Alignment.Start
@@ -2199,24 +2304,12 @@ private fun CommonPhrasesSection(
     onInspectPhrase: (String) -> Unit
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Text(
-                text = "COMMON PHRASES · 常用短语",
-                color = palette.gold,
-                fontSize = 11.5.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = 0.8.sp
-            )
-            Text(
-                text = "点短语发音 · 含本词搭配",
-                color = palette.inkMuted,
-                fontSize = 11.sp
-            )
-        }
+        Text(
+            text = "常用短语",
+            color = palette.gold,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Bold
+        )
 
         Column(
             modifier = Modifier
@@ -2436,24 +2529,12 @@ private fun ConfusableWordsSection(
     onInspectWord: (String) -> Unit
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Text(
-                text = "CONFUSABLES · 拼写相近词",
-                color = palette.blue,
-                fontSize = 11.5.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = 0.8.sp
-            )
-            Text(
-                text = "蓝字标差异 · 点词发音 · 点释义看详情",
-                color = palette.inkMuted,
-                fontSize = 11.sp
-            )
-        }
+        Text(
+            text = "拼写相近词",
+            color = palette.blue,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Bold
+        )
 
         Column(
             modifier = Modifier
@@ -2571,24 +2652,12 @@ private fun SynonymWordsSection(
     onInspectWord: (String) -> Unit
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Text(
-                text = "SYNONYMS · 同义词",
-                color = palette.green,
-                fontSize = 11.5.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = 0.8.sp
-            )
-            Text(
-                text = "点词发音 · 点释义看详情",
-                color = palette.inkMuted,
-                fontSize = 11.sp
-            )
-        }
+        Text(
+            text = "同义词",
+            color = palette.green,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Bold
+        )
 
         Column(
             modifier = Modifier

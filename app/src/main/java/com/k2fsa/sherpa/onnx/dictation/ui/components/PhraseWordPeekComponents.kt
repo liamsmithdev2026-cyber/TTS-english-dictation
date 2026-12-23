@@ -128,11 +128,12 @@ fun QuickWordPeekBubble(
     modifier: Modifier = Modifier
 ) {
     val isDark = LocalAppColors.current.isDark
-    val bubbleBg = if (isDark) Color(0xFF26231D) else Color(0xFF1D1B17)
-    val bubbleBorder = if (isDark) Color(0xFF4A3D28) else Color(0xFF3A3327)
-    val titleInk = Color(0xFFF7F3EB)
-    val mutedInk = Color(0xFFB3AA9C)
-    val goldInk = Color(0xFFE5B55A)
+    val bubbleBg = if (isDark) Color(0xFF2B2419) else Color(0xFFF3E7CF)
+    val bubbleBorder = if (isDark) Color(0xFF5A4627) else Color(0xFFDDBB80)
+    val titleInk = if (isDark) Color(0xFFF7F2E8) else Color(0xFF231D14)
+    val bodyInk = if (isDark) Color(0xFFE4DDD0) else Color(0xFF473E31)
+    val mutedInk = if (isDark) Color(0xFFB3A690) else Color(0xFF8A7A62)
+    val goldInk = if (isDark) Color(0xFFE5B55A) else Color(0xFF9E6A1A)
 
     LaunchedEffect(peek, peekTick) {
         if (peek != null && autoDismissMs > 0L) {
@@ -221,7 +222,7 @@ fun QuickWordPeekBubble(
                     }
                     Text(
                         text = current.meaning.ifBlank { "暂无中文释义" },
-                        color = titleInk.copy(alpha = 0.92f),
+                        color = bodyInk,
                         fontSize = 12.5.sp,
                         lineHeight = 17.sp,
                         maxLines = 2,

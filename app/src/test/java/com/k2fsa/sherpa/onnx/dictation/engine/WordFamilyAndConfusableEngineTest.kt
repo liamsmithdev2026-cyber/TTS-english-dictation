@@ -185,4 +185,64 @@ class WordFamilyAndConfusableEngineTest {
         assertEquals("/əˈsəʊsieɪtɪd/", WordFamilyAndConfusableEngine.formatSlashPhonetic("əˈsəʊsieɪtɪd"))
         assertEquals("[di'si:v]", WordFamilyAndConfusableEngine.formatSlashPhonetic("[di'si:v]"))
     }
+
+    @Test
+    fun inferAffixForKnownFamilyPair_handlesStemAlternationsLikeIntendToIntentionAndIntent() {
+        assertEquals("-tion", WordFamilyAndConfusableEngine.inferAffixForKnownFamilyPair("intention", "intend", depth = 1))
+        assertEquals("+tion", WordFamilyAndConfusableEngine.inferAffixForKnownFamilyPair("intention", "intend", depth = 2))
+        assertEquals("-t", WordFamilyAndConfusableEngine.inferAffixForKnownFamilyPair("intent", "intend", depth = 1))
+        assertEquals("+t", WordFamilyAndConfusableEngine.inferAffixForKnownFamilyPair("intent", "intend", depth = 2))
+        assertEquals("+sion", WordFamilyAndConfusableEngine.inferAffixForKnownFamilyPair("extension", "extend", depth = 2))
+        assertEquals("+sive", WordFamilyAndConfusableEngine.inferAffixForKnownFamilyPair("extensive", "extend", depth = 2))
+        assertEquals("-sion", WordFamilyAndConfusableEngine.inferAffixForKnownFamilyPair("decision", "decide", depth = 1))
+        assertEquals("-ption", WordFamilyAndConfusableEngine.inferAffixForKnownFamilyPair("deception", "deceive", depth = 1))
+        assertEquals("at-", WordFamilyAndConfusableEngine.inferAffixForKnownFamilyPair("attend", "tend", depth = 1))
+    }
+
+    @Test
+    fun cleanFamilyNodeMeaning_stripsMedicalAndDomainTailClutter() {
+        assertEquals(
+            "意图, 目的, 含义",
+            WordFamilyAndConfusableEngine.cleanFamilyNodeMeaning("意图, 目的, 含义 / [医] 愈合")
+        )
+        assertEquals(
+            "延伸，扩大",
+            WordFamilyAndConfusableEngine.cleanFamilyNodeMeaning("延伸，扩大")
+        )
+    }
+
+    @Test
+    fun mergeAiFamilyEdges_reverseParentDiscovery_fillsIntendChildrenAffixTags() {
+        val tendRec = AiWordRelationRecord(
+            wordLower = "tend",
+            familyEdges = listOf(
+                AiFamilyEdge("intend", "tend", "in-", "v.", "打算，意图")
+            ),
+            updatedAt = 1000L
+        )
+        val intentionRec = AiWordRelationRecord(
+            wordLower = "intention",
+            parentWord = "intend",
+            familyEdges = emptyList(),
+            updatedAt = 1000L
+        )
+        val intentRec = AiWordRelationRecord(
+            wordLower = "intent",
+            parentWord = "intend",
+            familyEdges = emptyList(),
+            updatedAt = 1000L
+        )
+        val db = mapOf("tend" to tendRec, "intention" to intentionRec, "intent" to intentRec)
+        val merged = WordFamilyAndConfusableEngine.mergeAiFamilyEdges(
+            centerLower = "tend",
+            aiRecord = tendRec,
+            fetchRecordsByWord = { keys -> keys.mapNotNull { k -> db[k]?.let { k to it } }.toMap() },
+            fetchRecordsByParent = { parents -> db.values.filter { it.parentWord in parents } },
+            resolveNodeMeta = { "n." to "意图" }
+        )
+
+        val underIntend = merged["intend"].orEmpty().associateBy { it.word }
+        assertEquals("+tion", underIntend["intention"]?.affix)
+        assertEquals("+t", underIntend["intent"]?.affix)
+    }
 }

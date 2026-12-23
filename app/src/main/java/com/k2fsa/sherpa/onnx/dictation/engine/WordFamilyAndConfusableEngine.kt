@@ -1788,12 +1788,8 @@ object WordFamilyAndConfusableEngine {
                         val pKey = revRec.parentWord.trim().lowercase(Locale.US)
                         if (childKey.isEmpty() || childKey == center || pKey !in validNodes) continue
                         if (childKey !in validNodes) {
-                            val affix = matchDirectStepAffix(childKey, pKey)
-                                ?.let { rawAffix ->
-                                    val parentDepth = if (pKey == center) 1 else 2
-                                    formatDepthAffixTag(rawAffix, parentDepth)
-                                }
-                                .orEmpty()
+                            val parentDepth = if (pKey == center) 1 else 2
+                            val affix = inferAffixForKnownFamilyPair(childKey, pKey, parentDepth)
                             val (pos, meaning) = resolveNodeMeta(childKey)
                             if (attachEdge(pKey, AiFamilyEdge(childKey, pKey, affix, pos, meaning), allowReplaceExisting = false)) {
                                 newlyAdded.add(childKey)
@@ -1889,13 +1885,19 @@ object WordFamilyAndConfusableEngine {
                 if (!visited.add(wl)) continue
                 val meta = lookupCandidateMeta(wl, activeByLower)
                 val children = buildNodes(wl, depth + 1)
+                val resolvedAffix = edge.affix.trim().ifBlank {
+                    inferAffixForKnownFamilyPair(wl, parentKey, depth)
+                }
+                val resolvedMeaning = cleanFamilyNodeMeaning(
+                    edge.meaning.ifBlank { meta?.meaning.orEmpty() }
+                )
                 out.add(
                     WordFamilyNode(
                         id = "${parentKey}->${wl}@$depth",
                         word = meta?.word ?: edge.word.trim(),
-                        affixTag = edge.affix,
+                        affixTag = resolvedAffix,
                         pos = edge.pos.ifBlank { meta?.pos.orEmpty() },
-                        meaning = edge.meaning.ifBlank { meta?.meaning.orEmpty() },
+                        meaning = resolvedMeaning,
                         phonetic = meta?.phonetic.orEmpty(),
                         depth = depth,
                         inUserWordbook = meta?.inUserWordbook == true,
@@ -2215,7 +2217,7 @@ object WordFamilyAndConfusableEngine {
                 word = meta.word,
                 affixTag = displayAffix,
                 pos = meta.pos,
-                meaning = meta.meaning,
+                meaning = cleanFamilyNodeMeaning(meta.meaning),
                 phonetic = meta.phonetic,
                 depth = depth,
                 inUserWordbook = meta.inUserWordbook,
@@ -2231,6 +2233,174 @@ object WordFamilyAndConfusableEngine {
             rawAffix.endsWith("-") -> rawAffix.removeSuffix("-") + "+"
             else -> rawAffix
         }
+    }
+
+    private val FAMILY_DOMAIN_TAG_TAIL_REGEX = Regex("""\s*/\s*\[[^\]\s]{1,8}\].*$""")
+    private val FAMILY_INLINE_DOMAIN_TAG_REGEX = Regex("""\[(?:医|法|化|建|计|生|植|动|矿|古|俚|罕|数|物|电|航|海|军|商|经|音|体|宗|哲|语|逻|地|农|林|渔|牧|纺|印|摄|戏|美|史|政|教|心|社|文|诗|方|英|美|苏|澳)\]\s*""")
+
+    internal fun cleanFamilyNodeMeaning(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return ""
+        val withoutDomainTail = trimmed.replace(FAMILY_DOMAIN_TAG_TAIL_REGEX, "").trim()
+        val candidate = withoutDomainTail.ifBlank { trimmed }
+        val withoutInlineTags = candidate.replace(FAMILY_INLINE_DOMAIN_TAG_REGEX, "").trim()
+        val cleaned = withoutInlineTags
+            .ifBlank { candidate }
+            .replace(Regex("""\s*/\s*$"""), "")
+            .trimEnd('；', ';', '，', ',', '、', '/', '·', ' ')
+        return cleaned.ifBlank { trimmed }
+    }
+
+    private val EXTENDED_LATIN_PREFIXES = listOf(
+        "counter", "under", "inter", "super", "trans", "micro", "macro", "multi",
+        "over", "anti", "auto", "semi", "fore", "self", "post",
+        "dis", "mis", "non", "pre", "sub", "out", "pro", "per", "con", "com",
+        "un", "re", "in", "im", "ir", "il", "de", "en", "em", "co", "ad", "at", "ex", "ab", "ob"
+    )
+
+    private val KNOWN_MORPH_DISPLAY_SUFFIXES = setOf(
+        "isation", "ization", "fulness", "lessness", "ability", "ibility",
+        "ational", "atively", "ication", "faction", "cation", "ically", "mental", "ingly",
+        "ation", "ition", "ption", "ptive", "tious", "sious", "sible", "tible",
+        "tion", "sion", "tive", "sive", "ment", "ness", "able", "ible",
+        "ance", "ence", "ancy", "ency", "ally", "ship", "hood", "less",
+        "ious", "eous", "uous", "ical", "ous", "ive", "ise", "ize",
+        "ity", "ing", "acy", "ary", "ory", "ful", "ent", "ant", "ist",
+        "ism", "ion", "ial", "ian", "eer", "ery", "ate", "er", "or",
+        "al", "ly", "ic", "ed", "en", "ce", "cy", "se", "y", "t"
+    )
+
+    /**
+     * 为已由 AI/词族验证的 parent -> child 词对补全缺失词缀标签（如 intend -> intention 得 -tion/+tion，intend -> intent 得 -t/+t）
+     */
+    internal fun inferAffixForKnownFamilyPair(
+        childRaw: String,
+        parentRaw: String,
+        depth: Int = 1
+    ): String {
+        val child = childRaw.trim().lowercase(Locale.US)
+        val parent = parentRaw.trim().lowercase(Locale.US)
+        if (child.isEmpty() || parent.length < 3 || child == parent) return ""
+
+        matchDirectStepAffix(child, parent)?.let { raw ->
+            return formatDepthAffixTag(raw, depth)
+        }
+
+        // 1. 拉丁词缀前缀（含 at-, ex-, con-, com-, pro-, per- 等）
+        for (pref in EXTENDED_LATIN_PREFIXES) {
+            if (child == "$pref$parent") {
+                return "$pref-"
+            }
+        }
+
+        var rawSuffix: String? = null
+
+        // 2. 常见拉丁/英语词干辅音交替规则
+        if (rawSuffix == null && parent.endsWith("d") && parent.length >= 4) {
+            val stem = parent.dropLast(1)
+            if (child.startsWith(stem) && child.length > stem.length) {
+                val rem = child.removePrefix(stem)
+                if (rem in setOf("tion", "sion", "tive", "sive", "tious", "sious", "sible", "tible", "se", "ce", "t", "s")) {
+                    rawSuffix = "-$rem"
+                }
+            }
+        }
+        if (rawSuffix == null && parent.endsWith("de") && parent.length >= 4) {
+            val stem = parent.dropLast(2)
+            if (child.startsWith(stem) && child.length > stem.length) {
+                val rem = child.removePrefix(stem)
+                if (rem in setOf("sion", "sive", "sible", "se")) {
+                    rawSuffix = "-$rem"
+                }
+            }
+        }
+        if (rawSuffix == null && parent.endsWith("eive") && parent.length >= 5) {
+            val stem = parent.dropLast(4)
+            if (child.startsWith(stem)) {
+                rawSuffix = when (child.removePrefix(stem)) {
+                    "eption" -> "-ption"
+                    "eptive" -> "-ptive"
+                    "eit" -> "-t"
+                    else -> null
+                }
+            }
+        }
+        if (rawSuffix == null && (parent.endsWith("ve") || parent.endsWith("be")) && parent.length >= 4) {
+            val stem = parent.dropLast(2)
+            if (child.startsWith(stem) && child.length > stem.length) {
+                val rem = child.removePrefix(stem)
+                if (rem in setOf("ption", "ptive", "pt")) {
+                    rawSuffix = "-$rem"
+                }
+            }
+        }
+        if (rawSuffix == null && parent.endsWith("mit") && parent.length >= 4) {
+            val stem = parent.dropLast(1)
+            if (child.startsWith("${stem}s")) {
+                rawSuffix = when (child.removePrefix("${stem}s")) {
+                    "sion" -> "-sion"
+                    "sive" -> "-sive"
+                    "sible" -> "-sible"
+                    else -> null
+                }
+            }
+        }
+        if (rawSuffix == null && parent.endsWith("fy") && parent.length >= 4) {
+            val stem = parent.dropLast(1)
+            if (child.startsWith(stem)) {
+                rawSuffix = when (child.removePrefix(stem)) {
+                    "ication" -> "-ication"
+                    "action" -> "-faction"
+                    else -> null
+                }
+            }
+        }
+        if (rawSuffix == null && parent.endsWith("ce") && parent.length >= 4) {
+            val stem = parent.dropLast(2)
+            if (child.startsWith("${stem}c")) {
+                rawSuffix = when (child.removePrefix("${stem}c")) {
+                    "tion" -> "-tion"
+                    "tive" -> "-tive"
+                    "t" -> "-t"
+                    else -> null
+                }
+            }
+        }
+        if (rawSuffix == null && parent.endsWith("ume") && parent.length >= 5) {
+            val stem = parent.dropLast(1)
+            if (child.startsWith(stem)) {
+                val rem = child.removePrefix(stem)
+                if (rem in setOf("ption", "ptive")) {
+                    rawSuffix = "-$rem"
+                }
+            }
+        }
+        if (rawSuffix == null && (parent.endsWith("t") || parent.endsWith("te")) && parent.length >= 4) {
+            val stem = if (parent.endsWith("te")) parent.dropLast(2) else parent.dropLast(1)
+            if (child.startsWith(stem) && child.length > stem.length) {
+                val rem = child.removePrefix(stem)
+                if (rem in setOf("tion", "sion", "ce", "cy", "tial", "cial")) {
+                    rawSuffix = "-$rem"
+                }
+            }
+        }
+
+        // 3. 公共前缀后缀兜底（仅对已验证的家族边启用）
+        if (rawSuffix == null) {
+            var common = 0
+            while (common < child.length && common < parent.length && child[common] == parent[common]) {
+                common++
+            }
+            val minPrefix = maxOf(3, (parent.length * 3) / 5)
+            if (common >= minPrefix && common < child.length) {
+                val rem = child.substring(common)
+                if (rem in KNOWN_MORPH_DISPLAY_SUFFIXES) {
+                    rawSuffix = "-$rem"
+                }
+            }
+        }
+
+        return rawSuffix?.let { formatDepthAffixTag(it, depth) }.orEmpty()
     }
 
     /**
@@ -3229,7 +3399,29 @@ object WordFamilyAndConfusableEngine {
         "-ise" to ("动词后缀" to "表示“使……化、变成……”（英式常见）"),
         "-en" to ("动词/形容词后缀" to "表示“使变得……”或“由……制成的”"),
         "-ion" to ("名词后缀" to "表示“行为、过程或状态结果”"),
+        "-t" to ("名词/形容词后缀" to "词干尾辅音交替派生，常表抽象结果、意图或状态"),
+        "-ption" to ("名词后缀" to "表示“行为、过程或抽象结果”"),
+        "-ptive" to ("形容词后缀" to "表示“具有……倾向或性质的”"),
+        "-tious" to ("形容词后缀" to "表示“具有……倾向、充满……性质的”"),
+        "-sible" to ("形容词后缀" to "表示“能够……的、易于……的”"),
+        "-se" to ("名词后缀" to "由动词词干演变而来，表示动作结果或状态"),
+        "-ce" to ("名词后缀" to "表示“性质、状态或抽象概念”"),
+        "-cy" to ("名词后缀" to "表示“状态、性质或职位”"),
+        "-cation" to ("名词后缀" to "表示“使成为……的行为或过程”"),
+        "-faction" to ("名词后缀" to "表示“制作、达成或满足的结果”"),
         // 常见前缀
+        "at-" to ("方向/加强前缀" to "同 ad-，表示“朝向、到达或加强动作”"),
+        "ad-" to ("方向/加强前缀" to "表示“朝向、接近、增加或加强”"),
+        "ex-" to ("方向/向外前缀" to "表示“向外、超出、延伸或前任”"),
+        "con-" to ("聚合/加强前缀" to "表示“共同、一起或完全加强”"),
+        "com-" to ("聚合/加强前缀" to "表示“共同、一起或完全加强”"),
+        "pro-" to ("方向前缀" to "表示“向前、赞成、预先或代替”"),
+        "per-" to ("贯穿/彻底前缀" to "表示“贯穿、完全、彻底”"),
+        "ab-" to ("分离前缀" to "表示“脱离、远离、相反”"),
+        "ob-" to ("相对前缀" to "表示“朝向、相对、阻碍”"),
+        "trans-" to ("跨越前缀" to "表示“跨越、转移、改变”"),
+        "en-" to ("使动前缀" to "表示“使成为、置于……之中”"),
+        "em-" to ("使动前缀" to "表示“使成为、置于……之中”"),
         "un-" to ("否定/反向前缀" to "表示“不、非”或“撤销/反向动作”"),
         "re-" to ("动词前缀" to "表示“再次、重新”或“向回、返回”"),
         "dis-" to ("否定/分离前缀" to "表示“不、反对、取消或分开”"),
