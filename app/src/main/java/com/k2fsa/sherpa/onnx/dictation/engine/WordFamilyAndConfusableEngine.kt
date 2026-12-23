@@ -186,6 +186,7 @@ object WordFamilyAndConfusableEngine {
         setOf("rat") to setOf("rate", "ratio", "rational", "ration"),
         setOf("sin") to setOf("sine", "sincere", "single", "singular"),
         setOf("ten") to setOf("tent", "tend", "tense", "tennis", "tenant"),
+        setOf("tend", "tendency") to setOf("tender", "tenderly", "tenderness", "tent", "tense", "tension", "tenant", "tennis"),
         setOf("sum") to setOf("summer", "summit", "summon")
     )
 
@@ -530,6 +531,11 @@ object WordFamilyAndConfusableEngine {
         "expend" to "ex+pend(花费) → 花费，消耗",
         "extend" to "ex+tend(伸展) → 延伸，延长（动词）",
         "extent" to "t 结尾名词：程度，范围",
+        "tend" to "v. 倾向于，易于；照料，照管",
+        "tender" to "adj. 温柔的，嫩的；v. 提出，投标（比 tend 多 -er）",
+        "tent" to "n. 帐篷（末尾 t 像支起的帐篷顶）",
+        "tense" to "adj. 紧张的，拉紧的；n. 时态",
+        "trend" to "n. 趋势，潮流（多 r：潮流滚动）",
         "formally" to "formal+ly → 正式地",
         "formerly" to "former+ly → 从前，以前",
         "industrial" to "工业的，产业的",
@@ -1308,7 +1314,8 @@ object WordFamilyAndConfusableEngine {
         val phonetic: String,
         val pos: String,
         val meaning: String,
-        val inUserWordbook: Boolean
+        val inUserWordbook: Boolean,
+        val isCommonLexicon: Boolean = false
     )
 
     private fun toShortMeaning(word: String, pos: String, meaning: String): Pair<String, String> {
@@ -1320,10 +1327,15 @@ object WordFamilyAndConfusableEngine {
         return p to m
     }
 
+    private fun isCommonLexiconSource(entry: LexiconSqliteEntry): Boolean {
+        return entry.studyStatus > 0 ||
+            entry.sourceDict in setOf("ecdict_core", "wordbook_learned", "mastered_sync", "ai_grading_learned")
+    }
+
     private fun lookupCandidateMeta(wordLower: String, activeByLower: Map<String, WordItem>): CandidateMeta? {
         activeByLower[wordLower]?.let { inBook ->
             val (p, m) = toShortMeaning(inBook.word, inBook.pos.ifBlank { inBook.partOfSpeech }, inBook.meaning)
-            if (m.isNotBlank()) return CandidateMeta(inBook.word.trim(), inBook.phonetic.trim(), p, m, true)
+            if (m.isNotBlank()) return CandidateMeta(inBook.word.trim(), inBook.phonetic.trim(), p, m, true, true)
         }
         LexiconSqliteEngine.lookupSync(wordLower)?.let { inSql ->
             if (inSql.meaningZh.isNotBlank()) {
@@ -1334,7 +1346,8 @@ object WordFamilyAndConfusableEngine {
                         inSql.phoneticUs.ifBlank { inSql.phoneticUk }.trim(),
                         p,
                         m,
-                        false
+                        false,
+                        isCommonLexiconSource(inSql)
                     )
                 }
             }
@@ -1343,7 +1356,7 @@ object WordFamilyAndConfusableEngine {
             if (inBuiltin.meaning.isNotBlank()) {
                 val (p, m) = toShortMeaning(inBuiltin.word, "", inBuiltin.meaning)
                 if (m.isNotBlank()) {
-                    return CandidateMeta(inBuiltin.word.trim(), inBuiltin.phonetic.trim(), p, m, false)
+                    return CandidateMeta(inBuiltin.word.trim(), inBuiltin.phonetic.trim(), p, m, false, true)
                 }
             }
         }
@@ -1437,9 +1450,193 @@ object WordFamilyAndConfusableEngine {
     }
 
     /**
+     * 多跳双向嫁接合并 AI 家族树边表（纯函数，便于单元测试）：
+     * 1. 无论子词独立 AI 记录与父词时间戳孰新孰旧（同批次导入时 updatedAt 相等，或子词先导入父词后导入），
+     *    都会把子词中尚未收录的缺失派生词（例如 deceptive -> deceptiveness）完整嫁接到父词树中；
+     * 2. 若子词独立记录严格更新（updatedAt > aiRecord.updatedAt），还会更新已有边释义/词缀；
+     * 3. 支持多跳 BFS 级联嫁接（最多 4 跳）及基于 parent_word 的反向子词补齐；
+     * 4. 若当前词有上位 parentWord，也会从父词记录补齐挂在当前词下的缺失子词，保证父子视图一致。
+     */
+    internal fun mergeAiFamilyEdges(
+        centerLower: String,
+        aiRecord: AiWordRelationRecord,
+        fetchRecordsByWord: (Collection<String>) -> Map<String, AiWordRelationRecord>,
+        fetchRecordsByParent: (Collection<String>) -> List<AiWordRelationRecord> = { emptyList() },
+        resolveNodeMeta: (String) -> Pair<String, String> = { "" to "" },
+        maxGraftHops: Int = 4,
+        maxTotalNodes: Int = 64
+    ): Map<String, List<AiFamilyEdge>> {
+        val center = centerLower.trim().lowercase(Locale.US)
+        val ancestorLower = aiRecord.parentWord.trim().lowercase(Locale.US)
+        val validNodes = LinkedHashSet<String>().apply {
+            add(center)
+            aiRecord.familyEdges.forEach {
+                val wl = it.word.trim().lowercase(Locale.US)
+                if (wl.isNotEmpty() && wl != center) add(wl)
+            }
+        }
+        val childrenByParent = LinkedHashMap<String, MutableList<AiFamilyEdge>>()
+        val parentOfChild = HashMap<String, String>()
+
+        fun wouldCreateCycle(parentKey: String, childKey: String): Boolean {
+            if (parentKey == childKey) return true
+            var cur: String? = parentKey
+            val seen = HashSet<String>()
+            while (cur != null && seen.add(cur)) {
+                if (cur == childKey) return true
+                cur = parentOfChild[cur]
+            }
+            return false
+        }
+
+        fun attachEdge(parentKey: String, edge: AiFamilyEdge, allowReplaceExisting: Boolean): Boolean {
+            val childKey = edge.word.trim().lowercase(Locale.US)
+            if (childKey.isEmpty() || childKey == center || childKey == parentKey) return false
+            if (ancestorLower.isNotEmpty() && childKey == ancestorLower) return false
+            if (wouldCreateCycle(parentKey, childKey)) return false
+
+            val existingParent = parentOfChild[childKey]
+            if (existingParent != null) {
+                if (!allowReplaceExisting) return false
+                if (existingParent != parentKey) {
+                    childrenByParent[existingParent]?.removeAll {
+                        it.word.trim().lowercase(Locale.US) == childKey
+                    }
+                }
+            } else if (validNodes.size >= maxTotalNodes) {
+                return false
+            }
+
+            val normalizedEdge = edge.copy(parent = parentKey)
+            val list = childrenByParent.getOrPut(parentKey) { mutableListOf() }
+            val existIdx = list.indexOfFirst { it.word.trim().lowercase(Locale.US) == childKey }
+            if (existIdx >= 0) {
+                list[existIdx] = normalizedEdge
+            } else {
+                list.add(normalizedEdge)
+            }
+            parentOfChild[childKey] = parentKey
+            validNodes.add(childKey)
+            return existingParent == null
+        }
+
+        for (edge in aiRecord.familyEdges) {
+            val pKey = edge.parent.trim().lowercase(Locale.US).let { if (it in validNodes) it else center }
+            attachEdge(pKey, edge, allowReplaceExisting = true)
+        }
+
+        fun collectSubtreeEdges(rootKey: String, edges: List<AiFamilyEdge>): List<AiFamilyEdge> {
+            if (edges.isEmpty()) return emptyList()
+            val byParent = LinkedHashMap<String, MutableList<AiFamilyEdge>>()
+            for (e in edges) {
+                val p = e.parent.trim().lowercase(Locale.US).ifBlank { rootKey }
+                byParent.getOrPut(p) { mutableListOf() }.add(e)
+            }
+            val ordered = mutableListOf<AiFamilyEdge>()
+            val q = ArrayDeque<String>()
+            val seen = hashSetOf(rootKey)
+            q.addLast(rootKey)
+            while (q.isNotEmpty()) {
+                val curP = q.removeFirst()
+                val kids = byParent[curP].orEmpty()
+                for (kid in kids) {
+                    val kidKey = kid.word.trim().lowercase(Locale.US)
+                    if (kidKey.isEmpty() || !seen.add(kidKey)) continue
+                    ordered.add(kid.copy(parent = curP))
+                    q.addLast(kidKey)
+                }
+            }
+            return ordered
+        }
+
+        // 1. 向上回补：若当前词有上位母词且母词的 AI 树里挂了当前词的下级派生词，补入缺失子节点
+        if (ancestorLower.isNotEmpty()) {
+            val parentRec = fetchRecordsByWord(listOf(ancestorLower))[ancestorLower]
+            if (parentRec != null && parentRec.familyEdges.isNotEmpty()) {
+                val descendantsInParent = collectSubtreeEdges(center, parentRec.familyEdges)
+                for (descEdge in descendantsInParent) {
+                    val pKey = descEdge.parent.trim().lowercase(Locale.US).let { if (it in validNodes) it else center }
+                    attachEdge(pKey, descEdge, allowReplaceExisting = false)
+                }
+            }
+        }
+
+        // 2. 向下多跳级联嫁接：合并所有已存在子节点的独立 AI 记录子树 + 反向 parent_word 子记录
+        val allowReverseDiscovery = aiRecord.familyEdges.isNotEmpty()
+        val probedWords = hashSetOf(center)
+        val probedParents = HashSet<String>()
+        var frontier = validNodes.filter { it != center }.toMutableList()
+
+        for (hop in 0 until maxGraftHops) {
+            if (validNodes.size >= maxTotalNodes) break
+            val newlyAdded = LinkedHashSet<String>()
+
+            // 2a. 反向查找 parent_word 指向当前树节点的独立 AI 记录（仅在当前词非显式空 fam 时启用）
+            if (allowReverseDiscovery) {
+                val parentsToQuery = buildList {
+                    if (hop == 0 && probedParents.add(center)) add(center)
+                    frontier.forEach { fk -> if (probedParents.add(fk)) add(fk) }
+                }
+                if (parentsToQuery.isNotEmpty()) {
+                    val revRecords = fetchRecordsByParent(parentsToQuery)
+                    for (revRec in revRecords) {
+                        val childKey = revRec.wordLower.trim().lowercase(Locale.US)
+                        val pKey = revRec.parentWord.trim().lowercase(Locale.US)
+                        if (childKey.isEmpty() || childKey == center || pKey !in validNodes) continue
+                        if (childKey !in validNodes) {
+                            val affix = matchDirectStepAffix(childKey, pKey)
+                                ?.let { rawAffix ->
+                                    val parentDepth = if (pKey == center) 1 else 2
+                                    formatDepthAffixTag(rawAffix, parentDepth)
+                                }
+                                .orEmpty()
+                            val (pos, meaning) = resolveNodeMeta(childKey)
+                            if (attachEdge(pKey, AiFamilyEdge(childKey, pKey, affix, pos, meaning), allowReplaceExisting = false)) {
+                                newlyAdded.add(childKey)
+                            }
+                        }
+                        if (revRec.familyEdges.isNotEmpty() && childKey in validNodes) {
+                            val subIsNewer = revRec.updatedAt > aiRecord.updatedAt
+                            for (subEdge in collectSubtreeEdges(childKey, revRec.familyEdges)) {
+                                val resolvedP = subEdge.parent.trim().lowercase(Locale.US).let { if (it in validNodes) it else childKey }
+                                if (attachEdge(resolvedP, subEdge, allowReplaceExisting = subIsNewer)) {
+                                    newlyAdded.add(subEdge.word.trim().lowercase(Locale.US))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 2b. 正向查询子节点的独立 AI 记录，把缺失的派生词全部嫁接上来（不因同批次/旧时间戳丢失）
+            val wordsToQuery = (frontier + newlyAdded).filter { probedWords.add(it) }
+            if (wordsToQuery.isNotEmpty()) {
+                val subRecordMap = fetchRecordsByWord(wordsToQuery)
+                for ((childKey, subRec) in subRecordMap) {
+                    if (subRec.familyEdges.isEmpty()) continue
+                    val subIsNewer = subRec.updatedAt > aiRecord.updatedAt
+                    for (subEdge in collectSubtreeEdges(childKey, subRec.familyEdges)) {
+                        val subChildKey = subEdge.word.trim().lowercase(Locale.US)
+                        if (subChildKey.isEmpty() || subChildKey == center) continue
+                        val resolvedP = subEdge.parent.trim().lowercase(Locale.US).let { if (it in validNodes) it else childKey }
+                        if (attachEdge(resolvedP, subEdge, allowReplaceExisting = subIsNewer)) {
+                            newlyAdded.add(subChildKey)
+                        }
+                    }
+                }
+            }
+
+            if (newlyAdded.isEmpty()) break
+            frontier = newlyAdded.toMutableList()
+        }
+
+        return childrenByParent
+    }
+
+    /**
      * 基于 AI 精校记录构建家族树：
      * - 显式空数组 fam: [] 且无母词/词根说明时返回 null，压制旧规则误报；
-     * - 支持时间戳级联挂载（子节点存在更新的独立 AI 记录时自动嫁接新子树）；
+     * - 支持多跳双向嫁接（子词独立 AI 记录中的缺失子词无条件补全，更新记录覆盖旧边）；
      * - 孤儿父词回退主词、visited 防死循环、maxDepth = 5。
      */
     private fun buildAiVerifiedFamilyTree(
@@ -1465,53 +1662,16 @@ object WordFamilyAndConfusableEngine {
             )
         }
 
-        val validNodes = HashSet<String>().apply {
-            add(centerLower)
-            aiRecord.familyEdges.forEach { add(it.word.trim().lowercase(Locale.US)) }
-        }
-        val childrenByParent = LinkedHashMap<String, MutableList<AiFamilyEdge>>()
-        fun putOrReplaceEdge(parentKey: String, edge: AiFamilyEdge) {
-            val childKey = edge.word.trim().lowercase(Locale.US)
-            if (childKey.isEmpty() || childKey == centerLower || childKey == parentKey) return
-            val list = childrenByParent.getOrPut(parentKey) { mutableListOf() }
-            val existIdx = list.indexOfFirst { it.word.trim().lowercase(Locale.US) == childKey }
-            if (existIdx >= 0) {
-                list[existIdx] = edge
-            } else {
-                list.add(edge)
+        val childrenByParent = mergeAiFamilyEdges(
+            centerLower = centerLower,
+            aiRecord = aiRecord,
+            fetchRecordsByWord = { keys -> LexiconSqliteEngine.getAiWordRelationsBatchSync(keys) },
+            fetchRecordsByParent = { parents -> LexiconSqliteEngine.getAiWordRelationsByParentBatchSync(parents) },
+            resolveNodeMeta = { wl ->
+                val m = lookupCandidateMeta(wl, activeByLower)
+                (m?.pos.orEmpty()) to (m?.meaning.orEmpty())
             }
-        }
-
-        for (edge in aiRecord.familyEdges) {
-            val pKey = edge.parent.trim().lowercase(Locale.US).let { if (it in validNodes) it else centerLower }
-            putOrReplaceEdge(pKey, edge.copy(parent = pKey))
-        }
-
-        // 时间戳级联挂载：若某个子词拥有更新的独立 AI 记录，自动将其直属子树嫁接到当前家族树
-        val childKeysToProbe = aiRecord.familyEdges
-            .map { it.word.trim().lowercase(Locale.US) }
-            .filter { it.isNotEmpty() && it != centerLower }
-            .distinct()
-        if (childKeysToProbe.isNotEmpty()) {
-            val subRecordMap = LexiconSqliteEngine.getAiWordRelationsBatchSync(childKeysToProbe)
-            for ((childKey, subRec) in subRecordMap) {
-                if (subRec.updatedAt > aiRecord.updatedAt && subRec.familyEdges.isNotEmpty()) {
-                    val subValidNodes = HashSet<String>().apply {
-                        add(childKey)
-                        addAll(validNodes)
-                        subRec.familyEdges.forEach { add(it.word.trim().lowercase(Locale.US)) }
-                    }
-                    for (subEdge in subRec.familyEdges) {
-                        val subChildKey = subEdge.word.trim().lowercase(Locale.US)
-                        if (subChildKey.isEmpty() || subChildKey == centerLower) continue
-                        val rawP = subEdge.parent.trim().lowercase(Locale.US)
-                        val resolvedP = if (rawP in subValidNodes && rawP != centerLower) rawP else childKey
-                        putOrReplaceEdge(resolvedP, subEdge.copy(parent = resolvedP))
-                        validNodes.add(subChildKey)
-                    }
-                }
-            }
-        }
+        )
 
         val maxDepth = 5
         val visited = hashSetOf(centerLower)
@@ -2044,6 +2204,124 @@ object WordFamilyAndConfusableEngine {
         return results.take(6)
     }
 
+    internal fun isTrivialInflectionPair(wordA: String, wordB: String): Boolean {
+        val a = wordA.trim().lowercase(Locale.US)
+        val b = wordB.trim().lowercase(Locale.US)
+        if (a == b || a.length < 3 || b.length < 3) return false
+        fun isInflectionOf(derived: String, base: String): Boolean {
+            if (derived.length <= base.length) return false
+            if (derived == "${base}s" || derived == "${base}es" || derived == "${base}ed" || derived == "${base}ing") return true
+            if (base.endsWith("e") && (derived == "${base}d" || derived == "${base.dropLast(1)}ing")) return true
+            if (base.endsWith("y") && (derived == "${base.dropLast(1)}ies" || derived == "${base.dropLast(1)}ied")) return true
+            val last = base.last()
+            if (last in 'b'..'z' && last !in setOf('e', 'i', 'o', 'u', 'w', 'x', 'y') &&
+                (derived == "$base${last}ed" || derived == "$base${last}ing")
+            ) {
+                return true
+            }
+            return false
+        }
+        return isInflectionOf(a, b) || isInflectionOf(b, a)
+    }
+
+    internal data class ConfusableCandidateInput(
+        val word: String,
+        val pos: String,
+        val meaning: String,
+        val phonetic: String = "",
+        val inUserWordbook: Boolean = false,
+        val isCommonLexicon: Boolean = false
+    )
+
+    internal data class RankedConfusableCandidate(
+        val input: ConfusableCandidateInput,
+        val score: Double,
+        val diffIndices: Set<Int>,
+        val mistakeCount: Int
+    )
+
+    /**
+     * 拼写相近词精排纯函数（便于单测）：
+     * - 过滤常规复数/过去式/分词变形（如 tend -> tends/tended/tending），避免挤占易混词名额；
+     * - 短词（4 字母，如 tend）对强同前缀词（prefix >= 3，如 tend -> tender / tense）放宽到编辑距离 <= 2；
+     * - 优先高混淆前缀包含对（tend/tender, suit/suite, statue/statute）与常见大纲词/用户词书词。
+     */
+    internal fun rankSpellingConfusables(
+        targetWord: String,
+        candidates: Collection<ConfusableCandidateInput>,
+        excludedKeys: Set<String> = emptySet(),
+        confusedCounts: Map<String, Int> = emptyMap(),
+        limit: Int = 8
+    ): List<RankedConfusableCandidate> {
+        val targetLower = targetWord.trim().lowercase(Locale.US)
+        if (targetLower.length < 2) return emptyList()
+
+        val baseMaxDist = when {
+            targetLower.length <= 4 -> 1
+            targetLower.length <= 6 -> 2
+            else -> 3
+        }
+
+        val scored = mutableListOf<RankedConfusableCandidate>()
+        val seen = HashSet<String>()
+        for (cand in candidates) {
+            val wl = cand.word.trim().lowercase(Locale.US)
+            if (wl.isEmpty() || wl == targetLower || wl.contains(" ") || wl in excludedKeys || !seen.add(wl)) continue
+
+            val mistCount = confusedCounts[wl] ?: 0
+            if (mistCount == 0 && isTrivialInflectionPair(targetLower, wl)) continue
+
+            val dist = damerauLevenshtein(targetLower, wl)
+            if (dist <= 0) continue
+
+            var prefix = 0
+            while (prefix < targetLower.length && prefix < wl.length && targetLower[prefix] == wl[prefix]) {
+                prefix++
+            }
+            var suffix = 0
+            while (suffix < targetLower.length - prefix && suffix < wl.length - prefix &&
+                targetLower[targetLower.length - 1 - suffix] == wl[wl.length - 1 - suffix]
+            ) {
+                suffix++
+            }
+
+            val hasCuratedTip = wl in CURATED_CONFUSABLE_TIPS
+            val isPrefixContained = (wl.startsWith(targetLower) || targetLower.startsWith(wl)) &&
+                abs(wl.length - targetLower.length) <= 3
+            val effectiveMaxDist = when {
+                targetLower.length == 4 && (prefix >= 3 || isPrefixContained || hasCuratedTip) -> 2
+                else -> baseMaxDist
+            }
+            if (mistCount == 0 && dist > effectiveMaxDist) continue
+
+            val diffIndices = computeDiffIndices(cand.word, targetWord)
+            if (mistCount == 0 && diffIndices.isEmpty()) continue
+            if (mistCount == 0 && !hasCuratedTip && !isPrefixContained && prefix < 2 && (prefix + suffix) < 3) continue
+
+            val maxLen = maxOf(targetLower.length, wl.length).coerceAtLeast(1)
+            val sim = 1.0 - dist.toDouble() / maxLen.toDouble()
+            val score = sim * 58.0 +
+                minOf(prefix, 5) * 10.0 +
+                minOf(suffix, 3) * 4.0 +
+                (if (isPrefixContained) 18.0 else 0.0) +
+                (if (mistCount > 0) 40.0 + mistCount * 5.0 else 0.0) +
+                (if (hasCuratedTip) 20.0 else 0.0) +
+                (if (cand.inUserWordbook) 12.0 else 0.0) +
+                (if (cand.isCommonLexicon) 10.0 else -6.0) -
+                dist * 7.0
+
+            scored.add(RankedConfusableCandidate(cand, score, diffIndices, mistCount))
+        }
+
+        return scored
+            .sortedWith(
+                compareByDescending<RankedConfusableCandidate> { it.score }
+                    .thenBy { it.input.word.length }
+                    .thenBy { it.input.word.lowercase(Locale.US) }
+            )
+            .take(limit)
+    }
+
     private suspend fun findSpellingConfusables(
         targetWord: String,
         excludedKeys: Set<String>,
@@ -2073,19 +2351,20 @@ object WordFamilyAndConfusableEngine {
             lookupCandidateMeta(cw, activeByLower)?.let { pool[cw] = it }
         }
 
-        // 2. 当前词书形近候选
+        // 2. 当前词书形近候选（对短词放宽长度差 <= 3 以覆盖 tend -> tender / tension 等高频混淆词）
+        val maxLenDiff = if (targetLower.length <= 5) 3 else 2
         for (item in activeWords) {
             val wl = item.word.trim().lowercase(Locale.US)
             if (wl.isEmpty() || wl.contains(" ") || wl in excludedKeys || wl in pool) continue
-            if (abs(wl.length - targetLower.length) > 2) continue
+            if (abs(wl.length - targetLower.length) > maxLenDiff) continue
             val (p, m) = toShortMeaning(item.word, item.pos.ifBlank { item.partOfSpeech }, item.meaning)
             if (m.isNotBlank()) {
-                pool[wl] = CandidateMeta(item.word.trim(), item.phonetic.trim(), p, m, true)
+                pool[wl] = CandidateMeta(item.word.trim(), item.phonetic.trim(), p, m, true, true)
             }
         }
 
-        // 3. SQLite 索引形近粗筛
-        val sqlCandidates = LexiconSqliteEngine.queryConfusableCandidates(targetWord, limit = 180)
+        // 3. SQLite 索引形近粗筛（优先 prefix3 与大纲高频词）
+        val sqlCandidates = LexiconSqliteEngine.queryConfusableCandidates(targetWord, limit = 220)
         for (entry in sqlCandidates) {
             val wl = entry.text.trim().lowercase(Locale.US)
             if (wl.isEmpty() || wl.contains(" ") || wl in excludedKeys || wl in pool) continue
@@ -2096,85 +2375,51 @@ object WordFamilyAndConfusableEngine {
                     phonetic = entry.phoneticUs.ifBlank { entry.phoneticUk }.trim(),
                     pos = p,
                     meaning = m,
-                    inUserWordbook = wl in activeByLower
+                    inUserWordbook = wl in activeByLower,
+                    isCommonLexicon = wl in activeByLower || isCommonLexiconSource(entry)
                 )
             }
         }
 
-        val maxDist = when {
-            targetLower.length <= 4 -> 1
-            targetLower.length <= 6 -> 2
-            else -> 3
-        }
-
-        data class ScoredConfusable(
-            val meta: CandidateMeta,
-            val score: Double,
-            val diffIndices: Set<Int>,
-            val mistakeCount: Int
+        val ranked = rankSpellingConfusables(
+            targetWord = targetWord,
+            candidates = pool.values.map { meta ->
+                ConfusableCandidateInput(
+                    word = meta.word,
+                    pos = meta.pos,
+                    meaning = meta.meaning,
+                    phonetic = meta.phonetic,
+                    inUserWordbook = meta.inUserWordbook,
+                    isCommonLexicon = meta.isCommonLexicon
+                )
+            },
+            excludedKeys = excludedKeys,
+            confusedCounts = confusedCounts,
+            limit = 8
         )
 
-        val scored = mutableListOf<ScoredConfusable>()
-        for ((wl, meta) in pool) {
-            val dist = damerauLevenshtein(targetLower, wl)
-            val mistCount = confusedCounts[wl] ?: 0
-            if (dist <= 0) continue
-            if (mistCount == 0 && dist > maxDist) continue
-
-            val diffIndices = computeDiffIndices(meta.word, targetWord)
-            if (mistCount == 0 && diffIndices.isEmpty()) continue
-
-            var prefix = 0
-            while (prefix < targetLower.length && prefix < wl.length && targetLower[prefix] == wl[prefix]) {
-                prefix++
-            }
-            var suffix = 0
-            while (suffix < targetLower.length - prefix && suffix < wl.length - prefix &&
-                targetLower[targetLower.length - 1 - suffix] == wl[wl.length - 1 - suffix]
-            ) {
-                suffix++
-            }
-            val hasCuratedTip = wl in CURATED_CONFUSABLE_TIPS
-            if (mistCount == 0 && !hasCuratedTip && prefix < 2 && (prefix + suffix) < 3) continue
-
-            val maxLen = maxOf(targetLower.length, wl.length).coerceAtLeast(1)
-            val sim = 1.0 - dist.toDouble() / maxLen.toDouble()
-            val score = sim * 60.0 +
-                minOf(prefix, 5) * 9.0 +
-                minOf(suffix, 3) * 4.0 +
-                (if (mistCount > 0) 40.0 + mistCount * 5.0 else 0.0) +
-                (if (hasCuratedTip) 22.0 else 0.0) +
-                (if (meta.inUserWordbook) 10.0 else 0.0) -
-                dist * 8.0
-
-            scored.add(ScoredConfusable(meta, score, diffIndices, mistCount))
+        return ranked.map { sc ->
+            val wl = sc.input.word.lowercase(Locale.US)
+            val activeItem = activeByLower[wl]
+            val uCode = unitCodeResolver(activeItem)
+            val tip = buildConfusableTip(
+                targetWord = targetWord,
+                candWord = sc.input.word,
+                mistakeCount = sc.mistakeCount,
+                bookTitle = if (activeItem != null) activeBookTitle else "",
+                unitCode = uCode
+            )
+            ConfusableWordItem(
+                word = sc.input.word,
+                pos = sc.input.pos,
+                meaning = sc.input.meaning,
+                phonetic = formatSlashPhonetic(sc.input.phonetic),
+                diffIndices = sc.diffIndices,
+                tipText = tip,
+                inUserWordbook = sc.input.inUserWordbook,
+                mistakeCount = sc.mistakeCount
+            )
         }
-
-        return scored
-            .sortedByDescending { it.score }
-            .take(6)
-            .map { sc ->
-                val wl = sc.meta.word.lowercase(Locale.US)
-                val activeItem = activeByLower[wl]
-                val uCode = unitCodeResolver(activeItem)
-                val tip = buildConfusableTip(
-                    targetWord = targetWord,
-                    candWord = sc.meta.word,
-                    mistakeCount = sc.mistakeCount,
-                    bookTitle = if (activeItem != null) activeBookTitle else "",
-                    unitCode = uCode
-                )
-                ConfusableWordItem(
-                    word = sc.meta.word,
-                    pos = sc.meta.pos,
-                    meaning = sc.meta.meaning,
-                    phonetic = formatSlashPhonetic(sc.meta.phonetic),
-                    diffIndices = sc.diffIndices,
-                    tipText = tip,
-                    inUserWordbook = sc.meta.inUserWordbook,
-                    mistakeCount = sc.mistakeCount
-                )
-            }
     }
 
     private fun buildConfusableTip(
@@ -2274,6 +2519,8 @@ object WordFamilyAndConfusableEngine {
         data class RawCand(
             val wordLower: String,
             var fromCurated: Boolean = false,
+            var fromReverseAi: Boolean = false,
+            var reverseAiSense: String = "",
             var fromWordbook: Boolean = false,
             var sqlEntry: LexiconSqliteEntry? = null
         )
@@ -2288,6 +2535,18 @@ object WordFamilyAndConfusableEngine {
             if (targetLower.length >= 4 && wl.startsWith(targetLower)) return true
             if (wl.length >= 4 && targetLower.startsWith(wl)) return true
             return false
+        }
+
+        // 层 0：反向复用其他词条已导入的 AI 精校同义词组（双向共享）
+        LexiconSqliteEngine.findReverseAiSynonymsSync(targetLower, limit = 8).forEach { (sense, peers) ->
+            for (peer in peers) {
+                val peerLower = peer.trim().lowercase(Locale.US)
+                if (!isSameRootOrExcluded(peerLower)) {
+                    val holder = candMap.getOrPut(peerLower) { RawCand(peerLower) }
+                    holder.fromReverseAi = true
+                    if (holder.reverseAiSense.isBlank()) holder.reverseAiSense = sense
+                }
+            }
         }
 
         // 层 1：内置高频四六级 / 雅思核心同义词簇
@@ -2328,6 +2587,7 @@ object WordFamilyAndConfusableEngine {
             val meta: CandidateMeta,
             val sharedGlosses: List<String>,
             val fromCurated: Boolean,
+            val reverseAiSense: String,
             val score: Int
         )
 
@@ -2341,7 +2601,8 @@ object WordFamilyAndConfusableEngine {
                         phonetic = sql.phoneticUs.ifBlank { sql.phoneticUk }.trim(),
                         pos = p,
                         meaning = m,
-                        inUserWordbook = activeByLower.containsKey(wl)
+                        inUserWordbook = activeByLower.containsKey(wl),
+                        isCommonLexicon = activeByLower.containsKey(wl) || isCommonLexiconSource(sql)
                     )
                 } else null
             } ?: continue
@@ -2357,8 +2618,8 @@ object WordFamilyAndConfusableEngine {
                 emptyList()
             }
 
-            // 非内置同义词簇必须精确命中至少 1 个中文核心义，杜绝模糊子串误匹配
-            if (!raw.fromCurated && shared.isEmpty()) continue
+            // 非内置/非 AI 反向同义词簇必须精确命中至少 1 个中文核心义，杜绝模糊子串误匹配
+            if (!raw.fromCurated && !raw.fromReverseAi && shared.isEmpty()) continue
 
             val candPosFlags = parsePosFlags(meta.pos)
             val posMatched = targetPosFlags.isNotEmpty() &&
@@ -2366,23 +2627,26 @@ object WordFamilyAndConfusableEngine {
                 targetPosFlags.any { it in candPosFlags }
 
             var score = 0
+            if (raw.fromReverseAi) score += 68
             if (raw.fromCurated) score += 55
             score += shared.size.coerceAtMost(3) * 28
             if (meta.inUserWordbook || raw.fromWordbook) score += 18
+            if (meta.isCommonLexicon) score += 10 else score -= 10
             if (posMatched) {
-                score += 15
-            } else if (!raw.fromCurated && targetPosFlags.isNotEmpty() && candPosFlags.isNotEmpty()) {
-                score -= 12
+                score += 16
+            } else if (!raw.fromCurated && !raw.fromReverseAi && targetPosFlags.isNotEmpty() && candPosFlags.isNotEmpty()) {
+                score -= 24
             }
             if ((raw.sqlEntry?.wordErrorCount ?: 0) > 0) score += 6
             if (wl.length > 14) score -= 8
 
-            if (score >= 22) {
+            if (score >= 24) {
                 scored.add(
                     ScoredSynonym(
                         meta = meta,
                         sharedGlosses = shared,
                         fromCurated = raw.fromCurated,
+                        reverseAiSense = raw.reverseAiSense,
                         score = score
                     )
                 )
@@ -2401,6 +2665,7 @@ object WordFamilyAndConfusableEngine {
                 val activeItem = activeByLower[wl]
                 val uCode = unitCodeResolver(activeItem)
                 val sharedText = when {
+                    sc.reverseAiSense.isNotBlank() -> "义项：${sc.reverseAiSense}"
                     sc.sharedGlosses.isNotEmpty() -> "同义：${sc.sharedGlosses.take(2).joinToString(" / ")}"
                     sc.fromCurated -> "核心近义词"
                     else -> ""
@@ -2413,7 +2678,8 @@ object WordFamilyAndConfusableEngine {
                     sharedGloss = sharedText,
                     inUserWordbook = activeItem != null,
                     wordbookTitle = if (activeItem != null) activeBookTitle else "",
-                    unitCode = uCode
+                    unitCode = uCode,
+                    senseGroup = sc.reverseAiSense
                 )
             }
     }

@@ -429,6 +429,7 @@ object LexiconSqliteEngine {
                 )
                 """.trimIndent()
             )
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_ai_rel_parent ON $TABLE_AI_WORD_RELATIONS(parent_word)")
             val requiredColumns = mapOf(
                 COL_WORD_LEN to "INTEGER DEFAULT 0",
                 COL_PREFIX2 to "TEXT DEFAULT ''",
@@ -1732,9 +1733,14 @@ object LexiconSqliteEngine {
     }
 
     /**
-     * 毫秒级拼写形近词索引粗筛：先走 (prefix2, word_len) 复合索引，再补少量同尾/近长词捕获首字母差异（如 affect/effect）
+     * 毫秒级拼写形近词索引粗筛：
+     * 0. 优先按前 3 字母 (prefix3) 命中高易混同前缀簇（如 tend -> tender / tent / tense / tenant），防短词被 limit 挤掉；
+     * 1. 再走 (prefix2, word_len) 复合索引；
+     * 2. 补充首字母相同 + 近长词捕获第 2 字母差异（adapt/adept）；
+     * 3. 捕获首字母不同但主体相同的形近词（affect/effect, tend/bend/mend）。
+     * 所有查询优先返回常见大纲词与用户词书词，避免生僻词典噪点占满配额。
      */
-    suspend fun queryConfusableCandidates(word: String, limit: Int = 180): List<LexiconSqliteEntry> = withContext(Dispatchers.IO) {
+    suspend fun queryConfusableCandidates(word: String, limit: Int = 220): List<LexiconSqliteEntry> = withContext(Dispatchers.IO) {
         val clean = word.trim().lowercase(java.util.Locale.US)
         if (clean.length < 2 || clean.contains(" ")) return@withContext emptyList()
         val db = dbHelper?.readableDatabase ?: return@withContext emptyList()
@@ -1744,29 +1750,56 @@ object LexiconSqliteEngine {
 
         val minLen = (clean.length - 2).coerceAtLeast(2)
         val maxLen = clean.length + 2
+        val maxPrefix3Len = clean.length + 3
         val p2 = clean.take(2)
+        val commonOrder = "CASE WHEN $COL_SOURCE IN ('ecdict_core','wordbook_learned','mastered_sync','ai_grading_learned') OR $COL_STUDY_STATUS > 0 THEN 0 ELSE 1 END ASC, $COL_WORD_LEN ASC"
 
         runCatching {
-            // 1. 复合索引 (prefix2, word_len) 极速剪枝
-            val c1 = db.query(
-                TABLE_WORDS,
-                null,
-                "$COL_PREFIX2 = ? AND $COL_WORD_LEN BETWEEN ? AND ?",
-                arrayOf(p2, minLen.toString(), maxLen.toString()),
-                null,
-                null,
-                "$COL_WORD_LEN ASC",
-                limit.toString()
-            )
-            while (c1.moveToNext() && out.size < limit) {
-                val entry = readEntryFromCursor(c1, TABLE_WORDS)
-                if (seen.add(entry.text.lowercase(java.util.Locale.US))) {
-                    out.add(entry)
+            // 0. 前 3 字母强匹配（如 tend -> ten* 稳抓 tender / tent / tense / tenant / tendon）
+            if (clean.length >= 3) {
+                val p3 = clean.take(3)
+                val upper3 = prefixRangeUpperBound(p3)
+                val c0 = db.query(
+                    TABLE_WORDS,
+                    null,
+                    "$COL_WORD >= ? COLLATE NOCASE AND $COL_WORD < ? COLLATE NOCASE AND $COL_WORD_LEN BETWEEN ? AND ?",
+                    arrayOf(p3, upper3, minLen.toString(), maxPrefix3Len.toString()),
+                    null,
+                    null,
+                    commonOrder,
+                    "90"
+                )
+                while (c0.moveToNext() && out.size < limit) {
+                    val entry = readEntryFromCursor(c0, TABLE_WORDS)
+                    if (seen.add(entry.text.lowercase(java.util.Locale.US))) {
+                        out.add(entry)
+                    }
                 }
+                c0.close()
             }
-            c1.close()
 
-            // 2. 补充首字母相同 + 长度差 <= 1 的一批词（捕获第 2 个字母不同如 desert/disert、adapt/adept、alter/altar）
+            // 1. 复合索引 (prefix2, word_len) 极速剪枝
+            if (out.size < limit) {
+                val c1 = db.query(
+                    TABLE_WORDS,
+                    null,
+                    "$COL_PREFIX2 = ? AND $COL_WORD_LEN BETWEEN ? AND ?",
+                    arrayOf(p2, minLen.toString(), maxLen.toString()),
+                    null,
+                    null,
+                    commonOrder,
+                    (limit - out.size).coerceAtLeast(1).toString()
+                )
+                while (c1.moveToNext() && out.size < limit) {
+                    val entry = readEntryFromCursor(c1, TABLE_WORDS)
+                    if (seen.add(entry.text.lowercase(java.util.Locale.US))) {
+                        out.add(entry)
+                    }
+                }
+                c1.close()
+            }
+
+            // 2. 补充首字母相同 + 长度差 <= 1 的一批词（捕获第 2 个字母不同如 desert/disert、adapt/adept、alter/altar、tend/trend）
             if (out.size < limit) {
                 val first = clean.take(1)
                 val upper = prefixRangeUpperBound(first)
@@ -1777,7 +1810,7 @@ object LexiconSqliteEngine {
                     arrayOf(first, upper, (clean.length - 1).coerceAtLeast(2).toString(), (clean.length + 1).toString()),
                     null,
                     null,
-                    "$COL_WORD_LEN ASC",
+                    commonOrder,
                     "80"
                 )
                 while (c2.moveToNext() && out.size < limit) {
@@ -1789,7 +1822,7 @@ object LexiconSqliteEngine {
                 c2.close()
             }
 
-            // 3. 捕获首字母不同但主体完全相同的经典形近词（如 affect/effect, emigrate/immigrate, allusion/illusion）
+            // 3. 捕获首字母不同但主体完全相同的经典形近词（如 affect/effect, emigrate/immigrate, allusion/illusion, tend/bend/mend）
             if (clean.length >= 4 && out.size < limit) {
                 val tail = clean.substring(1)
                 val c3 = db.query(
@@ -1799,8 +1832,8 @@ object LexiconSqliteEngine {
                     arrayOf("_$tail", clean.length.toString(), (clean.length + 1).toString()),
                     null,
                     null,
-                    "$COL_WORD ASC",
-                    "12"
+                    commonOrder,
+                    "16"
                 )
                 while (c3.moveToNext() && out.size < limit) {
                     val entry = readEntryFromCursor(c3, TABLE_WORDS)
@@ -1928,6 +1961,7 @@ object LexiconSqliteEngine {
             val whereParts = cleanTokens.map { "$COL_MEANING_ZH LIKE ?" }
             val whereSql = "(${whereParts.joinToString(" OR ")}) AND $COL_WORD NOT LIKE '% %'"
             val args = cleanTokens.map { "%$it%" }.toTypedArray()
+            val commonOrder = "CASE WHEN $COL_SOURCE IN ('ecdict_core','wordbook_learned','mastered_sync','ai_grading_learned') OR $COL_STUDY_STATUS > 0 THEN 0 ELSE 1 END ASC, $COL_WORD_ERROR_COUNT DESC, $COL_WORD_LEN ASC"
             val c = db.query(
                 TABLE_WORDS,
                 null,
@@ -1935,7 +1969,7 @@ object LexiconSqliteEngine {
                 args,
                 null,
                 null,
-                "$COL_WORD_ERROR_COUNT DESC, $COL_WORD_LEN ASC",
+                commonOrder,
                 (limit * 2).toString()
             )
             while (c.moveToNext() && out.size < limit) {
@@ -2220,6 +2254,78 @@ object LexiconSqliteEngine {
                             synonymsBySense = AiWordRelationsCodec.deserializeSynonyms(c.getString(4).orEmpty()),
                             updatedAt = c.getLong(5)
                         )
+                    }
+                }
+            }
+        }
+        return out
+    }
+
+    /**
+     * 反向查表：查找 ai_word_relations 中 parent_word 命中指定父词集合的独立 AI 记录，
+     * 便于父词家族树自动补全未在父词 fam 中列出的已精校子词及其下级子树。
+     */
+    fun getAiWordRelationsByParentBatchSync(parentsLower: Collection<String>): List<AiWordRelationRecord> {
+        val cleanList = parentsLower.map { it.trim().lowercase(java.util.Locale.US) }.filter { it.isNotEmpty() }.distinct()
+        if (cleanList.isEmpty()) return emptyList()
+        val db = dbHelper?.readableDatabase ?: return emptyList()
+        val out = mutableListOf<AiWordRelationRecord>()
+        runCatching {
+            val placeholders = cleanList.joinToString(",") { "?" }
+            db.rawQuery(
+                "SELECT word_lower, parent_word, root_note, family_json, synonyms_json, updated_at FROM $TABLE_AI_WORD_RELATIONS WHERE parent_word IN ($placeholders)",
+                cleanList.toTypedArray()
+            ).use { c ->
+                while (c.moveToNext()) {
+                    val wl = c.getString(0)?.trim()?.lowercase(java.util.Locale.US).orEmpty()
+                    if (wl.isEmpty()) continue
+                    out.add(
+                        AiWordRelationRecord(
+                            wordLower = wl,
+                            parentWord = c.getString(1)?.trim()?.lowercase(java.util.Locale.US).orEmpty(),
+                            rootNote = c.getString(2)?.trim().orEmpty(),
+                            familyEdges = AiWordRelationsCodec.deserializeFamilyEdges(c.getString(3).orEmpty(), wl),
+                            synonymsBySense = AiWordRelationsCodec.deserializeSynonyms(c.getString(4).orEmpty()),
+                            updatedAt = c.getLong(5)
+                        )
+                    )
+                }
+            }
+        }
+        return out
+    }
+
+    /**
+     * 反向检索 AI 精校同义词：当查询词本身尚无独立 AI 记录时，
+     * 自动复用其他已精校词条 syn 中提到过该词的同义词组（双向共享 AI 精校成果）。
+     */
+    fun findReverseAiSynonymsSync(targetLower: String, limit: Int = 8): List<Pair<String, List<String>>> {
+        val clean = targetLower.trim().lowercase(java.util.Locale.US)
+        if (clean.length < 2) return emptyList()
+        val db = dbHelper?.readableDatabase ?: return emptyList()
+        val out = mutableListOf<Pair<String, List<String>>>()
+        runCatching {
+            db.rawQuery(
+                "SELECT word_lower, synonyms_json FROM $TABLE_AI_WORD_RELATIONS WHERE synonyms_json LIKE ? COLLATE NOCASE LIMIT ?",
+                arrayOf("%\"$clean\"%", limit.toString())
+            ).use { c ->
+                while (c.moveToNext()) {
+                    val sourceWord = c.getString(0)?.trim()?.lowercase(java.util.Locale.US).orEmpty()
+                    if (sourceWord.isEmpty() || sourceWord == clean) continue
+                    val synMap = AiWordRelationsCodec.deserializeSynonyms(c.getString(1).orEmpty())
+                    for ((sense, groupWords) in synMap) {
+                        if (groupWords.any { it.trim().equals(clean, ignoreCase = true) }) {
+                            val peers = buildList {
+                                add(sourceWord)
+                                groupWords.forEach { w ->
+                                    val wl = w.trim().lowercase(java.util.Locale.US)
+                                    if (wl.isNotEmpty() && wl != clean && wl != sourceWord) add(w.trim())
+                                }
+                            }
+                            if (peers.isNotEmpty()) {
+                                out.add(sense to peers)
+                            }
+                        }
                     }
                 }
             }

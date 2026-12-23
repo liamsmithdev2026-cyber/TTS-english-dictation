@@ -1,0 +1,156 @@
+package com.k2fsa.sherpa.onnx.dictation.engine
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class WordFamilyAndConfusableEngineTest {
+
+    @Test
+    fun mergeAiFamilyEdges_sameBatchTimestamp_graftsMissingGrandchildDeceptiveness() {
+        val sameTs = 1700000000000L
+        val deceiveRec = AiWordRelationRecord(
+            wordLower = "deceive",
+            familyEdges = listOf(
+                AiFamilyEdge("deceit", "deceive", "-t", "n.", "欺骗，诡计"),
+                AiFamilyEdge("deceitful", "deceit", "+ful", "adj.", "欺骗性的"),
+                AiFamilyEdge("deception", "deceive", "-ption", "n.", "欺骗，骗局"),
+                AiFamilyEdge("deceptive", "deceive", "-ptive", "adj.", "欺骗性的，误导的"),
+                AiFamilyEdge("deceptively", "deceptive", "+ly", "adv.", "极具欺骗性地"),
+                AiFamilyEdge("deceiver", "deceive", "+r", "n.", "欺骗者，骗子")
+            ),
+            updatedAt = sameTs
+        )
+        val deceptiveRec = AiWordRelationRecord(
+            wordLower = "deceptive",
+            parentWord = "deceive",
+            familyEdges = listOf(
+                AiFamilyEdge("deceptively", "deceptive", "+ly", "adv.", "令人误解地，欺骗性地"),
+                AiFamilyEdge("deceptiveness", "deceptive", "+ness", "n.", "欺骗性")
+            ),
+            updatedAt = sameTs
+        )
+
+        val db = mapOf("deceive" to deceiveRec, "deceptive" to deceptiveRec)
+        val merged = WordFamilyAndConfusableEngine.mergeAiFamilyEdges(
+            centerLower = "deceive",
+            aiRecord = deceiveRec,
+            fetchRecordsByWord = { keys -> keys.mapNotNull { k -> db[k]?.let { k to it } }.toMap() },
+            fetchRecordsByParent = { parents -> db.values.filter { it.parentWord in parents } }
+        )
+
+        val underDeceptive = merged["deceptive"].orEmpty().map { it.word }
+        assertEquals(listOf("deceptively", "deceptiveness"), underDeceptive)
+    }
+
+    @Test
+    fun mergeAiFamilyEdges_olderChildStillAddsMissingGrandchild_newerChildAlsoUpdatesExisting() {
+        val deceiveRec = AiWordRelationRecord(
+            wordLower = "deceive",
+            familyEdges = listOf(
+                AiFamilyEdge("deceptive", "deceive", "-ptive", "adj.", "欺骗性的"),
+                AiFamilyEdge("deceptively", "deceptive", "+ly", "adv.", "父记录旧释义")
+            ),
+            updatedAt = 2000L
+        )
+        val olderDeceptiveRec = AiWordRelationRecord(
+            wordLower = "deceptive",
+            parentWord = "deceive",
+            familyEdges = listOf(
+                AiFamilyEdge("deceptively", "deceptive", "+ly", "adv.", "子记录更早释义"),
+                AiFamilyEdge("deceptiveness", "deceptive", "+ness", "n.", "欺骗性")
+            ),
+            updatedAt = 1000L
+        )
+        val mergedWithOlder = WordFamilyAndConfusableEngine.mergeAiFamilyEdges(
+            centerLower = "deceive",
+            aiRecord = deceiveRec,
+            fetchRecordsByWord = { keys -> keys.filter { it == "deceptive" }.associateWith { olderDeceptiveRec } }
+        )
+        val kidsOlder = mergedWithOlder["deceptive"].orEmpty()
+        assertEquals(listOf("deceptively", "deceptiveness"), kidsOlder.map { it.word })
+        assertEquals("父记录旧释义", kidsOlder.first { it.word == "deceptively" }.meaning)
+
+        val newerDeceptiveRec = olderDeceptiveRec.copy(
+            familyEdges = listOf(
+                AiFamilyEdge("deceptively", "deceptive", "+ly", "adv.", "子记录最新精校释义"),
+                AiFamilyEdge("deceptiveness", "deceptive", "+ness", "n.", "欺骗性")
+            ),
+            updatedAt = 3000L
+        )
+        val mergedWithNewer = WordFamilyAndConfusableEngine.mergeAiFamilyEdges(
+            centerLower = "deceive",
+            aiRecord = deceiveRec,
+            fetchRecordsByWord = { keys -> keys.filter { it == "deceptive" }.associateWith { newerDeceptiveRec } }
+        )
+        val kidsNewer = mergedWithNewer["deceptive"].orEmpty()
+        assertEquals(listOf("deceptively", "deceptiveness"), kidsNewer.map { it.word })
+        assertEquals("子记录最新精校释义", kidsNewer.first { it.word == "deceptively" }.meaning)
+    }
+
+    @Test
+    fun mergeAiFamilyEdges_reverseParentDiscovery_attachesMissingChildAndItsSubtree() {
+        val deceiveRec = AiWordRelationRecord(
+            wordLower = "deceive",
+            familyEdges = listOf(
+                AiFamilyEdge("deception", "deceive", "-ption", "n.", "欺骗")
+            ),
+            updatedAt = 1000L
+        )
+        val deceptiveRec = AiWordRelationRecord(
+            wordLower = "deceptive",
+            parentWord = "deceive",
+            familyEdges = listOf(
+                AiFamilyEdge("deceptively", "deceptive", "+ly", "adv.", "欺骗性地"),
+                AiFamilyEdge("deceptiveness", "deceptive", "+ness", "n.", "欺骗性")
+            ),
+            updatedAt = 1000L
+        )
+        val db = mapOf("deceive" to deceiveRec, "deceptive" to deceptiveRec)
+        val merged = WordFamilyAndConfusableEngine.mergeAiFamilyEdges(
+            centerLower = "deceive",
+            aiRecord = deceiveRec,
+            fetchRecordsByWord = { keys -> keys.mapNotNull { k -> db[k]?.let { k to it } }.toMap() },
+            fetchRecordsByParent = { parents -> db.values.filter { it.parentWord in parents } },
+            resolveNodeMeta = { "adj." to "欺骗性的" }
+        )
+
+        assertTrue(merged["deceive"].orEmpty().any { it.word == "deceptive" })
+        assertEquals(listOf("deceptively", "deceptiveness"), merged["deceptive"].orEmpty().map { it.word })
+    }
+
+    @Test
+    fun rankSpellingConfusables_tendIncludesTenderTentTenseTrendAndExcludesInflections() {
+        val candidates = listOf(
+            WordFamilyAndConfusableEngine.ConfusableCandidateInput("tender", "adj.", "温柔的，嫩的；v. 提出", isCommonLexicon = true),
+            WordFamilyAndConfusableEngine.ConfusableCandidateInput("tent", "n.", "帐篷", isCommonLexicon = true),
+            WordFamilyAndConfusableEngine.ConfusableCandidateInput("tense", "adj.", "紧张的；n. 时态", isCommonLexicon = true),
+            WordFamilyAndConfusableEngine.ConfusableCandidateInput("trend", "n.", "趋势，潮流", isCommonLexicon = true),
+            WordFamilyAndConfusableEngine.ConfusableCandidateInput("tends", "v.", "趋向（三单）", isCommonLexicon = true),
+            WordFamilyAndConfusableEngine.ConfusableCandidateInput("tended", "v.", "趋向（过去式）", isCommonLexicon = true),
+            WordFamilyAndConfusableEngine.ConfusableCandidateInput("tending", "v.", "趋向（分词）", isCommonLexicon = true),
+            WordFamilyAndConfusableEngine.ConfusableCandidateInput("bend", "v.", "弯曲", isCommonLexicon = true),
+            WordFamilyAndConfusableEngine.ConfusableCandidateInput("mend", "v.", "修补", isCommonLexicon = true),
+            WordFamilyAndConfusableEngine.ConfusableCandidateInput("fend", "v.", "抵挡", isCommonLexicon = false),
+            WordFamilyAndConfusableEngine.ConfusableCandidateInput("rend", "v.", "撕裂", isCommonLexicon = false),
+            WordFamilyAndConfusableEngine.ConfusableCandidateInput("team", "n.", "团队", isCommonLexicon = true)
+        )
+
+        val ranked = WordFamilyAndConfusableEngine.rankSpellingConfusables(
+            targetWord = "tend",
+            candidates = candidates,
+            limit = 8
+        )
+        val words = ranked.map { it.input.word }
+
+        assertTrue("Expected tender in $words", "tender" in words)
+        assertTrue("Expected tent in $words", "tent" in words)
+        assertTrue("Expected tense in $words", "tense" in words)
+        assertTrue("Expected trend in $words", "trend" in words)
+        assertFalse("Inflection tends should be excluded", "tends" in words)
+        assertFalse("Inflection tended should be excluded", "tended" in words)
+        assertFalse("Inflection tending should be excluded", "tending" in words)
+        assertFalse("Unrelated dist=2 prefix=2 word team should be excluded", "team" in words)
+    }
+}
