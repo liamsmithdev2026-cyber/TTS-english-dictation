@@ -231,14 +231,28 @@ fun AiErrorImportScreen(
     var pendingTxtFile by remember { mutableStateOf<PendingTxtFile?>(null) }
 
     var allWordbookWords by remember { mutableStateOf<List<WordItem>>(emptyList()) }
+    var globalFinalCheckCount by remember { mutableStateOf(0) }
 
     fun refreshWords() {
         scope.launch {
             val wbId = currentWb?.id ?: ""
-            if (wbId.isNotBlank()) {
-                allWordbookWords = repository.getWords(wbId)
-            } else {
-                allWordbookWords = emptyList()
+            val curWords = if (wbId.isNotBlank()) repository.getWords(wbId) else emptyList()
+            allWordbookWords = curWords
+            globalFinalCheckCount = withContext(Dispatchers.IO) {
+                val books = repository.getAllWordbooks()
+                    .filter { it.id != WordbookRepository.LEARNED_ARCHIVE_WORDBOOK_ID }
+                var total = 0
+                for (wb in books) {
+                    val words = if (wb.id == wbId) curWords else repository.getWords(wb.id)
+                    total += words.count { w ->
+                        val streak = maxOf(w.consecutiveCorrectCount, w.seqCorrectStreak)
+                        w.studyStatus != 3 &&
+                            com.k2fsa.sherpa.onnx.dictation.engine.DualTrackQuizEngine.effectiveTrack(w) ==
+                            com.k2fsa.sherpa.onnx.dictation.engine.DualTrackQuizEngine.TRACK_WRITE &&
+                            (w.studyStatus == 2 || w.isInFinalCheck || streak >= effectiveTargetStreak)
+                    }
+                }
+                total
             }
         }
     }
@@ -281,14 +295,18 @@ fun AiErrorImportScreen(
                     )
                     gradingResult = updatedResult
                     refreshWords()
+                    WordbookHubSnapshotCache.warmUp(context, repository)
 
                     if (channel == ChannelMode.FINAL_VERIFICATION) {
                         val blockMsg = if (updatedResult.interceptedCount > 0) {
                             " | 拦截 ${updatedResult.interceptedCount} 词"
                         } else ""
+                        val crossMsg = if (updatedResult.crossBookMatchedTitles.isNotEmpty()) {
+                            "（已跨书匹配：${updatedResult.crossBookMatchedTitles.joinToString("、")}）"
+                        } else ""
                         Toast.makeText(
                             context,
-                            "熟词终检完成：标熟 ${updatedResult.finalCheckPassedCount} 词 | 打回 ${updatedResult.finalCheckFailedCount} 词$blockMsg",
+                            "熟词终检完成：标熟 ${updatedResult.finalCheckPassedCount} 词 | 打回 ${updatedResult.finalCheckFailedCount} 词$blockMsg$crossMsg",
                             Toast.LENGTH_LONG
                         ).show()
                     } else {
@@ -435,12 +453,13 @@ fun AiErrorImportScreen(
 
             HorizontalDivider(thickness = 1.dp, color = palette.hairline)
 
-            // 横轨 02：熟词终检
-            val canUseFinalCheck = pendingFinalCheckCount > 0 && !isProcessing
+            // 横轨 02：熟词终检（全词书通用：任一词书存在待终检词即可直接导入，自动跨书匹配无需切书）
+            val effectiveFinalCheckCount = maxOf(pendingFinalCheckCount, globalFinalCheckCount)
+            val canUseFinalCheck = effectiveFinalCheckCount > 0 && !isProcessing
             SwissRailRow(
                 indexText = "02",
                 title = "熟词终检",
-                inlineCount = pendingFinalCheckCount,
+                inlineCount = effectiveFinalCheckCount,
                 palette = palette,
                 enabled = canUseFinalCheck,
                 primaryBg = palette.ch2SolidBg,

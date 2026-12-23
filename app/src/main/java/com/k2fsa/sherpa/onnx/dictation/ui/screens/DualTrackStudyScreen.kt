@@ -8111,9 +8111,9 @@ private fun RealWordInspectCard(
                             }
                         },
                         onTokenDoubleClick = onInspectDictionary?.let { openDict ->
-                            {
+                            { token ->
                                 cardWordPeek = null
-                                val clean = item.word.trim()
+                                val clean = token.lookupWord.ifBlank { item.word.trim() }
                                 if (clean.isNotEmpty()) openDict(clean)
                             }
                         }
@@ -8139,11 +8139,11 @@ private fun RealWordInspectCard(
                 QuickWordPeekBubble(
                     peek = cardWordPeek,
                     peekTick = cardWordPeekTick,
-                    hintText = if (onInspectDictionary != null) "双击短语看详情 ›" else "",
                     onDismiss = { cardWordPeek = null },
                     onBubbleActionClick = {
+                        val targetWord = cardWordPeek?.queryWord?.ifBlank { cardWordPeek?.displayWord.orEmpty() }.orEmpty()
                         cardWordPeek = null
-                        val clean = item.word.trim()
+                        val clean = targetWord.ifBlank { item.word.trim() }
                         if (clean.isNotEmpty()) onInspectDictionary?.invoke(clean)
                     }
                 )

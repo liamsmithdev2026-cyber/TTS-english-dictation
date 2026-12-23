@@ -1484,9 +1484,15 @@ object WordFamilyAndConfusableEngine {
         )
     }
 
-    private fun formatSlashPhonetic(raw: String): String {
+    private val POS_ONLY_PHONETIC_REGEX = Regex(
+        """^[/\[\s]*(?:phr|adj|adv|vt|vi|prep|conj|pron|num|art|interj|int|aux|abbr|v|n|a|ad)\.(?:\s*[/&,\s]\s*(?:phr|adj|adv|vt|vi|prep|conj|pron|num|art|interj|int|aux|abbr|v|n|a|ad)\.)*[/\]\s]*$""",
+        RegexOption.IGNORE_CASE
+    )
+
+    internal fun formatSlashPhonetic(raw: String): String {
         val t = raw.trim()
         if (t.isEmpty()) return ""
+        if (POS_ONLY_PHONETIC_REGEX.matches(t)) return ""
         return if ((t.startsWith("/") && t.endsWith("/")) || (t.startsWith("[") && t.endsWith("]"))) {
             t
         } else {
@@ -1520,15 +1526,28 @@ object WordFamilyAndConfusableEngine {
     private fun lookupCandidateMeta(wordLower: String, activeByLower: Map<String, WordItem>): CandidateMeta? {
         activeByLower[wordLower]?.let { inBook ->
             val (p, m) = toShortMeaning(inBook.word, inBook.pos.ifBlank { inBook.partOfSpeech }, inBook.meaning)
-            if (m.isNotBlank()) return CandidateMeta(inBook.word.trim(), inBook.phonetic.trim(), p, m, true, true)
+            if (m.isNotBlank()) {
+                val cleanBookPhonetic = formatSlashPhonetic(inBook.phonetic).ifBlank {
+                    val sqlPh = LexiconSqliteEngine.lookupSync(wordLower)?.let { s ->
+                        formatSlashPhonetic(s.phoneticUs.ifBlank { s.phoneticUk })
+                    }.orEmpty()
+                    sqlPh.ifBlank {
+                        BuiltinEcDictProvider.find(wordLower)?.let { b -> formatSlashPhonetic(b.phonetic) }.orEmpty()
+                    }
+                }
+                return CandidateMeta(inBook.word.trim(), cleanBookPhonetic, p, m, true, true)
+            }
         }
         LexiconSqliteEngine.lookupSync(wordLower)?.let { inSql ->
             if (inSql.meaningZh.isNotBlank()) {
                 val (p, m) = toShortMeaning(inSql.text, inSql.pos, inSql.meaningZh)
                 if (m.isNotBlank()) {
+                    val cleanSqlPhonetic = formatSlashPhonetic(inSql.phoneticUs.ifBlank { inSql.phoneticUk }).ifBlank {
+                        BuiltinEcDictProvider.find(wordLower)?.let { b -> formatSlashPhonetic(b.phonetic) }.orEmpty()
+                    }
                     return CandidateMeta(
                         inSql.text.trim(),
-                        inSql.phoneticUs.ifBlank { inSql.phoneticUk }.trim(),
+                        cleanSqlPhonetic,
                         p,
                         m,
                         false,
@@ -1541,7 +1560,7 @@ object WordFamilyAndConfusableEngine {
             if (inBuiltin.meaning.isNotBlank()) {
                 val (p, m) = toShortMeaning(inBuiltin.word, "", inBuiltin.meaning)
                 if (m.isNotBlank()) {
-                    return CandidateMeta(inBuiltin.word.trim(), inBuiltin.phonetic.trim(), p, m, false, true)
+                    return CandidateMeta(inBuiltin.word.trim(), formatSlashPhonetic(inBuiltin.phonetic), p, m, false, true)
                 }
             }
         }

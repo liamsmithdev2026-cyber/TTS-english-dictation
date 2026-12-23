@@ -1139,15 +1139,9 @@ fun WordSearchScreen(
                                 }
 
                                 if (isPhraseHeader) {
-                                    Text(
-                                        text = "长按短语内单词看释义 · 双击单词查详情",
-                                        color = palette.inkMuted,
-                                        fontSize = 11.sp
-                                    )
                                     QuickWordPeekBubble(
                                         peek = phraseWordPeek,
                                         peekTick = phraseWordPeekTick,
-                                        hintText = "点此或双击查详 ›",
                                         onDismiss = { phraseWordPeek = null },
                                         onBubbleActionClick = {
                                             val target = phraseWordPeek?.queryWord?.ifBlank { phraseWordPeek?.displayWord.orEmpty() }.orEmpty()

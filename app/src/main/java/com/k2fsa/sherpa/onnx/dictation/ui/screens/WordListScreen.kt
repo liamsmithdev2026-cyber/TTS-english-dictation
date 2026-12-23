@@ -1711,6 +1711,17 @@ fun WordListScreen(
                                         activePeekTick += 1L
                                     }
                                 },
+                                onPhraseWordDoubleClick = onOpenWordDictionary?.let { openDict ->
+                                    { tokenWord ->
+                                        expandedVisualWordId = null
+                                        activePeekRowWordId = null
+                                        activePeekResult = null
+                                        currentPlayJob?.cancel()
+                                        SherpaTtsEngineManager.stopPlayback()
+                                        playingWordId = null
+                                        openDict(tokenWord.trim())
+                                    }
+                                },
                                 onDismissPhrasePeek = {
                                     if (activePeekRowWordId == wordItem.id) {
                                         activePeekRowWordId = null
@@ -3220,6 +3231,7 @@ private fun MinimalDictionaryRow(
     activePhrasePeek: QuickWordPeekResult? = null,
     activePhrasePeekTick: Long = 0L,
     onPhraseWordLongPress: ((String) -> Unit)? = null,
+    onPhraseWordDoubleClick: ((String) -> Unit)? = null,
     onDismissPhrasePeek: (() -> Unit)? = null,
     showAnchorStripe: Boolean = true,
     showDivider: Boolean = true
@@ -3300,10 +3312,16 @@ private fun MinimalDictionaryRow(
                         onTokenClick = { onRowClick() },
                         onTokenLongPress = { token ->
                             if (token.lookupWord.isNotBlank()) {
-                                onPhraseWordLongPress?.invoke(token.lookupWord)
+                                onPhraseWordLongPress.invoke(token.lookupWord)
                             }
                         },
-                        onTokenDoubleClick = onDoubleClick?.let { dbl -> { dbl() } }
+                        onTokenDoubleClick = { token ->
+                            if (token.lookupWord.isNotBlank() && onPhraseWordDoubleClick != null) {
+                                onPhraseWordDoubleClick.invoke(token.lookupWord)
+                            } else {
+                                onDoubleClick?.invoke()
+                            }
+                        }
                     )
                 } else {
                     Text(
@@ -3385,11 +3403,15 @@ private fun MinimalDictionaryRow(
                 QuickWordPeekBubble(
                     peek = activePhrasePeek,
                     peekTick = activePhrasePeekTick,
-                    hintText = if (onDoubleClick != null) "双击短语看详情 ›" else "",
                     onDismiss = { onDismissPhrasePeek?.invoke() },
                     onBubbleActionClick = {
+                        val targetWord = activePhrasePeek?.queryWord?.ifBlank { activePhrasePeek.displayWord }.orEmpty()
                         onDismissPhrasePeek?.invoke()
-                        onDoubleClick?.invoke()
+                        if (targetWord.isNotBlank() && onPhraseWordDoubleClick != null) {
+                            onPhraseWordDoubleClick.invoke(targetWord)
+                        } else {
+                            onDoubleClick?.invoke()
+                        }
                     }
                 )
             }

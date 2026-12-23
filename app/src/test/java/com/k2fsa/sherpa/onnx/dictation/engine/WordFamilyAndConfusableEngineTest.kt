@@ -176,4 +176,13 @@ class WordFamilyAndConfusableEngineTest {
         assertTrue("consider" in accountSyns)
         assertTrue("take into consideration" in accountSyns)
     }
+
+    @Test
+    fun formatSlashPhonetic_rejectsDirtyPosTagsAndPreservesRealIpa() {
+        assertEquals("", WordFamilyAndConfusableEngine.formatSlashPhonetic("v./n."))
+        assertEquals("", WordFamilyAndConfusableEngine.formatSlashPhonetic("/v./n./"))
+        assertEquals("", WordFamilyAndConfusableEngine.formatSlashPhonetic("adj."))
+        assertEquals("/əˈsəʊsieɪtɪd/", WordFamilyAndConfusableEngine.formatSlashPhonetic("əˈsəʊsieɪtɪd"))
+        assertEquals("[di'si:v]", WordFamilyAndConfusableEngine.formatSlashPhonetic("[di'si:v]"))
+    }
 }

@@ -57,7 +57,8 @@ data class GradingReportResult(
     val streakUpdatedCount: Int = 0,
     val newErrorCount: Int = 0,
     val interceptedCount: Int = 0,
-    val interceptedItems: List<Pair<String, Int>> = emptyList()
+    val interceptedItems: List<Pair<String, Int>> = emptyList(),
+    val crossBookMatchedTitles: List<String> = emptyList()
 )
 
 data class GradingSyntaxErrorLine(
@@ -714,11 +715,104 @@ object GradingTxtParser {
         )
     }
 
+    internal data class CrossBookFinalTarget(
+        val wordbookId: String,
+        val matchingIndices: List<Int>,
+        val isEligible: Boolean
+    )
+
+    /**
+     * 熟词终检全词书通用目标定位器：
+     * 无论当前选中的是哪本词书（例如停留在 5-3-1 时导入 5-2-1 的熟词终检批改结果），
+     * 自动跨全库所有词书精准定位真正处于【熟词终检】池中的词条归属词书：
+     * 1. 若任意词书（优先当前书）存在尚未标熟且满足终检资格的 W 词，返回全部具备终检资格的词书目标；
+     * 2. 否则返回包含该词的最佳归属词书（优先当前书，其次连对最高/状态最高者），避免误把旧书词当陌生词拦截塞进当前书；
+     * 3. 仅当全库所有词书都不含该词时返回空列表。
+     */
+    internal fun resolveUniversalFinalCheckTargets(
+        wordKeyLower: String,
+        currentWordbookId: String,
+        bookWordsMap: Map<String, List<WordItem>>,
+        targetStreak: Int
+    ): List<CrossBookFinalTarget> {
+        val cleanKey = wordKeyLower.trim().lowercase()
+        if (cleanKey.isBlank()) return emptyList()
+
+        val orderedBookIds = buildList {
+            if (currentWordbookId.isNotBlank() && bookWordsMap.containsKey(currentWordbookId)) {
+                add(currentWordbookId)
+            }
+            bookWordsMap.keys.forEach { bid ->
+                if (bid != currentWordbookId) add(bid)
+            }
+        }
+
+        val eligibleTargets = mutableListOf<CrossBookFinalTarget>()
+        val fallbackTargets = mutableListOf<Triple<CrossBookFinalTarget, Int, Int>>() // (target, priorityScore, isCurrentBook)
+
+        for (bid in orderedBookIds) {
+            val words = bookWordsMap[bid].orEmpty()
+            val allMatchIndices = words.indices.filter { words[it].word.trim().lowercase() == cleanKey }
+            if (allMatchIndices.isEmpty()) continue
+
+            val eligibleWriteIndices = allMatchIndices.filter { idx ->
+                val w = words[idx]
+                com.k2fsa.sherpa.onnx.dictation.engine.DualTrackQuizEngine.effectiveTrack(w) ==
+                    com.k2fsa.sherpa.onnx.dictation.engine.DualTrackQuizEngine.TRACK_WRITE &&
+                    w.studyStatus != AutoFamiliarPromotionEngine.STATUS_FAMILIAR &&
+                    FinalVerificationProcessor.checkEligibility(w, targetStreak).isEligible
+            }
+            if (eligibleWriteIndices.isNotEmpty()) {
+                eligibleTargets.add(
+                    CrossBookFinalTarget(
+                        wordbookId = bid,
+                        matchingIndices = eligibleWriteIndices,
+                        isEligible = true
+                    )
+                )
+            } else {
+                val writeIndices = allMatchIndices.filter { idx ->
+                    com.k2fsa.sherpa.onnx.dictation.engine.DualTrackQuizEngine.effectiveTrack(words[idx]) ==
+                        com.k2fsa.sherpa.onnx.dictation.engine.DualTrackQuizEngine.TRACK_WRITE
+                }
+                val chosenIndices = writeIndices.ifEmpty { allMatchIndices }
+                val bestWord = chosenIndices.map { words[it] }.maxByOrNull { w ->
+                    w.studyStatus * 100 + maxOf(w.seqCorrectStreak, w.consecutiveCorrectCount) * 10
+                }
+                val score = (if (writeIndices.isNotEmpty()) 1000 else 0) +
+                    (bestWord?.studyStatus ?: 0) * 100 +
+                    maxOf(bestWord?.seqCorrectStreak ?: 0, bestWord?.consecutiveCorrectCount ?: 0) * 10
+                fallbackTargets.add(
+                    Triple(
+                        CrossBookFinalTarget(
+                            wordbookId = bid,
+                            matchingIndices = chosenIndices,
+                            isEligible = false
+                        ),
+                        score,
+                        if (bid == currentWordbookId) 1 else 0
+                    )
+                )
+            }
+        }
+
+        if (eligibleTargets.isNotEmpty()) return eligibleTargets
+        val bestFallback = fallbackTargets
+            .sortedWith(
+                compareByDescending<Triple<CrossBookFinalTarget, Int, Int>> { it.third }
+                    .thenByDescending { it.second }
+            )
+            .firstOrNull()
+            ?.first
+        return listOfNotNull(bestFallback)
+    }
+
     /**
      * 执行三维批改业务闭环逻辑 (StudyFeedbackProcessor)：
      * 1. 分别累计 word_error_count、pos_error_count、meaning_error_count
      * 2. 运用 WeightedEbbinghausCalculator 计算科学遗忘曲线阶段与稳定性 S
      * 3. 自动将标准词性与意思反哺到本地双数据库与词书
+     * 4. 熟词终检通道 (FINAL_VERIFICATION) 全词书通用：自动跨书匹配真实处于终检池的目标词书并更新，无需手动切书
      */
     suspend fun applyGradingResult(
         context: Context,
@@ -728,7 +822,22 @@ object GradingTxtParser {
         result: GradingReportResult,
         channelMode: ChannelMode = ChannelMode.NORMAL
     ): GradingReportResult = withContext(Dispatchers.IO) {
-        val allWords = repository.getWords(wordbookId).toMutableList()
+        val allWordbooks = repository.getAllWordbooks()
+        val bookTitleMap = allWordbooks.associate { it.id to it.title }
+        val bookWordsMap = LinkedHashMap<String, MutableList<WordItem>>()
+        if (wordbookId.isNotBlank()) {
+            bookWordsMap[wordbookId] = repository.getWords(wordbookId).toMutableList()
+        }
+        if (channelMode == ChannelMode.FINAL_VERIFICATION) {
+            for (wb in allWordbooks) {
+                if (wb.id == wordbookId || wb.id == WordbookRepository.LEARNED_ARCHIVE_WORDBOOK_ID) continue
+                bookWordsMap[wb.id] = repository.getWords(wb.id).toMutableList()
+            }
+        }
+        val dirtyBookIds = LinkedHashSet<String>()
+        val crossBookMatchedIds = LinkedHashSet<String>()
+        val newlyMasteredWithPrimaryBook = mutableListOf<Pair<String, String>>()
+
         val now = System.currentTimeMillis()
         val updatedItems = mutableListOf<GradingWordItem>()
         var newLearnedCount = 0
@@ -747,15 +856,34 @@ object GradingTxtParser {
         } else {
             DictationHistoryRepository.getLatestSession()
         }
-        val currentBookTitle = repository.getAllWordbooks().firstOrNull { it.id == wordbookId }?.title ?: ""
+        val currentBookTitle = bookTitleMap[wordbookId] ?: ""
         val targetStreak = DisplaySettingsRepository.getTargetConsecutiveCorrect(context)
 
         for (item in result.items) {
             val key = item.word.trim().lowercase()
 
-            val matchingIndices = allWords.indices.filter { allWords[it].word.trim().lowercase() == key }
-            if (matchingIndices.isNotEmpty()) {
-                val primaryExisting = allWords[matchingIndices.first()]
+            val matchedTargets: List<CrossBookFinalTarget> = if (channelMode == ChannelMode.FINAL_VERIFICATION) {
+                resolveUniversalFinalCheckTargets(
+                    wordKeyLower = key,
+                    currentWordbookId = wordbookId,
+                    bookWordsMap = bookWordsMap,
+                    targetStreak = targetStreak
+                )
+            } else {
+                val curList = bookWordsMap[wordbookId].orEmpty()
+                val curIndices = curList.indices.filter { curList[it].word.trim().lowercase() == key }
+                if (curIndices.isNotEmpty()) {
+                    listOf(CrossBookFinalTarget(wordbookId = wordbookId, matchingIndices = curIndices, isEligible = false))
+                } else {
+                    emptyList()
+                }
+            }
+
+            if (matchedTargets.isNotEmpty()) {
+                val primaryTarget = matchedTargets.first()
+                val primaryBookWords = bookWordsMap[primaryTarget.wordbookId]!!
+                val primaryExisting = primaryBookWords[primaryTarget.matchingIndices.first()]
+                val primaryBookTitle = bookTitleMap[primaryTarget.wordbookId] ?: currentBookTitle
                 if (primaryExisting.studyStatus == 0) {
                     newLearnedCount++
                 } else {
@@ -893,42 +1021,49 @@ object GradingTxtParser {
                 }
 
                 var latestUpdatedWord: WordItem? = null
-                for (idx in matchingIndices) {
-                    val existing = allWords[idx]
-                    val clearInherited = outcome.newStudyStatus == AutoFamiliarPromotionEngine.STATUS_FAMILIAR ||
-                        outcome.isDemotedFromFinalCheck ||
-                        !isFullOk
-                    val updated = existing.copy(
-                        studyStatus = outcome.newStudyStatus,
-                        isInFinalCheck = outcome.isInFinalCheck,
-                        isInheritedMasteryCheck = if (clearInherited) false else existing.isInheritedMasteryCheck,
-                        seqCorrectStreak = outcome.newSeqStreak,
-                        dailyCorrectDayStreak = outcome.newDailyStreak,
-                        lastDailyCorrectDate = outcome.newLastDailyDate,
-                        lastDictationContextMode = contextMode,
-                        ebbinghausStage = nextStage,
-                        memoryStability = stabilityDays,
-                        lastStudiedTime = now,
-                        lastErrorTime = if (item.isAllCorrect) existing.lastErrorTime else now,
-                        lastErrorReasons = if (item.isAllCorrect) "" else item.errorReasons.joinToString(","),
-                        isFavorite = if (!item.isAllCorrect) true else existing.isFavorite,
-                        pos = formatted.pos,
-                        partOfSpeech = formatted.pos,
-                        meaning = formatted.meaning,
-                        wordErrorCount = newWordErr,
-                        posErrorCount = newPosErr,
-                        meaningErrorCount = newMeaningErr,
-                        errorCount = newWordErr,
-                        dictationTotalCount = newDictationTotal,
-                        consecutiveCorrectCount = finalConsecutive,
-                        lastWrongSpelling = newWrongSpelling,
-                        highlightBoldPart = newHighlightBold,
-                        lastWrongPos = newWrongPos,
-                        lastWrongMeaning = newWrongMeaning,
-                        lastErrorExplanation = newExplanation
-                    )
-                    allWords[idx] = updated
-                    if (latestUpdatedWord == null) latestUpdatedWord = updated
+                for (target in matchedTargets) {
+                    val targetWords = bookWordsMap[target.wordbookId] ?: continue
+                    dirtyBookIds.add(target.wordbookId)
+                    if (target.wordbookId != wordbookId) {
+                        crossBookMatchedIds.add(target.wordbookId)
+                    }
+                    for (idx in target.matchingIndices) {
+                        val existing = targetWords[idx]
+                        val clearInherited = outcome.newStudyStatus == AutoFamiliarPromotionEngine.STATUS_FAMILIAR ||
+                            outcome.isDemotedFromFinalCheck ||
+                            !isFullOk
+                        val updated = existing.copy(
+                            studyStatus = outcome.newStudyStatus,
+                            isInFinalCheck = outcome.isInFinalCheck,
+                            isInheritedMasteryCheck = if (clearInherited) false else existing.isInheritedMasteryCheck,
+                            seqCorrectStreak = outcome.newSeqStreak,
+                            dailyCorrectDayStreak = outcome.newDailyStreak,
+                            lastDailyCorrectDate = outcome.newLastDailyDate,
+                            lastDictationContextMode = contextMode,
+                            ebbinghausStage = nextStage,
+                            memoryStability = stabilityDays,
+                            lastStudiedTime = now,
+                            lastErrorTime = if (item.isAllCorrect) existing.lastErrorTime else now,
+                            lastErrorReasons = if (item.isAllCorrect) "" else item.errorReasons.joinToString(","),
+                            isFavorite = if (!item.isAllCorrect) true else existing.isFavorite,
+                            pos = formatted.pos,
+                            partOfSpeech = formatted.pos,
+                            meaning = formatted.meaning,
+                            wordErrorCount = newWordErr,
+                            posErrorCount = newPosErr,
+                            meaningErrorCount = newMeaningErr,
+                            errorCount = newWordErr,
+                            dictationTotalCount = newDictationTotal,
+                            consecutiveCorrectCount = finalConsecutive,
+                            lastWrongSpelling = newWrongSpelling,
+                            highlightBoldPart = newHighlightBold,
+                            lastWrongPos = newWrongPos,
+                            lastWrongMeaning = newWrongMeaning,
+                            lastErrorExplanation = newExplanation
+                        )
+                        targetWords[idx] = updated
+                        if (latestUpdatedWord == null) latestUpdatedWord = updated
+                    }
                 }
 
                 updatedItems.add(
@@ -945,6 +1080,10 @@ object GradingTxtParser {
                     )
                 )
 
+                if (outcome.isNewlyPromotedToFamiliar) {
+                    newlyMasteredWithPrimaryBook.add(primaryTarget.wordbookId to primaryExisting.word)
+                }
+
                 if (outcome.isDemotedFromFinalCheck || !isFullOk) {
                     com.k2fsa.sherpa.onnx.dictation.repository.MasteredWordsRegistry.unmarkMastered(context, primaryExisting.word)
                 }
@@ -954,7 +1093,7 @@ object GradingTxtParser {
 
                 // 完整学习进度（含标熟 studyStatus=3 / 终检=2 / 错题 / 释义与短语补全）同步落盘进 DB
                 latestUpdatedWord?.let { synced ->
-                    LexiconSqliteEngine.syncWordItemToDb(synced, currentBookTitle, allowStatusOverwrite = true)
+                    LexiconSqliteEngine.syncWordItemToDb(synced, primaryBookTitle, allowStatusOverwrite = true)
                 }
                 if (item.word.contains(" ")) {
                     LexiconDatabaseRepository.upsertPhrase(item.word, formatted.meaning, formatted.pos)
@@ -962,7 +1101,9 @@ object GradingTxtParser {
                     LexiconDatabaseRepository.upsertWord(item.word, formatted.meaning, formatted.pos)
                 }
             } else {
-                // 若该词原本不在当前词书中，自动创建新条目加入词书，保证该词的学习与复习数据完整闭环
+                // 若该词原本不在任何词书中，自动创建新条目加入当前词书，保证该词的学习与复习数据完整闭环
+                val curWords = bookWordsMap.getOrPut(wordbookId) { mutableListOf() }
+                dirtyBookIds.add(wordbookId)
                 val newWordErr = if (!item.isWordCorrect) 1 else 0
                 val newPosErr = if (!item.isPosCorrect) 1 else 0
                 val newMeaningErr = if (!item.isMeaningCorrect) 1 else 0
@@ -1053,7 +1194,7 @@ object GradingTxtParser {
                     lastWrongMeaning = item.userWrongMeaning,
                     lastErrorExplanation = item.errorExplanation
                 )
-                allWords.add(newWordItem)
+                curWords.add(newWordItem)
                 newLearnedCount++
 
                 updatedItems.add(
@@ -1074,28 +1215,42 @@ object GradingTxtParser {
             }
         }
 
-        // 批量持久化到本地词书
-        repository.batchUpdateWords(wordbookId, allWords)
+        // 批量持久化所有发生变更的词书（支持熟词终检跨词书自动更新，绝不误污染当前词书）
+        for (bid in dirtyBookIds) {
+            if (bid.isNotBlank()) {
+                bookWordsMap[bid]?.let { list ->
+                    repository.batchUpdateWords(bid, list)
+                }
+            }
+        }
 
         // 自动回填 v2.0 行为埋点与错题事件流（DICTATION 闭环）
+        val telemetryBookId = if (crossBookMatchedIds.size == 1 && wordbookId !in dirtyBookIds) {
+            crossBookMatchedIds.first()
+        } else {
+            wordbookId
+        }
         StudyTelemetryRepository.backfillDictationGrading(
             context = context,
             repository = repository,
             sessionIdHint = sessionId,
-            wordbookId = wordbookId,
+            wordbookId = telemetryBookId,
             channelMode = channelMode,
             gradedItems = updatedItems,
             newlyMasteredCount = updatedItems.count { it.isNewlyPromotedToFamiliar }
         )
 
         // 若本轮有新晋升【已标熟】的词，同步推进其他未学词书里的同名空白词条直入【熟词终检】
-        val newlyMasteredWords = updatedItems.filter { it.isNewlyPromotedToFamiliar }.map { it.word }.distinct()
-        for (mw in newlyMasteredWords) {
-            repository.syncMasteredWordAcrossOtherWordbooks(
-                excludeWordbookId = wordbookId,
-                wordText = mw,
-                sourceTrack = com.k2fsa.sherpa.onnx.dictation.engine.DualTrackQuizEngine.TRACK_WRITE
-            )
+        val syncedNewlyMastered = HashSet<String>()
+        for ((primaryBid, mw) in newlyMasteredWithPrimaryBook) {
+            val mwKey = mw.trim().lowercase()
+            if (syncedNewlyMastered.add(mwKey)) {
+                repository.syncMasteredWordAcrossOtherWordbooks(
+                    excludeWordbookId = primaryBid,
+                    wordText = mw,
+                    sourceTrack = com.k2fsa.sherpa.onnx.dictation.engine.DualTrackQuizEngine.TRACK_WRITE
+                )
+            }
         }
 
         // 真实数据埋点：新学与复习实时写入 SQLite daily_study_logs
@@ -1160,9 +1315,11 @@ object GradingTxtParser {
             DictationHistoryRepository.setReviewTaskUploadedAndCompleted(context)
         }
 
-        // 【熟词终检】分组锁定重置校验：仅当本次批改确实覆盖该分组已听词条、且使该组终检词条状态发生变化（减少）后才结束锁定
-        val activeFinalBatch = DictationHistoryRepository.getFinalCheckActiveBatch(context, wordbookId)
-        if (activeFinalBatch != null && activeFinalBatch.orderedWords.isNotEmpty()) {
+        // 【熟词终检】分组锁定重置校验：支持跨词书自动解除所有本次覆盖到的词书终检分组锁定
+        val lockCheckBookIds = (dirtyBookIds + wordbookId).filter { it.isNotBlank() }.distinct()
+        for (lockBookId in lockCheckBookIds) {
+            val activeFinalBatch = DictationHistoryRepository.getFinalCheckActiveBatch(context, lockBookId) ?: continue
+            if (activeFinalBatch.orderedWords.isEmpty()) continue
             val heardLimit = activeFinalBatch.heardCount.coerceIn(1, activeFinalBatch.orderedWords.size)
             val heardKeys = activeFinalBatch.orderedWords
                 .take(heardLimit)
@@ -1176,7 +1333,8 @@ object GradingTxtParser {
                 } else {
                     (heardKeys.size * 0.4).toInt().coerceAtLeast(1)
                 }
-                val stillInFinalCheckKeys = allWords
+                val bookWordsForLock = bookWordsMap[lockBookId].orEmpty()
+                val stillInFinalCheckKeys = bookWordsForLock
                     .filter {
                         com.k2fsa.sherpa.onnx.dictation.engine.DualTrackQuizEngine.effectiveTrack(it) ==
                             com.k2fsa.sherpa.onnx.dictation.engine.DualTrackQuizEngine.TRACK_WRITE &&
@@ -1188,7 +1346,7 @@ object GradingTxtParser {
                 val remainingInBatch = heardKeys.count { it in stillInFinalCheckKeys }
                 val batchReduced = remainingInBatch < heardKeys.size
                 if (overlapCount >= minOverlap && batchReduced) {
-                    DictationHistoryRepository.clearFinalCheckActiveBatch(context, wordbookId)
+                    DictationHistoryRepository.clearFinalCheckActiveBatch(context, lockBookId)
                 }
             }
         }
@@ -1212,6 +1370,9 @@ object GradingTxtParser {
         }
 
         val promotedCount = updatedItems.count { it.isNewlyPromotedToFamiliar }
+        val crossBookTitles = crossBookMatchedIds
+            .mapNotNull { bookTitleMap[it]?.trim()?.takeIf { t -> t.isNotBlank() } }
+            .distinct()
         result.copy(
             items = updatedItems,
             promotedCount = promotedCount,
@@ -1223,7 +1384,8 @@ object GradingTxtParser {
             streakUpdatedCount = streakUpdatedCount,
             newErrorCount = newErrorCount,
             interceptedCount = interceptedCount,
-            interceptedItems = interceptedItems
+            interceptedItems = interceptedItems,
+            crossBookMatchedTitles = crossBookTitles
         )
     }
 }

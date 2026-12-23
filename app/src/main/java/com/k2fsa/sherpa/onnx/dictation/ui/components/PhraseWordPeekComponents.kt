@@ -121,7 +121,7 @@ fun PhraseInteractiveWordFlow(
 fun QuickWordPeekBubble(
     peek: QuickWordPeekResult?,
     peekTick: Long,
-    hintText: String,
+    hintText: String = "",
     autoDismissMs: Long = 3800L,
     onDismiss: () -> Unit,
     onBubbleActionClick: (() -> Unit)? = null,

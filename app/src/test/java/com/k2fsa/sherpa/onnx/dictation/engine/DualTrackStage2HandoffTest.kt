@@ -144,4 +144,39 @@ class DualTrackStage2HandoffTest {
         assertEquals(1, DualTrackQuizEngine.getDueDay3ReadingWords(listOf(routed), nowMs = 999999L).size)
         assertEquals(false, DualTrackQuizEngine.isWriteReadyForFinalCheck(routed, 3))
     }
+
+    @Test
+    fun universalFinalCheckTargets_inBook531_matchesEligibleWordFromBook521WithoutIntercept() {
+        val book531 = listOf(
+            WordItem(id = "b531_1", word = "other", studyStatus = 0, trackType = "WRITE"),
+            WordItem(id = "b531_2", word = "allocate", studyStatus = 0, seqCorrectStreak = 0, trackType = "WRITE")
+        )
+        val book521 = listOf(
+            WordItem(id = "b521_1", word = "allocate", studyStatus = 2, isInFinalCheck = true, seqCorrectStreak = 2, trackType = "WRITE"),
+            WordItem(id = "b521_2", word = "compile", studyStatus = 2, isInFinalCheck = true, seqCorrectStreak = 2, trackType = "WRITE")
+        )
+        val map = linkedMapOf("5-3-1" to book531, "5-2-1" to book521)
+
+        // compile 只在 5-2-1 中具备终检资格 -> 即使当前停在 5-3-1，也精准命中 5-2-1
+        val compileTargets = com.k2fsa.sherpa.onnx.dictation.parser.GradingTxtParser.resolveUniversalFinalCheckTargets(
+            wordKeyLower = "compile",
+            currentWordbookId = "5-3-1",
+            bookWordsMap = map,
+            targetStreak = 2
+        )
+        assertEquals(1, compileTargets.size)
+        assertEquals("5-2-1", compileTargets.first().wordbookId)
+        assertTrue(compileTargets.first().isEligible)
+
+        // allocate 在 5-3-1 未学(无资格)，在 5-2-1 处于终检池(有资格) -> 优先精准命中 5-2-1，绝不误拦截！
+        val allocateTargets = com.k2fsa.sherpa.onnx.dictation.parser.GradingTxtParser.resolveUniversalFinalCheckTargets(
+            wordKeyLower = "allocate",
+            currentWordbookId = "5-3-1",
+            bookWordsMap = map,
+            targetStreak = 2
+        )
+        assertEquals(1, allocateTargets.size)
+        assertEquals("5-2-1", allocateTargets.first().wordbookId)
+        assertTrue(allocateTargets.first().isEligible)
+    }
 }
