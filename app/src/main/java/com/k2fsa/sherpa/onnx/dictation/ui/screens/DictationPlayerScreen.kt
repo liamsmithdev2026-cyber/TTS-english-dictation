@@ -228,24 +228,91 @@ fun DictationPlayerScreen(
     var pauseClickCount by remember { mutableIntStateOf(0) }
     var telemetryFinalized by remember { mutableStateOf(false) }
 
-    val currentWord = currentWordsList.getOrNull(currentIndex)
-
-    // 切换词条时强制翻回盲听正面，并同步记录【熟词终检】实际已听到的最大词数
-    LaunchedEffect(currentIndex, currentWordsList) {
-        isPeekAnswer = false
-        if (sessionMode == AutoFamiliarPromotionEngine.MODE_FINAL_MASTERY_CHECK &&
+    val hadExistingFinalBatchOnLaunch = remember(wordbookId, words) {
+        sessionMode == AutoFamiliarPromotionEngine.MODE_FINAL_MASTERY_CHECK &&
             wordbookId.isNotBlank() &&
-            currentWordsList.isNotEmpty()
+            DictationHistoryRepository.getFinalCheckActiveBatch(context, wordbookId) != null
+    }
+    val sessionIsCustomGrouped = remember(wordbookId, words) {
+        if (sessionMode == AutoFamiliarPromotionEngine.MODE_FINAL_MASTERY_CHECK && wordbookId.isNotBlank()) {
+            DictationHistoryRepository.consumePendingFinalCheckCustomGrouped(wordbookId)
+        } else {
+            false
+        }
+    }
+    var hasCommittedFinalBatchThisSession by remember(wordbookId, words) { mutableStateOf(false) }
+    var maxReachedFinalCheckCount by remember(wordbookId, words) { mutableIntStateOf(1) }
+    var hasCompletedAnyFinalWord by remember(wordbookId, words) { mutableStateOf(false) }
+
+    fun maybeCommitFinalCheckBatch(
+        wordsList: List<WordItem>,
+        reachedCount: Int,
+        isAllFinished: Boolean,
+        completedAny: Boolean
+    ) {
+        if (sessionMode != AutoFamiliarPromotionEngine.MODE_FINAL_MASTERY_CHECK ||
+            wordbookId.isBlank() ||
+            wordsList.isEmpty()
         ) {
+            return
+        }
+        val clampedReached = reachedCount.coerceIn(1, wordsList.size)
+        if (clampedReached > maxReachedFinalCheckCount) {
+            maxReachedFinalCheckCount = clampedReached
+        }
+        val effectiveReached = maxOf(clampedReached, maxReachedFinalCheckCount).coerceIn(1, wordsList.size)
+        val canCommit = DictationHistoryRepository.shouldCommitFinalCheckBatch(
+            hasExistingBatchBeforeSession = hadExistingFinalBatchOnLaunch,
+            hasCommittedThisSession = hasCommittedFinalBatchThisSession,
+            queueSize = wordsList.size,
+            reachedCount = effectiveReached,
+            isAllFinished = isAllFinished,
+            hasCompletedAnyWord = completedAny || hasCompletedAnyFinalWord
+        )
+        if (!canCommit) return
+        val targetHeard = if (isAllFinished) wordsList.size else effectiveReached
+        if (!hasCommittedFinalBatchThisSession) {
+            DictationHistoryRepository.saveFinalCheckActiveBatch(
+                context = context,
+                batch = FinalCheckActiveBatch(
+                    wordbookId = wordbookId,
+                    orderedWordIds = wordsList.map { it.id },
+                    orderedWords = wordsList.map { it.word.trim() },
+                    heardCount = targetHeard,
+                    isCustomGrouped = sessionIsCustomGrouped
+                )
+            )
+            hasCommittedFinalBatchThisSession = true
+        } else {
             DictationHistoryRepository.updateFinalCheckHeardCount(
                 context = context,
                 wordbookId = wordbookId,
-                reachedCount = (currentIndex + 1).coerceIn(1, currentWordsList.size)
+                reachedCount = targetHeard
             )
         }
     }
 
+    val currentWord = currentWordsList.getOrNull(currentIndex)
+
+    // 切换词条时强制翻回盲听正面，并按防误触守卫决定是否提交【熟词终检】批次
+    LaunchedEffect(currentIndex, currentWordsList) {
+        isPeekAnswer = false
+        maybeCommitFinalCheckBatch(
+            wordsList = currentWordsList,
+            reachedCount = currentIndex + 1,
+            isAllFinished = false,
+            completedAny = hasCompletedAnyFinalWord
+        )
+    }
+
     val onWordCompletedHandler: (WordItem) -> Unit = { word ->
+        hasCompletedAnyFinalWord = true
+        maybeCommitFinalCheckBatch(
+            wordsList = currentWordsList,
+            reachedCount = currentIndex + 1,
+            isAllFinished = false,
+            completedAny = true
+        )
         scope.launch {
             try {
                 if (wordbookId.isNotBlank() && sessionTitle != "今日完成") {
@@ -277,16 +344,13 @@ fun DictationPlayerScreen(
                 pauseCnt = pau
             )
         }
-        if (sessionMode == AutoFamiliarPromotionEngine.MODE_FINAL_MASTERY_CHECK &&
-            wordbookId.isNotBlank() &&
-            currentWordsList.isNotEmpty()
-        ) {
-            DictationHistoryRepository.updateFinalCheckHeardCount(
-                context = context,
-                wordbookId = wordbookId,
-                reachedCount = currentWordsList.size
-            )
-        }
+        hasCompletedAnyFinalWord = true
+        maybeCommitFinalCheckBatch(
+            wordsList = currentWordsList,
+            reachedCount = currentWordsList.size,
+            isAllFinished = true,
+            completedAny = true
+        )
         if (sessionTitle == "今日完成") {
             scope.launch {
                 DictationHistoryRepository.setTodayTaskDictatedPendingUpload(context)
@@ -314,16 +378,12 @@ fun DictationPlayerScreen(
                 pauseCnt = pau
             )
         }
-        if (sessionMode == AutoFamiliarPromotionEngine.MODE_FINAL_MASTERY_CHECK &&
-            wordbookId.isNotBlank() &&
-            currentWordsList.isNotEmpty()
-        ) {
-            DictationHistoryRepository.updateFinalCheckHeardCount(
-                context = context,
-                wordbookId = wordbookId,
-                reachedCount = (currentIndex + 1).coerceIn(1, currentWordsList.size)
-            )
-        }
+        maybeCommitFinalCheckBatch(
+            wordsList = currentWordsList,
+            reachedCount = currentIndex + 1,
+            isAllFinished = isCompleted,
+            completedAny = hasCompletedAnyFinalWord
+        )
         val currentWordId = currentWordsList.getOrNull(currentIndex)?.id
         if (wordbookId.isNotBlank() && currentWordId != null) {
             WordListFilterStateStore.saveLastSelectedWord(context, wordbookId, currentWordId)
@@ -609,10 +669,11 @@ fun DictationPlayerScreen(
                             )
                             currentWordsList = newFiltered
                             isPeekAnswer = false
+                            maxReachedFinalCheckCount = (newStartIndex + 1).coerceIn(1, newFiltered.size)
                             if (sessionMode == AutoFamiliarPromotionEngine.MODE_FINAL_MASTERY_CHECK &&
-                                wordbookId.isNotBlank()
+                                wordbookId.isNotBlank() &&
+                                hasCommittedFinalBatchThisSession
                             ) {
-                                val prevBatch = DictationHistoryRepository.getFinalCheckActiveBatch(context, wordbookId)
                                 DictationHistoryRepository.saveFinalCheckActiveBatch(
                                     context = context,
                                     batch = FinalCheckActiveBatch(
@@ -620,7 +681,7 @@ fun DictationPlayerScreen(
                                         orderedWordIds = newFiltered.map { it.id },
                                         orderedWords = newFiltered.map { it.word.trim() },
                                         heardCount = (newStartIndex + 1).coerceIn(1, newFiltered.size),
-                                        isCustomGrouped = prevBatch?.isCustomGrouped == true
+                                        isCustomGrouped = sessionIsCustomGrouped
                                     )
                                 )
                             }

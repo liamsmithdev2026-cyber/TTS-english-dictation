@@ -243,14 +243,12 @@ fun AiErrorImportScreen(
                     .filter { it.id != WordbookRepository.LEARNED_ARCHIVE_WORDBOOK_ID }
                 var total = 0
                 for (wb in books) {
-                    val words = if (wb.id == wbId) curWords else repository.getWords(wb.id)
-                    total += words.count { w ->
-                        val streak = maxOf(w.consecutiveCorrectCount, w.seqCorrectStreak)
-                        w.studyStatus != 3 &&
-                            com.k2fsa.sherpa.onnx.dictation.engine.DualTrackQuizEngine.effectiveTrack(w) ==
-                            com.k2fsa.sherpa.onnx.dictation.engine.DualTrackQuizEngine.TRACK_WRITE &&
-                            (w.studyStatus == 2 || w.isInFinalCheck || streak >= effectiveTargetStreak)
-                    }
+                    val words = (if (wb.id == wbId) curWords else repository.getWords(wb.id))
+                        .filter {
+                            com.k2fsa.sherpa.onnx.dictation.engine.DualTrackQuizEngine.effectiveTrack(it) ==
+                                com.k2fsa.sherpa.onnx.dictation.engine.DualTrackQuizEngine.TRACK_WRITE
+                        }
+                    total += WordbookHubSnapshotCache.filterMasteryPoolWords(words, effectiveTargetStreak).size
                 }
                 total
             }
@@ -262,13 +260,11 @@ fun AiErrorImportScreen(
     }
 
     val candidateWords = remember(allWordbookWords, effectiveTargetStreak) {
-        allWordbookWords.filter {
-            val streak = maxOf(it.consecutiveCorrectCount, it.seqCorrectStreak)
-            it.studyStatus != 3 &&
-                com.k2fsa.sherpa.onnx.dictation.engine.DualTrackQuizEngine.effectiveTrack(it) ==
-                com.k2fsa.sherpa.onnx.dictation.engine.DualTrackQuizEngine.TRACK_WRITE &&
-                (it.studyStatus == 2 || it.isInFinalCheck || streak >= effectiveTargetStreak)
+        val writeOnly = allWordbookWords.filter {
+            com.k2fsa.sherpa.onnx.dictation.engine.DualTrackQuizEngine.effectiveTrack(it) ==
+                com.k2fsa.sherpa.onnx.dictation.engine.DualTrackQuizEngine.TRACK_WRITE
         }
+        WordbookHubSnapshotCache.filterMasteryPoolWords(writeOnly, effectiveTargetStreak)
     }
     val pendingFinalCheckCount = candidateWords.size
 
@@ -453,13 +449,17 @@ fun AiErrorImportScreen(
 
             HorizontalDivider(thickness = 1.dp, color = palette.hairline)
 
-            // 横轨 02：熟词终检（全词书通用：任一词书存在待终检词即可直接导入，自动跨书匹配无需切书）
-            val effectiveFinalCheckCount = maxOf(pendingFinalCheckCount, globalFinalCheckCount)
-            val canUseFinalCheck = effectiveFinalCheckCount > 0 && !isProcessing
+            // 横轨 02：熟词终检（数量与主页当前词书完全一致；当前书为 0 但其他词书有待终检词时仍允许跨书直接导入）
+            val canUseFinalCheck = (pendingFinalCheckCount > 0 || globalFinalCheckCount > 0) && !isProcessing
+            val displayFinalCheckCount: Int? = when {
+                pendingFinalCheckCount > 0 -> pendingFinalCheckCount
+                globalFinalCheckCount > 0 -> null
+                else -> 0
+            }
             SwissRailRow(
                 indexText = "02",
                 title = "熟词终检",
-                inlineCount = effectiveFinalCheckCount,
+                inlineCount = displayFinalCheckCount,
                 palette = palette,
                 enabled = canUseFinalCheck,
                 primaryBg = palette.ch2SolidBg,

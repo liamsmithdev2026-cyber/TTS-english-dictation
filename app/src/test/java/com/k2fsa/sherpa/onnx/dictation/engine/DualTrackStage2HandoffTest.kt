@@ -179,4 +179,91 @@ class DualTrackStage2HandoffTest {
         assertEquals("5-2-1", allocateTargets.first().wordbookId)
         assertTrue(allocateTargets.first().isEligible)
     }
+
+    @Test
+    fun shouldCommitFinalCheckBatch_protectsExistingBatchUntilLastWord() {
+        val repo = com.k2fsa.sherpa.onnx.dictation.repository.DictationHistoryRepository
+
+        // 已有上一轮未批改批次：误点重新听写停在第 1 词或中途（未到最后一词），严禁覆盖原批次
+        assertEquals(
+            false,
+            repo.shouldCommitFinalCheckBatch(
+                hasExistingBatchBeforeSession = true,
+                hasCommittedThisSession = false,
+                queueSize = 43,
+                reachedCount = 1,
+                isAllFinished = false,
+                hasCompletedAnyWord = false
+            )
+        )
+        assertEquals(
+            false,
+            repo.shouldCommitFinalCheckBatch(
+                hasExistingBatchBeforeSession = true,
+                hasCommittedThisSession = false,
+                queueSize = 43,
+                reachedCount = 42,
+                isAllFinished = false,
+                hasCompletedAnyWord = true
+            )
+        )
+        // 真正放到最后一个词（第 43 词）或全部播完 -> 才允许覆盖旧批次
+        assertEquals(
+            true,
+            repo.shouldCommitFinalCheckBatch(
+                hasExistingBatchBeforeSession = true,
+                hasCommittedThisSession = false,
+                queueSize = 43,
+                reachedCount = 43,
+                isAllFinished = false,
+                hasCompletedAnyWord = true
+            )
+        )
+        // 已有旧批次，误点了仅 1 词队列且未播完秒退 -> 不覆盖；真正播完该词 -> 覆盖
+        assertEquals(
+            false,
+            repo.shouldCommitFinalCheckBatch(
+                hasExistingBatchBeforeSession = true,
+                hasCommittedThisSession = false,
+                queueSize = 1,
+                reachedCount = 1,
+                isAllFinished = false,
+                hasCompletedAnyWord = false
+            )
+        )
+        assertEquals(
+            true,
+            repo.shouldCommitFinalCheckBatch(
+                hasExistingBatchBeforeSession = true,
+                hasCommittedThisSession = false,
+                queueSize = 1,
+                reachedCount = 1,
+                isAllFinished = true,
+                hasCompletedAnyWord = true
+            )
+        )
+        // 尚无旧批次时：第 1 词误点秒退不落盘成 1 词，推进到第 2 词才开始记录
+        assertEquals(
+            false,
+            repo.shouldCommitFinalCheckBatch(
+                hasExistingBatchBeforeSession = false,
+                hasCommittedThisSession = false,
+                queueSize = 43,
+                reachedCount = 1,
+                isAllFinished = false,
+                hasCompletedAnyWord = false
+            )
+        )
+        assertEquals(
+            true,
+            repo.shouldCommitFinalCheckBatch(
+                hasExistingBatchBeforeSession = false,
+                hasCommittedThisSession = false,
+                queueSize = 43,
+                reachedCount = 2,
+                isAllFinished = false,
+                hasCompletedAnyWord = true
+            )
+        )
+    }
 }

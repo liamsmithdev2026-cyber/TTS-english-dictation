@@ -229,6 +229,7 @@ fun MasteryFinalCheckScreen(
         }
     }
 
+    val finalCheckBatchVersion by DictationHistoryRepository.finalCheckBatchVersionFlow.collectAsState()
     var activeFinalBatch by remember(currentWbId) {
         mutableStateOf(
             if (currentWbId.isNotBlank()) {
@@ -239,7 +240,7 @@ fun MasteryFinalCheckScreen(
         )
     }
 
-    LaunchedEffect(currentWbId, poolWords, showExportSheet) {
+    LaunchedEffect(currentWbId, poolWords, showExportSheet, finalCheckBatchVersion) {
         if (currentWbId.isBlank()) {
             activeFinalBatch = null
         } else {
@@ -1054,15 +1055,12 @@ fun MasteryFinalCheckScreen(
                             shuffledAll
                         }
                         if (currentWbId.isNotBlank() && launchQueue.isNotEmpty()) {
-                            val newBatch = FinalCheckActiveBatch(
+                            // 严禁在点击“开始听写”瞬间覆盖上一轮已听写的终检分组：
+                            // 仅标记本次是否自定义分组，待播放器真正播完到最后一词（或首次无旧批次且推进有效）后再安全落盘
+                            DictationHistoryRepository.markPendingFinalCheckCustomGrouped(
                                 wordbookId = currentWbId,
-                                orderedWordIds = launchQueue.map { it.id },
-                                orderedWords = launchQueue.map { it.word.trim() },
-                                heardCount = 1,
                                 isCustomGrouped = requestedGroupSize != null
                             )
-                            DictationHistoryRepository.saveFinalCheckActiveBatch(context, newBatch)
-                            activeFinalBatch = newBatch
                         }
                         onStartDictation(finalConfig, launchQueue, "熟词终检")
                     },

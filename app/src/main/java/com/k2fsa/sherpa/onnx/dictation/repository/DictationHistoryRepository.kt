@@ -47,6 +47,12 @@ object DictationHistoryRepository {
     private val _dailyProgressFlow = MutableStateFlow(DailyTaskProgress())
     val dailyProgressFlow: StateFlow<DailyTaskProgress> = _dailyProgressFlow.asStateFlow()
 
+    private val _finalCheckBatchVersionFlow = MutableStateFlow(0L)
+    val finalCheckBatchVersionFlow: StateFlow<Long> = _finalCheckBatchVersionFlow.asStateFlow()
+
+    @Volatile
+    private var pendingFinalCheckCustomGroupedMap: MutableMap<String, Boolean> = mutableMapOf()
+
     fun getTodayDateKey(): String {
         val sdf = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault())
         return sdf.format(Date())
@@ -470,6 +476,53 @@ object DictationHistoryRepository {
 
     private fun finalCheckBatchKey(wordbookId: String): String = "batch_${wordbookId.trim()}"
 
+    fun markPendingFinalCheckCustomGrouped(wordbookId: String, isCustomGrouped: Boolean) {
+        if (wordbookId.isBlank()) return
+        synchronized(this) {
+            pendingFinalCheckCustomGroupedMap[wordbookId.trim()] = isCustomGrouped
+        }
+    }
+
+    fun consumePendingFinalCheckCustomGrouped(wordbookId: String): Boolean {
+        if (wordbookId.isBlank()) return false
+        return synchronized(this) {
+            pendingFinalCheckCustomGroupedMap.remove(wordbookId.trim()) == true
+        }
+    }
+
+    /**
+     * 熟词终检听写批次写入守卫（纯函数，便于单元测试）：
+     * 1. 若之前已存在未批改的听写批次（hasExistingBatchBeforeSession == true）：
+     *    只有当本次新听写真正播放到最后一个词（reachedLastWord == true）时，才允许覆盖旧批次；
+     *    误点重新听写后中途退出（未放到最后一词）一律保留原批次，避免把之前听完的整组 TXT 冲成 1 词。
+     * 2. 若之前尚无未批改批次（hasExistingBatchBeforeSession == false）：
+     *    - 单字队列需等播完该词（isAllFinished || hasCompletedAnyWord）；
+     *    - 多词队列至少播放推进到第 2 词（reachedCount >= 2）或到达最后一词才首次落盘，防止第 1 词误点秒退锁死为 1 词。
+     */
+    internal fun shouldCommitFinalCheckBatch(
+        hasExistingBatchBeforeSession: Boolean,
+        hasCommittedThisSession: Boolean,
+        queueSize: Int,
+        reachedCount: Int,
+        isAllFinished: Boolean,
+        hasCompletedAnyWord: Boolean
+    ): Boolean {
+        if (queueSize <= 0) return false
+        val clampedReached = reachedCount.coerceIn(1, queueSize)
+        val reachedLastWord = if (queueSize == 1) {
+            isAllFinished || hasCompletedAnyWord
+        } else {
+            isAllFinished || clampedReached >= queueSize
+        }
+        if (hasExistingBatchBeforeSession && !hasCommittedThisSession) {
+            return reachedLastWord
+        }
+        if (hasCommittedThisSession) {
+            return true
+        }
+        return reachedLastWord || clampedReached >= 2
+    }
+
     /**
      * 持久化【熟词终检】当前听写分组与乱序词单（未批改前导出 TXT 始终锁定这一组）
      */
@@ -480,6 +533,7 @@ object DictationHistoryRepository {
             heardCount = batch.heardCount.coerceIn(1, batch.orderedWordIds.size)
         )
         prefs.edit().putString(finalCheckBatchKey(batch.wordbookId), gson.toJson(clamped)).apply()
+        _finalCheckBatchVersionFlow.value += 1L
     }
 
     /**
@@ -516,5 +570,6 @@ object DictationHistoryRepository {
         if (wordbookId.isBlank()) return
         val prefs = context.getSharedPreferences(FINAL_CHECK_BATCH_PREFS, Context.MODE_PRIVATE)
         prefs.edit().remove(finalCheckBatchKey(wordbookId)).apply()
+        _finalCheckBatchVersionFlow.value += 1L
     }
 }
