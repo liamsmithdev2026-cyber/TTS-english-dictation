@@ -366,6 +366,19 @@ internal object DualTrackStudySnapshotCache {
         }
     }
 
+    fun invalidate(wordbookId: String? = null) {
+        if (wordbookId.isNullOrBlank()) {
+            cachedByBookId.clear()
+            summaryCacheByBookId.clear()
+            lastGlobalReadingWords = emptyList()
+            lastCrossBookWords = emptyList()
+            lastPreparedPools = null
+        } else {
+            cachedByBookId.remove(wordbookId)
+            summaryCacheByBookId.remove(wordbookId)
+        }
+    }
+
     fun get(wordbookId: String?): DualTrackStudySnapshot? {
         if (!wordbookId.isNullOrBlank()) {
             cachedByBookId[wordbookId]?.let { return it }
@@ -1152,10 +1165,10 @@ fun DualTrackStudyScreen(
     val activeProxyCheckpoint = remember(wbId, activePage, allWords.size, proxyCheckpointRefreshTick) {
         if (wbId.isBlank()) null else DualTrackQuizEngine.getProxyCheckpoint(context, wbId)
     }
-    val activeProxyResumeRemainingCount = remember(activeProxyCheckpoint, allWords, unifiedStep2Words) {
+    val activeProxyResumeRemainingCount = remember(activeProxyCheckpoint, allWords, globalDemotedWords, unifiedStep2Words) {
         val cp = activeProxyCheckpoint
         if (cp != null) {
-            val activeIds = allWords
+            val activeIds = (allWords + globalDemotedWords)
                 .asSequence()
                 .filter { w ->
                     w.studyStatus != 3 &&
@@ -1174,10 +1187,10 @@ fun DualTrackStudyScreen(
             unifiedStep2Words.size
         }
     }
-    val activeProxyResumeSummary = remember(activeProxyCheckpoint, allWords, activeProxyResumeRemainingCount, unifiedStep2Words) {
+    val activeProxyResumeSummary = remember(activeProxyCheckpoint, allWords, globalDemotedWords, activeProxyResumeRemainingCount, unifiedStep2Words) {
         val cp = activeProxyCheckpoint
         if (cp != null) {
-            val activeIds = allWords
+            val activeIds = (allWords + globalDemotedWords)
                 .asSequence()
                 .filter { w ->
                     w.studyStatus != 3 &&
@@ -2810,7 +2823,7 @@ fun DualTrackStudyScreen(
                                 Toast.makeText(context, "暂无未完成的阅读代刷记录", Toast.LENGTH_SHORT).show()
                             }
                         } else {
-                            val byId = allWords
+                            val byId = (allWords + globalDemotedWords)
                                 .filter { w ->
                                     w.studyStatus != 3 &&
                                         !(DualTrackQuizEngine.effectiveTrack(w) == DualTrackQuizEngine.TRACK_READ &&
@@ -3596,7 +3609,9 @@ private fun Step1EnToCnScreen(
         lateinit var job: Job
         job = scope.launch {
             try {
-                block()
+                withContext(NonCancellable) {
+                    block()
+                }
             } finally {
                 activePersistJobs.remove(job)
             }
@@ -3889,7 +3904,12 @@ private fun Step1EnToCnScreen(
                 }
             },
             palette = palette,
-            onBack = onBack
+            onBack = {
+                scope.launch {
+                    activePersistJobs.toList().joinAll()
+                    onBack()
+                }
+            }
         )
 
         val reviewEntry = reviewIndex?.let { history.getOrNull(it) }
@@ -4658,7 +4678,9 @@ private fun Step2CnToEnScreen(
         lateinit var job: Job
         job = scope.launch {
             try {
-                block()
+                withContext(NonCancellable) {
+                    block()
+                }
             } finally {
                 activePersistJobs.remove(job)
             }
@@ -4878,7 +4900,12 @@ private fun Step2CnToEnScreen(
                 }
             },
             palette = palette,
-            onBack = onBack
+            onBack = {
+                scope.launch {
+                    activePersistJobs.toList().joinAll()
+                    onBack()
+                }
+            }
         )
 
         val reviewEntry = reviewIndex?.let { history.getOrNull(it) }
@@ -5562,7 +5589,9 @@ private fun FinalCheckTwoPhaseScreen(
         lateinit var job: Job
         job = scope.launch {
             try {
-                block()
+                withContext(NonCancellable) {
+                    block()
+                }
             } finally {
                 activePersistJobs.remove(job)
             }

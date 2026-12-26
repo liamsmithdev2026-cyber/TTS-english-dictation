@@ -700,6 +700,8 @@ fun WordbookTransferScreen(
                                             trackScope = selectedScope
                                         )
                                     }.onSuccess { result ->
+                                        DualTrackStudySnapshotCache.invalidate()
+                                        runCatching { WordbookHubSnapshotCache.warmUp(context, repository) }
                                         statsMap = repository.getAllTransferStats()
                                         transferResult = result
                                     }.onFailure { err ->
