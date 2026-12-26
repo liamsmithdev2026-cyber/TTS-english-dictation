@@ -1980,7 +1980,6 @@ class WordbookRepository(private val context: Context) {
                     if (DualTrackQuizEngine.effectiveTrack(w) == DualTrackQuizEngine.TRACK_READ &&
                         w.word.trim().lowercase(Locale.US) == targetKey
                     ) {
-                        matchedAnyBook = true
                         val next = transform(w)
                         val isResettingDay2Or3 = DualTrackQuizEngine.isInReadingDay2OrDay3(w) &&
                             !next.stage1Done && !next.stage2Done && next.studyStatus != 3
@@ -1990,11 +1989,13 @@ class WordbookRepository(private val context: Context) {
                             isNonActiveUserBook && w.studyStatus == 3 -> Unit
                             // 非当前激活词书中的 Day 2/3 词条答错：直接移出旧书，绝不打回旧词书变成待转移词
                             isNonActiveUserBook && isResettingDay2Or3 -> {
+                                matchedAnyBook = true
                                 words.removeAt(i)
                                 bookChanged = true
                                 removedFromNonActive = true
                             }
                             else -> {
+                                matchedAnyBook = true
                                 if (w.studyStatus != 3 && next.studyStatus == 3) {
                                     becameMastered = true
                                 }

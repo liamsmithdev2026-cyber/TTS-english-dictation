@@ -474,7 +474,16 @@ object DualTrackQuizEngine {
         if (cleanPassedIds.isEmpty()) return emptyList()
 
         val snapshotById = latestSnapshot.associateBy { it.id }
-        val snapshotByWord = latestSnapshot.associateBy { it.word.trim().lowercase(Locale.US) }
+        val snapshotByWordAndTrack = LinkedHashMap<Pair<String, String>, WordItem>()
+        for (item in latestSnapshot) {
+            val wordKey = item.word.trim().lowercase(Locale.US)
+            if (wordKey.isBlank()) continue
+            val trackKey = wordKey to effectiveTrack(item)
+            val prev = snapshotByWordAndTrack[trackKey]
+            if (prev == null || (prev.studyStatus == 3 && item.studyStatus != 3)) {
+                snapshotByWordAndTrack[trackKey] = item
+            }
+        }
         val initialById = initialPassedWords.associateBy { it.id }
         val queueById = sessionQueue.associateBy { it.id }
         val fallbackById = fallbackPool.associateBy { it.id }
@@ -488,9 +497,15 @@ object DualTrackQuizEngine {
                 ?: snapshotById[id]
                 ?: fallbackById[id]
                 ?: continue
-            val latest = snapshotById[base.id]
-                ?: snapshotByWord[base.word.trim().lowercase(Locale.US)]
-                ?: base
+            val baseTrack = effectiveTrack(base)
+            val byIdMatch = snapshotById[base.id]?.takeIf { effectiveTrack(it) == baseTrack }
+            val byWordMatch = snapshotByWordAndTrack[base.word.trim().lowercase(Locale.US) to baseTrack]
+                ?.takeIf { candidate -> base.studyStatus == 3 || candidate.studyStatus != 3 }
+            val latest = when {
+                byIdMatch != null -> byIdMatch
+                byWordMatch != null -> byWordMatch.copy(id = base.id)
+                else -> base
+            }
             result.add(latest)
         }
         return result

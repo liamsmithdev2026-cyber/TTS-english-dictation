@@ -782,6 +782,13 @@ fun DualTrackStudyScreen(
         )
     }
     val distractorPools = preparedDistractorPools?.takeIf { loadedWordbookId == wbId } ?: fallbackPrimaryPools
+    val activePoolWithDemoted = remember(allWords, globalDemotedWords) {
+        if (globalDemotedWords.isEmpty()) {
+            allWords
+        } else {
+            (allWords + globalDemotedWords).distinctBy { it.id }
+        }
+    }
     val allReadingWords = remember(allWords, globalDemotedWords) {
         val bookRead = allWords.filter { DualTrackQuizEngine.effectiveTrack(it) == DualTrackQuizEngine.TRACK_READ }
         val activeDemoted = globalDemotedWords.filter {
@@ -2314,7 +2321,7 @@ fun DualTrackStudyScreen(
                     headerTitle = activeSpec.title,
                     initialWords = activeSpec.words,
                     isMistakeReview = activeSpec.isMistakeReview,
-                    allPoolWords = allWords,
+                    allPoolWords = activePoolWithDemoted,
                     distractorPools = distractorPools,
                     confusionHistory = confusionMap,
                     playingWordId = playingWordId,
@@ -2522,7 +2529,7 @@ fun DualTrackStudyScreen(
                 wordbookId = wbId,
                 sessionKey = activeStep2.key,
                 initialWords = activeStep2.words,
-                allPoolWords = allWords,
+                allPoolWords = activePoolWithDemoted,
                 distractorPools = distractorPools,
                 confusionHistory = confusionMap,
                 playingWordId = playingWordId,
@@ -2955,7 +2962,7 @@ fun DualTrackStudyScreen(
                     headerTitle = spec.title,
                     initialWords = spec.words,
                     isMistakeReview = false,
-                    allPoolWords = allWords,
+                    allPoolWords = activePoolWithDemoted,
                     distractorPools = distractorPools,
                     confusionHistory = confusionMap,
                     playingWordId = playingWordId,
@@ -3140,7 +3147,7 @@ fun DualTrackStudyScreen(
                     wordbookId = wbId,
                     sessionKey = spec2.key,
                     initialWords = spec2.words,
-                    allPoolWords = allWords,
+                    allPoolWords = activePoolWithDemoted,
                     distractorPools = distractorPools,
                     confusionHistory = confusionMap,
                     playingWordId = playingWordId,
@@ -3159,10 +3166,12 @@ fun DualTrackStudyScreen(
                             if (wbId.isNotBlank()) {
                                 scope.launch {
                                     val freshBook = repository.getWords(wbId)
+                                    val freshGlobal = repository.getAllGlobalReadingWords()
                                     if (freshBook.isNotEmpty()) {
                                         allWords = freshBook
-                                        DualTrackStudySnapshotCache.updateBookWordsOnly(wbId, freshBook)
                                     }
+                                    globalReadingWords = freshGlobal
+                                    DualTrackStudySnapshotCache.update(wbId, freshBook.ifEmpty { allWords }, freshGlobal)
                                     proxyCheckpointRefreshTick += 1L
                                 }
                             }
@@ -3911,6 +3920,13 @@ private fun Step1EnToCnScreen(
                 }
             }
         )
+
+        BackHandler {
+            scope.launch {
+                activePersistJobs.toList().joinAll()
+                onBack()
+            }
+        }
 
         val reviewEntry = reviewIndex?.let { history.getOrNull(it) }
         if (reviewEntry != null) {
@@ -4907,6 +4923,13 @@ private fun Step2CnToEnScreen(
                 }
             }
         )
+
+        BackHandler {
+            scope.launch {
+                activePersistJobs.toList().joinAll()
+                onBack()
+            }
+        }
 
         val reviewEntry = reviewIndex?.let { history.getOrNull(it) }
         if (reviewEntry != null) {

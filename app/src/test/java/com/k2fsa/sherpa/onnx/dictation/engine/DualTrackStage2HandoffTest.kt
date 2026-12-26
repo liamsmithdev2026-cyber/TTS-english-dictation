@@ -266,4 +266,98 @@ class DualTrackStage2HandoffTest {
             )
         )
     }
+
+    @Test
+    fun demotedReadWords_whenActiveBookHasSameWordInWriteTrack_preservesReadTrackAndDemotedId() {
+        val demotedReadWords = listOf(
+            WordItem(
+                id = "demoted_ecology",
+                word = "ecology",
+                meaning = "生态，生态学",
+                chapterId = "ch_unit_0_demoted",
+                studyStatus = 1,
+                trackType = DualTrackQuizEngine.TRACK_READ
+            ),
+            WordItem(
+                id = "demoted_evaluate",
+                word = "evaluate",
+                meaning = "评估，评价",
+                chapterId = "ch_unit_0_demoted",
+                studyStatus = 1,
+                trackType = DualTrackQuizEngine.TRACK_READ
+            ),
+            WordItem(
+                id = "demoted_enormous",
+                word = "enormous",
+                meaning = "巨大的；庞大的",
+                chapterId = "ch_unit_0_demoted",
+                studyStatus = 1,
+                trackType = DualTrackQuizEngine.TRACK_READ
+            ),
+            WordItem(
+                id = "demoted_govern",
+                word = "govern",
+                meaning = "支配，决定；统治，管理",
+                chapterId = "ch_unit_0_demoted",
+                studyStatus = 1,
+                trackType = DualTrackQuizEngine.TRACK_READ
+            )
+        )
+        // 当前词书 D~G 存在同名 W 轨词（不同 id、trackType = WRITE）
+        val activeBookWriteWords = listOf(
+            WordItem(id = "dg_ecology", word = "ecology", meaning = "生态", studyStatus = 2, seqCorrectStreak = 2, trackType = DualTrackQuizEngine.TRACK_WRITE),
+            WordItem(id = "dg_evaluate", word = "evaluate", meaning = "评估", studyStatus = 2, seqCorrectStreak = 2, trackType = DualTrackQuizEngine.TRACK_WRITE),
+            WordItem(id = "dg_enormous", word = "enormous", meaning = "巨大的", studyStatus = 3, seqCorrectStreak = 2, trackType = DualTrackQuizEngine.TRACK_WRITE),
+            WordItem(id = "dg_govern", word = "govern", meaning = "统治", studyStatus = 1, seqCorrectStreak = 1, trackType = DualTrackQuizEngine.TRACK_WRITE)
+        )
+
+        val handoff = DualTrackQuizEngine.resolveStage2HandoffWords(
+            passedBatchIds = demotedReadWords.map { it.id },
+            failedBatchIds = emptySet(),
+            initialPassedWords = emptyList(),
+            sessionQueue = demotedReadWords,
+            latestSnapshot = activeBookWriteWords,
+            fallbackPool = activeBookWriteWords
+        )
+
+        assertEquals(4, handoff.size)
+        assertTrue(handoff.all { DualTrackQuizEngine.effectiveTrack(it) == DualTrackQuizEngine.TRACK_READ })
+        assertEquals(demotedReadWords.map { it.id }.toSet(), handoff.map { it.id }.toSet())
+    }
+
+    @Test
+    fun demotedReadWord_whenSnapshotHasMasteredSameTrackCopy_doesNotOverwriteUnmasteredWord() {
+        val demotedReadWord = WordItem(
+            id = "demoted_govern",
+            word = "govern",
+            meaning = "统治，管理",
+            chapterId = "ch_unit_0_demoted",
+            studyStatus = 1,
+            trackType = DualTrackQuizEngine.TRACK_READ
+        )
+        val masteredCopy = WordItem(
+            id = "book_govern_r",
+            word = "govern",
+            meaning = "统治，管理",
+            studyStatus = 3,
+            stage1Done = true,
+            stage2Done = true,
+            finalStreak = 2,
+            trackType = DualTrackQuizEngine.TRACK_READ
+        )
+
+        val handoff = DualTrackQuizEngine.resolveStage2HandoffWords(
+            passedBatchIds = listOf(demotedReadWord.id),
+            failedBatchIds = emptySet(),
+            initialPassedWords = emptyList(),
+            sessionQueue = listOf(demotedReadWord),
+            latestSnapshot = listOf(masteredCopy),
+            fallbackPool = listOf(masteredCopy)
+        )
+
+        assertEquals(1, handoff.size)
+        assertEquals("demoted_govern", handoff.first().id)
+        assertEquals(1, handoff.first().studyStatus)
+        assertEquals(DualTrackQuizEngine.TRACK_READ, DualTrackQuizEngine.effectiveTrack(handoff.first()))
+    }
 }
